@@ -257,6 +257,8 @@ export interface AntigravityRuntimeOptions {
   mcpServers?: AntigravityMcpServer[];
   resume?: string;
   fork?: NativeForkSpec;
+  /** Lightweight one-shot eager fork: skip MCP/Hook scans, model checks, and brain baselines. */
+  forkOnly?: boolean;
   model?: string;
   reasoningEffort?: string;
   webSearch?: 'disabled' | 'live';
@@ -384,6 +386,10 @@ export interface AntigravityRuntime {
   stopSubagent(nativeId: string, signal?: AbortSignal, expectedAttemptId?: string): Promise<void>;
   prompt(options: AntigravityRuntimePrompt): Promise<AntigravityRuntimeResult>;
   control(options: AntigravityRuntimeControl): Promise<AntigravityRuntimeResult>;
+  forkSession?(
+    options: { sourceNativeSessionId: string; cwd: string },
+    signal?: AbortSignal,
+  ): Promise<{ native_session_id: string }>;
   close(): Promise<void>;
 }
 export type PreparedAntigravityRuntime = {
@@ -1162,6 +1168,17 @@ async function startAntigravityProcess(
   };
   // Owned bridge servers as ACP exposes their tools: mcp_<server>_<tool>.
   let ownedServers: string[] = [];
+  // Child session IDs forked in-process from this resident runtime; agy may emit a late
+  // available_commands_update for them even after session/close(childId).
+  const forkedChildSessionIds = new Set<string>();
+  const rememberForkedChild = (childId: string) => {
+    forkedChildSessionIds.delete(childId);
+    forkedChildSessionIds.add(childId);
+    if (forkedChildSessionIds.size > 64) {
+      const oldest = forkedChildSessionIds.values().next().value;
+      if (oldest !== undefined) forkedChildSessionIds.delete(oldest);
+    }
+  };
   const observeTools = () => unverifiedVersion
     ? createAntigravityToolObserver(ownedServers, hookOptions(options, policy, activeSubagentPolicy, activeWebSearch))
     : undefined;
@@ -1403,6 +1420,16 @@ async function startAntigravityProcess(
           throw error('ACP_PROTOCOL_ERROR', 'Invalid ACP session update.');
         const update = value.params.update;
         const childUpdate = sessionId && value.params.sessionId !== sessionId;
+        if (childUpdate && forkedChildSessionIds.has(value.params.sessionId)) {
+          if (
+            update.sessionUpdate === 'available_commands_update' ||
+            update.sessionUpdate === 'config_option_update' ||
+            update.sessionUpdate === 'current_mode_update' ||
+            update.sessionUpdate === 'session_info_update'
+          ) {
+            return;
+          }
+        }
         if (childUpdate && !subagents?.isKnownChildSession(value.params.sessionId))
           throw error('NATIVE_SESSION_MISMATCH', 'Antigravity update belongs to another native context.');
         if (active && !replaying && unverifiedVersion && active.toolBypassed?.(value.params.sessionId, update)) {
@@ -2522,6 +2549,46 @@ async function startAntigravityProcess(
         }
       } finally { preparingPrompt = false; }
     },
+    async forkSession(forkOpts, signal) {
+      signal?.throwIfAborted();
+      if (closed || closing || poisoned || active || initializing || preparingPrompt || !sessionId || sessionId !== forkOpts.sourceNativeSessionId) {
+        throw error('RESIDENT_FORK_UNAVAILABLE', 'Antigravity resident runtime is busy or does not own the requested session.');
+      }
+      const agentCapabilities = initialized.agentCapabilities as ObjectValue;
+      const sessionCapabilities = record(agentCapabilities.sessionCapabilities)
+        ? agentCapabilities.sessionCapabilities
+        : record(agentCapabilities.session_capabilities)
+          ? agentCapabilities.session_capabilities
+          : {};
+      if (!record(sessionCapabilities.fork)) {
+        throw error('NATIVE_FORK_UNAVAILABLE', 'Installed Antigravity CLI does not advertise ACP session/fork (requires agy >= 1.5.23).');
+      }
+      let created: unknown;
+      try {
+        created = await request('session/fork', {
+          cwd: forkOpts.cwd,
+          mcpServers: [],
+          sessionId: forkOpts.sourceNativeSessionId,
+        }, 25000);
+      } catch (cause) {
+        if (record(cause) && cause.code === 'ACP_RPC_ERROR') {
+          if (cause.rpcCode === -32601)
+            throw error('NATIVE_FORK_UNAVAILABLE', 'Installed Antigravity CLI does not implement ACP session/fork.');
+          if (cause.rpcCode === -32002)
+            throw error('NATIVE_FORK_UNAVAILABLE', 'Source Antigravity native session was not found on the execution node.');
+        }
+        throw cause;
+      }
+      if (!record(created) || !id(created.sessionId) || created.sessionId === forkOpts.sourceNativeSessionId) {
+        throw error('NATIVE_SESSION_MISMATCH', 'Antigravity did not confirm a distinct forked native session.');
+      }
+      const childSessionId = created.sessionId;
+      rememberForkedChild(childSessionId);
+      if (record(sessionCapabilities.close)) {
+        await request('session/close', { sessionId: childSessionId }, 5000).catch(() => {});
+      }
+      return { native_session_id: childSessionId };
+    },
     close,
   };
 
@@ -2608,6 +2675,10 @@ async function startAntigravityProcess(
       }
       const announced = session.availableCommands;
       session = created as ObjectValue; sessionId = options.resume ?? (created as ObjectValue).sessionId as string;
+      if (options.forkOnly && options.fork) {
+        initializing = false;
+        return runtimeHandle;
+      }
       dashboard?.setSession(sessionId);
       if (Array.isArray(announced)) {
         session.availableCommands = announced;
@@ -2700,19 +2771,22 @@ export async function prepareAntigravityRuntime(options: AntigravityRuntimeOptio
 export async function createAntigravityRuntime(options: AntigravityRuntimeOptions): Promise<AntigravityRuntime> {
   options.signal?.throwIfAborted();
   validateAntigravitySessionOptions(options);
+  const forkOnly = Boolean(options.forkOnly && options.fork);
   const [mcpServers, policy] = await Promise.all([
-    servers(options),
+    forkOnly ? Promise.resolve([] as AntigravityMcpServer[]) : servers(options),
     options.preparedPolicy ? Promise.resolve(options.preparedPolicy) : prepareAntigravityCrossnodePolicy(options),
   ]);
   const ownedServerNames = mcpServers.map(server => server.name);
-  await assertAntigravityMcpIsolation({
-    geminiDir: policy.geminiDir,
-    cwd: options.cwd,
-    ownedServerNames,
-  });
+  if (!forkOnly) {
+    await assertAntigravityMcpIsolation({
+      geminiDir: policy.geminiDir,
+      cwd: options.cwd,
+      ownedServerNames,
+    });
+  }
   const [environment] = await Promise.all([
     prepareAntigravityChildEnvironment(options.cwd, options.env ?? process.env, {}, { policy }),
-    prepareAntigravityCrossnodeHook(options.cwd, ownedServerNames, hookOptions(options, policy)),
+    ...(forkOnly ? [] : [prepareAntigravityCrossnodeHook(options.cwd, ownedServerNames, hookOptions(options, policy))]),
   ]);
   assertValidAntigravityExecutableArgs(options.executableArgs);
   options.signal?.throwIfAborted();

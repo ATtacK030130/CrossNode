@@ -1178,7 +1178,9 @@ export async function dispatchManagementProcedure(
       fail('BUSY', '正在为当前会话创建分支，请稍候。');
     backend.conversationForksInFlight.add(p.conversation_id);
     try {
-      return await backend.conversations.forkConversation(p);
+      const created = await backend.conversations.forkConversation(p);
+      void backend.prepareFreshClaudeConversation(created, 'created').catch(() => {});
+      return created;
     } finally {
       backend.conversationForksInFlight.delete(p.conversation_id);
     }

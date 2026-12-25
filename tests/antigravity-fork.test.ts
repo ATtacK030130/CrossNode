@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { createAntigravityRuntime } from '../packages/agent-host/src/antigravity-runtime.ts';
 import { materializeLocalAntigravityFork } from '../packages/agent-host/src/antigravity-fork.ts';
 import { promptSha256 } from '../packages/agent-host/src/native-fork.ts';
+import { controlFilename } from '../packages/agent-host/src/runtime-control.ts';
 import { providerCapabilities } from '../packages/coordinator/src/provider-capabilities.ts';
 import { sessionForkAnchor } from '../packages/coordinator/src/session-fork.ts';
 import { Nodes } from '../packages/coordinator/src/nodes.ts';
 import { Sessions } from '../packages/coordinator/src/sessions.ts';
 import { Conversations } from '../packages/coordinator/src/conversations.ts';
+import { materializeAntigravityFork } from '../packages/coordinator/src/antigravity-eager-fork.ts';
+import { Backend } from '../packages/coordinator/src/backend.ts';
 
 const fakeAcp = `import fs from 'node:fs';
 import { createInterface } from 'node:readline';
@@ -653,4 +659,505 @@ test('Antigravity eager fork survives parent advancement, supports pre-launch re
     native_session_id: 'agy-eager-child-3',
     runtime_directory: `/runtime/fork-${branchC.id}`,
   });
+});
+
+test('AntigravityRuntime.forkSession forks in-process, ignores late child commands update, and still fails closed on foreign session updates', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-inproc-fork-'));
+  const runtimes: Array<{ close(): Promise<void> }> = [];
+  t.after(async () => {
+    await Promise.all(runtimes.map((rt) => rt.close().catch(() => {})));
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const cwd = path.join(root, 'run');
+  const childCwd = path.join(root, 'child-run');
+  const geminiDir = path.join(root, 'gemini');
+  const script = path.join(root, 'fake-acp-inproc.mjs');
+  const log = path.join(root, 'wire.jsonl');
+  await fs.mkdir(cwd, { recursive: true });
+  await fs.mkdir(childCwd, { recursive: true });
+  await fs.writeFile(log, '');
+  await fs.writeFile(
+    script,
+    `import fs from 'node:fs';
+import { createInterface } from 'node:readline';
+const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...frame }) + '\\n');
+const option = (id, category, values) => ({
+  id, category, type: 'select', currentValue: values[0],
+  options: values.map((value) => ({ value, name: value })),
+});
+const configOptions = [
+  option('model', 'model', ['gemini-4-neon']),
+  option('thought_level', 'thought_level', ['low', 'high']),
+];
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const f = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(f) + '\\n');
+  if (f.method === 'initialize') {
+    send({
+      id: f.id,
+      result: {
+        protocolVersion: 1,
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.32' },
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, load: {}, fork: {} } },
+      },
+    });
+    return;
+  }
+  if (f.method === 'session/new') {
+    send({ id: f.id, result: { sessionId: 'agy-parent-1', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, configOptions } });
+    return;
+  }
+  if (f.method === 'session/fork') {
+    send({ id: f.id, result: { sessionId: 'agy-child-2', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] }, configOptions } });
+    // Reproduce real agy 1.5.32 async available_commands_update emitted for the forked child even after session/close.
+    setTimeout(() => {
+      send({
+        method: 'session/update',
+        params: { sessionId: 'agy-child-2', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } },
+      });
+    }, 30);
+    return;
+  }
+  if (f.method === 'session/close') {
+    send({ id: f.id, result: {} });
+    return;
+  }
+  if (f.method === 'session/prompt') {
+    if (f.params.prompt[0].text === 'trigger-foreign') {
+      send({
+        method: 'session/update',
+        params: { sessionId: 'agy-foreign-999', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } },
+      });
+      return;
+    }
+    send({
+      method: 'session/update',
+      params: { sessionId: f.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok:' + f.params.prompt[0].text } } },
+    });
+    send({ id: f.id, result: { stopReason: 'end_turn', usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } } });
+    return;
+  }
+  send({ id: f.id, result: {} });
+});
+`,
+  );
+
+  const runtime = await createAntigravityRuntime({
+    executable: process.execPath,
+    executableArgs: [script],
+    cwd,
+    mcpServers: [],
+    env: process.env,
+    nativeConfig: { kind: 'antigravity', gemini_dir: geminiDir, app_data_dir: 'crossnode' },
+  });
+  runtimes.push(runtime);
+  assert.equal(runtime.sessionId, 'agy-parent-1');
+
+  // Mismatched sourceNativeSessionId must fail cleanly without touching the process.
+  await assert.rejects(
+    runtime.forkSession!({ sourceNativeSessionId: 'agy-wrong-source', cwd: childCwd }),
+    (err: any) => err?.code === 'RESIDENT_FORK_UNAVAILABLE',
+  );
+
+  // Valid in-process fork succeeds, sends session/close, and ignores late child available_commands_update.
+  const forked = await runtime.forkSession!({ sourceNativeSessionId: 'agy-parent-1', cwd: childCwd });
+  assert.equal(forked.native_session_id, 'agy-child-2');
+  await delay(80);
+  assert.equal(runtime.alive, true);
+  assert.equal(runtime.sessionId, 'agy-parent-1');
+
+  const events: Array<Record<string, any>> = [];
+  const nextTurn = await runtime.prompt({
+    prompt: 'still-parent',
+    signal: new AbortController().signal,
+    emit: (e) => events.push(e),
+  });
+  assert.equal(nextTurn.status, 'completed');
+  assert.equal(nextTurn.sessionId, 'agy-parent-1');
+  assert.ok(
+    events.some(
+      (e) => e.method === 'session/update' && e.params?.update?.content?.text === 'ok:still-parent',
+    ),
+  );
+
+  const wire = (await fs.readFile(log, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(wire.filter((f) => f.method === 'session/fork').length, 1);
+  assert.equal(wire.filter((f) => f.method === 'session/close' && f.params?.sessionId === 'agy-child-2').length, 1);
+
+  // Bidirectional check: an unknown foreign sessionId update MUST STILL fail closed with NATIVE_SESSION_MISMATCH.
+  await assert.rejects(
+    runtime.prompt({
+      prompt: 'trigger-foreign',
+      signal: new AbortController().signal,
+      emit: () => {},
+    }),
+    (err: any) => err?.code === 'NATIVE_SESSION_MISMATCH',
+  );
+});
+
+test('materializeLocalAntigravityFork uses forkOnly slimdown without writing PreToolUse hook files', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-forkonly-'));
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const geminiDir = path.join(root, 'gemini');
+  const script = path.join(root, 'fake-acp.mjs');
+  const log = path.join(root, 'wire.jsonl');
+  await fs.writeFile(script, fakeAcp);
+  await fs.writeFile(log, '');
+
+  const forkDir = path.join(root, 'fork-dir');
+  const prevLog = process.env.ACP_LOG;
+  const prevScenario = process.env.ACP_SCENARIO;
+  process.env.ACP_LOG = log;
+  process.env.ACP_SCENARIO = 'ok';
+  try {
+    const res = await materializeLocalAntigravityFork({
+      executable: process.execPath,
+      executable_args: [script],
+      runtime_directory: forkDir,
+      source_native_session_id: 'agy-source-1',
+      native_config: { kind: 'antigravity', gemini_dir: geminiDir, app_data_dir: 'crossnode' },
+      environment_keys: ['ACP_LOG', 'ACP_SCENARIO'],
+      timeout_ms: 15000,
+    });
+    assert.equal(res.native_session_id, 'agy-forked-2');
+    // forkOnly must skip hook installation since the process never executes tools.
+    await assert.rejects(fs.lstat(path.join(forkDir, '.agents', 'hooks.json')));
+  } finally {
+    if (prevLog === undefined) delete process.env.ACP_LOG;
+    else process.env.ACP_LOG = prevLog;
+    if (prevScenario === undefined) delete process.env.ACP_SCENARIO;
+    else process.env.ACP_SCENARIO = prevScenario;
+  }
+});
+
+test('persistent-runner handles idle fork_session control action on resident Antigravity worker without spawning a second CLI', { skip: process.platform !== 'win32', timeout: 20000 }, async (t) => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-resfork-'));
+  const cli = path.join(directory, 'fixture.mjs');
+  const command = path.join(directory, 'command.json');
+  const boot = path.join(directory, 'boot.json');
+  const mcp = path.join(directory, 'mcp.json');
+  const bridge = path.join(directory, 'bridge.json');
+  const token = path.join(directory, 'token');
+  const log = path.join(directory, 'wire.jsonl');
+  const project = path.join(directory, 'project');
+  const config = path.join(directory, 'account');
+  const forkCwd = path.join(directory, 'fork-child-dir');
+  const badForkCwd = path.join(directory, 'fork-bad-dir');
+  const lease = 'b'.repeat(48);
+  await fs.mkdir(project);
+  await fs.mkdir(config);
+  await fs.writeFile(token, 'synthetic'.repeat(10));
+  await fs.writeFile(bridge, JSON.stringify({ endpoint: 'http://127.0.0.1:1', token_file: token }));
+  await fs.writeFile(mcp, JSON.stringify({ mcpServers: { crossnode: { command: process.execPath, args: ['unused.mjs'], env: { CROSSNODE_BRIDGE_CONFIG: bridge } } } }));
+  await fs.writeFile(boot, JSON.stringify({ command_file: command, runtime_directory: directory, parent_stdin: true, protocol_version: 3, control_lease: lease }));
+  await fs.writeFile(
+    cli,
+    `import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+const log = (v) => appendFileSync(${JSON.stringify(log)}, JSON.stringify(v) + '\\n');
+const send = (v) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...v }) + '\\n');
+log({ boot: true });
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const m = JSON.parse(line);
+  log(m);
+  if (m.method === 'initialize') {
+    send({ id: m.id, result: { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.32' }, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {}, load: {}, fork: {} } } } });
+    return;
+  }
+  if (m.method === 'session/new') {
+    send({ id: m.id, result: { sessionId: 'same-agy', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] } } });
+    return;
+  }
+  if (m.method === 'session/fork') {
+    send({ id: m.id, result: { sessionId: 'forked-agy-2', modes: { currentModeId: 'default', availableModes: [{ id: 'default' }] } } });
+    setTimeout(() => send({ method: 'session/update', params: { sessionId: 'forked-agy-2', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } }), 20);
+    return;
+  }
+  if (m.method === 'session/close') { send({ id: m.id, result: {} }); return; }
+  if (m.method === 'session/prompt') {
+    send({ method: 'session/update', params: { sessionId: m.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ans:' + m.params.prompt[0].text } } } });
+    send({ id: m.id, result: { stopReason: 'end_turn' } });
+    return;
+  }
+  send({ id: m.id, result: {} });
+});
+`,
+  );
+
+  const runner = fileURLToPath(new URL('../packages/agent-host/src/persistent-runner.ts', import.meta.url));
+  const child = spawn(process.execPath, [runner, boot], { cwd: directory, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+  t.after(async () => {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill(), 2000);
+    try { await closed; } finally { clearTimeout(timer); }
+    await fs.rm(directory, { recursive: true, force: true });
+  });
+
+  const frames: Record<string, any>[] = [];
+  let buffer = '', stderr = '';
+  child.stdout.on('data', (b) => {
+    buffer += b.toString();
+    for (;;) {
+      const i = buffer.indexOf('\n');
+      if (i < 0) break;
+      frames.push(JSON.parse(buffer.slice(0, i)));
+      buffer = buffer.slice(i + 1);
+    }
+  });
+  child.stderr.on('data', (b) => { stderr += b.toString(); });
+  const until = async (check: () => boolean) => {
+    const end = Date.now() + 10000;
+    while (!check()) {
+      if (Date.now() > end) throw new Error('Worker timed out ' + stderr + ' ' + JSON.stringify(frames.slice(-4)));
+      await delay(10);
+    }
+  };
+
+  await until(() => frames.some((f) => f.type === 'crossnode.runtime.ready'));
+  const ready = frames.find((f) => f.type === 'crossnode.runtime.ready')!;
+  assert.equal(ready.antigravity_resident_fork, true);
+
+  const publish = async (id: string, text: string) => {
+    await fs.writeFile(
+      command + '.tmp',
+      JSON.stringify({
+        id,
+        input: {
+          provider: 'antigravity',
+          executable: process.execPath,
+          executable_args: [cli],
+          mcp_config: mcp,
+          prompt: text,
+          native_cwd: project,
+          native_controls: { provider: 'antigravity', permission_mode: 'default' },
+          ...(id !== 'first' ? { resume: 'same-agy' } : {}),
+          runtime: { native_config: { kind: 'antigravity', gemini_dir: config, app_data_dir: 'crossnode' } },
+        },
+      }),
+    );
+    await fs.rename(command + '.tmp', command);
+  };
+  await publish('first', 'hello');
+  await until(() => frames.some((f) => f.type === 'crossnode.runtime.done' && f.id === 'first'));
+  assert.equal(frames.find((f) => f.type === 'crossnode.runtime.done' && f.id === 'first')!.reusable, true);
+
+  // Send idle fork_session control file on the resident worker!
+  const forkFile = path.join(directory, controlFilename(lease, 'fork-1'));
+  await fs.writeFile(
+    forkFile + '.tmp',
+    JSON.stringify({
+      lease,
+      session_id: 'first',
+      id: 'fork-1',
+      text: '',
+      action: 'fork_session',
+      expected_native_session_id: 'same-agy',
+      fork_cwd: forkCwd,
+      expires_at: Date.now() + 10000,
+      sequence: 1,
+    }),
+  );
+  await fs.rename(forkFile + '.tmp', forkFile);
+  await until(() => frames.some((f) => f.type === 'crossnode.runtime.fork_session' && f.id === 'fork-1'));
+  const forkReply = frames.find((f) => f.type === 'crossnode.runtime.fork_session' && f.id === 'fork-1')!;
+  assert.deepEqual(forkReply.result, { ok: true, native_session_id: 'forked-agy-2' });
+  assert.equal((await fs.lstat(forkCwd)).isDirectory(), true);
+
+  // Negative check: mismatched expected_native_session_id rejects and does not leave a stray fork directory.
+  const badFile = path.join(directory, controlFilename(lease, 'fork-bad'));
+  await fs.writeFile(
+    badFile + '.tmp',
+    JSON.stringify({
+      lease,
+      session_id: 'first',
+      id: 'fork-bad',
+      text: '',
+      action: 'fork_session',
+      expected_native_session_id: 'wrong-agy',
+      fork_cwd: badForkCwd,
+      expires_at: Date.now() + 10000,
+      sequence: 2,
+    }),
+  );
+  await fs.rename(badFile + '.tmp', badFile);
+  await until(() => frames.some((f) => f.type === 'crossnode.runtime.fork_session' && f.id === 'fork-bad'));
+  const badReply = frames.find((f) => f.type === 'crossnode.runtime.fork_session' && f.id === 'fork-bad')!;
+  assert.equal(badReply.result.ok, false);
+  assert.equal(badReply.result.code, 'RESIDENT_FORK_UNAVAILABLE');
+  await assert.rejects(fs.lstat(badForkCwd));
+
+  // Wait past the child's delayed available_commands_update and verify Turn 2 still runs cleanly on the same resident CLI!
+  await delay(60);
+  await publish('second', 'after-fork');
+  await until(() => frames.some((f) => f.type === 'crossnode.runtime.done' && f.id === 'second'));
+  const secondDone = frames.find((f) => f.type === 'crossnode.runtime.done' && f.id === 'second')!;
+  assert.equal(secondDone.status, 'completed');
+  assert.equal(secondDone.reusable, true);
+
+  const wire = (await fs.readFile(log, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(wire.filter((f) => f.boot).length, 1, 'resident fork must not spawn a second agy CLI');
+  assert.equal(wire.filter((f) => f.method === 'session/fork').length, 1);
+  assert.equal(wire.filter((f) => f.method === 'session/close').length, 1);
+});
+
+test('materializeAntigravityFork prefers resident fast path and falls back to cold fork when resident is unavailable', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-agy-eager-fast-'));
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const geminiDir = path.join(root, 'gemini');
+  const script = path.join(root, 'fake-acp.mjs');
+  const log = path.join(root, 'wire.jsonl');
+  await fs.writeFile(script, fakeAcp);
+  await fs.writeFile(log, '');
+  const stateDir = path.join(root, 'state');
+  await fs.mkdir(stateDir, { recursive: true });
+
+  const profile: any = {
+    id: 'prof-agy',
+    name: 'Antigravity',
+    provider: 'antigravity',
+    node_id: 'local',
+    executable: process.execPath,
+    executable_args: [script],
+    web_search: 'disabled',
+    environment_keys: ['ACP_LOG', 'ACP_SCENARIO'],
+    native_config: { kind: 'antigravity', gemini_dir: geminiDir, app_data_dir: 'crossnode' },
+    revision: 1,
+    created_at: new Date().toISOString(),
+    updated_at: new Date().toISOString(),
+    archived_at: null,
+  };
+  const nodes = new Nodes(new DatabaseSync(':memory:'));
+  const host: any = { config: { state_dir: stateDir } };
+
+  // 1. Hot path: residentFork succeeds -> returns immediately without spawning fake-acp.mjs!
+  let residentCalledWith: any = null;
+  const fastResult = await materializeAntigravityFork({
+    profile,
+    nodes,
+    host,
+    forkId: 'chat-fork-hot',
+    sourceConversationId: 'conv-src',
+    sourceSessionId: 'sess-src',
+    sourceNativeSessionId: 'agy-source-1',
+    residentFork: async (req) => {
+      residentCalledWith = req;
+      return { native_session_id: 'agy-resident-child-1' };
+    },
+  });
+  assert.equal(fastResult.native_session_id, 'agy-resident-child-1');
+  assert.equal(fastResult.runtime_directory, path.join(stateDir, 'agent-runs', 'fork-chat-fork-hot'));
+  assert.equal(residentCalledWith.conversationId, 'conv-src');
+  assert.equal(residentCalledWith.sourceSessionId, 'sess-src');
+  assert.equal(await fs.readFile(log, 'utf8'), '', 'hot path must not spawn a cold ACP process');
+
+  // 2. Cold fallback: residentFork returns null -> falls back to cold materializeLocalAntigravityFork!
+  const prevLog = process.env.ACP_LOG;
+  const prevScenario = process.env.ACP_SCENARIO;
+  process.env.ACP_LOG = log;
+  process.env.ACP_SCENARIO = 'ok';
+  try {
+    const coldResult = await materializeAntigravityFork({
+      profile,
+      nodes,
+      host,
+      forkId: 'chat-fork-cold',
+      sourceConversationId: 'conv-src',
+      sourceSessionId: 'sess-src',
+      sourceNativeSessionId: 'agy-source-1',
+      residentFork: async () => null,
+    });
+    assert.equal(coldResult.native_session_id, 'agy-forked-2');
+    // Allow background close to settle before temp dir cleanup.
+    await delay(100);
+    const wire = (await fs.readFile(log, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(wire.filter((f) => f.method === 'session/fork').length, 1);
+  } finally {
+    if (prevLog === undefined) delete process.env.ACP_LOG;
+    else process.env.ACP_LOG = prevLog;
+    if (prevScenario === undefined) delete process.env.ACP_SCENARIO;
+    else process.env.ACP_SCENARIO = prevScenario;
+  }
+});
+
+test('prepareFreshClaudeConversation prewarms newly materialized Antigravity forks while skipping pending forks', async () => {
+  const prepared: any[] = [];
+  const skipped: string[] = [];
+  const baseConversation: any = {
+    id: 'chat-fork-1',
+    project_id: 'proj-1',
+    agent_profile_id: 'prof-agy',
+    turn_count: 2,
+    last_session_id: 't2',
+    active_session_id: null,
+    archived: false,
+    deleted: false,
+    forked: true,
+    native_fork_pending: false,
+    checkout_id: 'primary',
+    runtime_options: {},
+    settings: { native_controls: { provider: 'antigravity', permission_mode: 'default' } },
+  };
+  const fakeBackend: any = {
+    closing: false,
+    pendingPrewarmOpens: new Map(),
+    recordClaudePrewarm: (ev: any) => { if (ev.reason) skipped.push(ev.reason); },
+    conversations: {
+      materializedFork: (id: string) =>
+        id === 'chat-fork-1'
+          ? { source_session_id: 't2', native_session_id: 'agy-child-99', runtime_directory: 'D:/state/fork-chat-fork-1' }
+          : null,
+      get: () => baseConversation,
+    },
+    agentProfiles: {
+      get: () => ({
+        id: 'prof-agy',
+        name: 'Antigravity',
+        provider: 'antigravity',
+        node_id: 'local',
+        executable: process.execPath,
+        executable_args: [],
+        web_search: 'disabled',
+        environment_keys: [],
+        revision: 1,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        archived_at: null,
+      }),
+    },
+    nodes: new Nodes(new DatabaseSync(':memory:')),
+    swarmService: { mainChatLaunch: () => null },
+    open: async () => ({ closed: false, checkouts: { getOptional: () => ({ status: 'ready', generation: 1 }) } }),
+    sessions: {
+      knownSubagents: () => [],
+      conversationRuntimes: {
+        hasAliveResident: () => false,
+        prepareFreshConversation: (opts: any) => { prepared.push(opts); },
+      },
+    },
+  };
+
+  await (Backend.prototype as any).prepareFreshClaudeConversation.call(fakeBackend, baseConversation, 'created');
+  assert.equal(prepared.length, 1);
+  assert.equal(prepared[0].conversationId, 'chat-fork-1');
+  assert.deepEqual(prepared[0].history, {
+    source: 't2',
+    native: 'agy-child-99',
+    directory: 'D:/state/fork-chat-fork-1',
+  });
+
+  // Bidirectional negative check: a non-materialized pending fork MUST still be skipped.
+  prepared.length = 0;
+  skipped.length = 0;
+  await (Backend.prototype as any).prepareFreshClaudeConversation.call(
+    fakeBackend,
+    { ...baseConversation, id: 'chat-fork-pending', native_fork_pending: true },
+    'created',
+  );
+  assert.equal(prepared.length, 0);
+  assert.ok(skipped.includes('not_empty_or_unavailable'));
 });

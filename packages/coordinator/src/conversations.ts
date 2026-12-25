@@ -3377,6 +3377,9 @@ export class Conversations {
     const prepared = this.prepareFork(input);
     return this.commitFork(prepared, undefined, materialized);
   }
+  materializedFork(id: string): MaterializedFork | null {
+    return this.forks.materialized(id);
+  }
   /**
    * Async conversation fork entrypoint used by the coordinator RPC layer.
    * For Antigravity (head-only ACP `session/fork`), eagerly materializes the distinct

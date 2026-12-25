@@ -666,6 +666,15 @@ interface Entry {
   quotaSupported?: boolean;
   quotaBindingKey?: string;
   quotaRequests?: Map<string, { sessionId: string; resolve: (value: QuotaReaderResult | null) => void; finish: (value: QuotaReaderResult | null) => void; timer: NodeJS.Timeout }>;
+  residentForkSupported?: boolean;
+  forkRequests?: Map<
+    string,
+    {
+      sessionId: string;
+      nativeId: string;
+      finish: (value: { ok: true; native_session_id: string } | { ok: false; code: string; message: string } | null) => void;
+    }
+  >;
   durable?: boolean;
   durableTurn?: DurableTurnRecord;
   key: string;
@@ -1661,7 +1670,7 @@ export class ConversationRuntimes {
       entry.observerConnected!==false&&this.nodes.live.has(entry.node)&&!this.admissions.has(entry.key)&&
       !this.capacityReservations.has(entry.key)&&!this.freshPreparations.get(entry.key)?.claimed&&
       !entry.mcpOAuthPending?.size&&!entry.accountRequests?.size&&!this.hasPendingControl(entry)&&
-      !entry.mcpMaintenance&&!entry.mcpRequests?.size&&!entry.metadataRequests?.size&&!entry.catalogRequests?.size&&!entry.quotaRequests?.size&&
+      !entry.mcpMaintenance&&!entry.mcpRequests?.size&&!entry.metadataRequests?.size&&!entry.catalogRequests?.size&&!entry.quotaRequests?.size&&!entry.forkRequests?.size&&
       entry.idleRetirementSupported===true&&!!entry.transport?.closeIfIdle&&
       (!entry.lastSessionId||!!entry.completedNativeId);
   }
@@ -1729,6 +1738,7 @@ export class ConversationRuntimes {
       !entry.catalogRequests?.size &&
       !entry.accountRequests?.size &&
       !entry.quotaRequests?.size &&
+      !entry.forkRequests?.size &&
       !this.hasPendingControl(entry) &&
       (!entry.lastSessionId || entry.provider === 'dsh' || !!entry.completedNativeId)
     );
@@ -2457,6 +2467,116 @@ export class ConversationRuntimes {
     }).catch(cancel);
     entry.controlPublication = Promise.race([publication, result.then(() => {})]);
     return result;
+  }
+
+  async forkAntigravitySession(
+    input: {
+      conversationId: string;
+      sourceSessionId: string;
+      sourceNativeSessionId: string;
+      forkCwd: string;
+      nodeBinding: string | null;
+      timeoutMs?: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ native_session_id: string } | null> {
+    const entry = this.entries.get(input.conversationId);
+    if (
+      !entry ||
+      entry.provider !== 'antigravity' ||
+      !entry.alive ||
+      entry.closing ||
+      entry.preparing ||
+      entry.active ||
+      entry.transportLost ||
+      entry.mcpMaintenance ||
+      entry.controlVersion !== 3 ||
+      !entry.residentForkSupported ||
+      !entry.transport ||
+      entry.lastSessionId !== input.sourceSessionId ||
+      entry.completedNativeId !== input.sourceNativeSessionId ||
+      (entry.nodeBinding ?? null) !== input.nodeBinding
+    ) {
+      return null;
+    }
+    const transport = entry.transport;
+    const timeoutMs = Math.max(1000, Math.min(25000, input.timeoutMs ?? 25000));
+    const id = 'fork-' + randomBytes(16).toString('hex');
+    const filename = controlFilename(entry.lease, id);
+    const expires = Date.now() + timeoutMs;
+    let settled = false;
+    type ForkReply = { ok: true; native_session_id: string } | { ok: false; code: string; message: string } | null;
+    let resolve!: (reply: ForkReply) => void;
+    const result = new Promise<ForkReply>((done) => { resolve = done; });
+    const finish = (reply: ForkReply) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', cancel);
+      entry.forkRequests?.delete(id);
+      void transport.remove(filename).catch(() => {});
+      resolve(reply);
+    };
+    const cancel = () => finish(null);
+    const timer = setTimeout(cancel, timeoutMs);
+    (entry.forkRequests ??= new Map()).set(id, {
+      sessionId: input.sourceSessionId,
+      nativeId: input.sourceNativeSessionId,
+      finish,
+    });
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+    const sequence = (entry.controlSequence = (entry.controlSequence ?? 0) + 1);
+    const publication = (entry.controlPublication ?? Promise.resolve())
+      .then(async () => {
+        if (settled) return;
+        await transport.write(
+          filename,
+          JSON.stringify({
+            lease: entry.lease,
+            session_id: input.sourceSessionId,
+            id,
+            text: '',
+            action: 'fork_session',
+            expected_native_session_id: input.sourceNativeSessionId,
+            fork_cwd: input.forkCwd,
+            expires_at: expires,
+            sequence,
+          }),
+          true,
+          () => {
+            if (
+              settled ||
+              signal?.aborted ||
+              Date.now() >= expires ||
+              !entry.alive ||
+              entry.closing ||
+              entry.active ||
+              entry.lastSessionId !== input.sourceSessionId ||
+              entry.completedNativeId !== input.sourceNativeSessionId
+            ) {
+              fail('CANCELLED', 'Resident fork request expired.');
+            }
+          },
+        );
+      })
+      .catch(cancel);
+    entry.controlPublication = Promise.race([publication, result.then(() => {})]);
+    const reply = await result;
+    if (!reply) {
+      signal?.throwIfAborted();
+      return null;
+    }
+    if (reply.ok) {
+      if (!reply.native_session_id || reply.native_session_id === input.sourceNativeSessionId) {
+        throw new CrossnodeError('NATIVE_SESSION_MISMATCH', 'Antigravity did not confirm a distinct forked native session.');
+      }
+      return { native_session_id: reply.native_session_id };
+    }
+    if (reply.code === 'NATIVE_FORK_UNAVAILABLE' || reply.code === 'NATIVE_SESSION_MISMATCH') {
+      throw new CrossnodeError(reply.code, reply.message);
+    }
+    return null;
   }
 
   async readNativeMetadata(conversationId:string,sessionId:string,nativeId:string,title=false,signal=AbortSignal.timeout(5000)):Promise<NativeMetadata|null>{
@@ -3490,6 +3610,7 @@ export class ConversationRuntimes {
           entry.catalogSupported = entry.controlVersion === 3 && frame.model_catalog === true;
           entry.threadTitleSupported = entry.controlVersion === 3 && frame.codex_thread_title === true;
           entry.quotaSupported = entry.controlVersion === 3 && frame.quota_read === true;
+          entry.residentForkSupported = entry.controlVersion === 3 && frame.antigravity_resident_fork === true;
           entry.liveSettingsSupported = entry.controlVersion === 3 &&
             (entry.provider==='claude' ? frame.claude_live_settings===true
               : entry.provider==='codex' ? frame.codex_live_settings===true
@@ -3631,6 +3752,40 @@ export class ConversationRuntimes {
               request.finish(
                 parsed.success && parsed.data.update.provider === entry.provider ? parsed.data : null,
               );
+            }
+          }
+          continue;
+        }
+        if (frame.type === 'crossnode.runtime.fork_session') {
+          const request = typeof frame.id === 'string' ? entry.forkRequests?.get(frame.id) : undefined;
+          if (
+            request &&
+            entry.alive &&
+            !entry.closing &&
+            entry.controlVersion === 3 &&
+            frame.lease === entry.lease &&
+            request.sessionId === frame.session_id
+          ) {
+            const raw = frame.result;
+            if (
+              raw &&
+              typeof raw === 'object' &&
+              raw.ok === true &&
+              typeof raw.native_session_id === 'string' &&
+              raw.native_session_id.length > 0 &&
+              raw.native_session_id.length <= 200
+            ) {
+              request.finish({ ok: true, native_session_id: raw.native_session_id });
+            } else if (
+              raw &&
+              typeof raw === 'object' &&
+              raw.ok === false &&
+              typeof raw.code === 'string' &&
+              typeof raw.message === 'string'
+            ) {
+              request.finish({ ok: false, code: raw.code, message: raw.message });
+            } else {
+              request.finish(null);
             }
           }
           continue;
@@ -4639,6 +4794,7 @@ export class ConversationRuntimes {
     for (const request of entry.catalogRequests?.values() ?? []) request.finish(null);
     for(const request of entry.accountRequests?.values()??[])request.finish(null);
     for (const request of entry.quotaRequests?.values() ?? []) request.finish(null);
+    for (const request of entry.forkRequests?.values() ?? []) request.finish(null);
     for(const request of entry.mcpRequests?.values()??[])request.finish(request.action==='mcp_status'?this.unavailableMcp(request.nativeId,'RUNTIME_CLOSED'):
       {status:'unknown',native_session_id:request.nativeId,server_name:request.serverName!,reason:'RUNTIME_CLOSED'});
     for(const [id,binding]of entry.mcpOAuthBindings??[]) {

@@ -30,10 +30,11 @@ export const runtimeControlRequest = z
     images: nativeImageInputsSchema.optional(),
     audio: nativeAudioInputsSchema.optional(),
     embedded_contexts: nativeEmbeddedContextsSchema.optional(),
-    action: z.enum(['idle_touch', 'stop_subagent', 'goal_control', 'native_metadata', 'native_metadata_title', 'model_catalog','account_info','quota_read','mcp_status','mcp_reconnect','mcp_reconnect_result','mcp_reload','mcp_reload_result','mcp_oauth_login','mcp_oauth_result']).optional(),
+    action: z.enum(['idle_touch', 'stop_subagent', 'goal_control', 'native_metadata', 'native_metadata_title', 'model_catalog','account_info','quota_read','fork_session','mcp_status','mcp_reconnect','mcp_reconnect_result','mcp_reload','mcp_reload_result','mcp_oauth_login','mcp_oauth_result']).optional(),
     goal_action: z.enum(['pause','clear']).optional(),
     goal_interrupt:z.boolean().optional(),
     expected_native_session_id:z.string().min(1).max(200).optional(),
+    fork_cwd:z.string().min(1).max(2048).optional(),
     server_name:z.string().min(1).max(512).optional(),
     native_id: z.string().min(1).optional(),
     attempt_id: z.string().min(1).max(200).optional(),
@@ -44,9 +45,10 @@ export const runtimeControlRequest = z
   .refine(value => value.action === 'stop_subagent' || value.attempt_id === undefined)
   .refine(value => value.action === 'goal_control' ? !!value.goal_action : value.goal_action === undefined)
   .refine(value=>value.action==='goal_control'||value.goal_interrupt===undefined)
-  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0 || (value.action === undefined && ((value.images?.length ?? 0) > 0 || (value.audio?.length ?? 0) > 0 || (value.embedded_contexts?.length ?? 0) > 0)))
+  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('native_metadata') || value.action === 'model_catalog' || value.action==='account_info' || value.action==='quota_read' || value.action==='fork_session' || value.action?.startsWith('mcp_') ? value.text === '' : value.text.length > 0 || (value.action === undefined && ((value.images?.length ?? 0) > 0 || (value.audio?.length ?? 0) > 0 || (value.embedded_contexts?.length ?? 0) > 0)))
   .refine(value => value.action === undefined || (value.images === undefined && value.audio === undefined && value.embedded_contexts === undefined))
-  .refine(value => value.action === 'idle_touch' || value.action?.startsWith('mcp_') || value.action?.startsWith('native_metadata') ? !!value.expected_native_session_id : value.expected_native_session_id===undefined)
+  .refine(value => value.action === 'idle_touch' || value.action === 'fork_session' || value.action?.startsWith('mcp_') || value.action?.startsWith('native_metadata') ? !!value.expected_native_session_id : value.expected_native_session_id===undefined)
+  .refine(value => value.action === 'fork_session' ? !!value.fork_cwd : value.fork_cwd === undefined)
   .refine(value => value.action==='mcp_reconnect'||value.action==='mcp_reconnect_result'||value.action?.startsWith('mcp_oauth_') ? !!value.server_name : value.server_name===undefined);
 export const runtimeControlResult = z
   .object({
@@ -77,6 +79,9 @@ export const controlResult = (
   status: 'rejected' | 'unknown',
   reason: string,
 ): NativeInterjectionResult => ({ status, delivery: 'current_turn', reason });
+export type RuntimeForkSessionResult =
+  | { ok: true; native_session_id: string }
+  | { ok: false; code: string; message: string };
 export interface RuntimeControlTarget {
   id: string;
   signal: AbortSignal;
@@ -104,6 +109,7 @@ export class RuntimeControlInbox {
     modelCatalog?: () => Promise<ModelCatalog | null>;
     accountInfo?:(signal:AbortSignal)=>Promise<AgentAccount|null>;
     quotaRead?:(signal:AbortSignal)=>Promise<QuotaReaderResult|null>;
+    forkSession?:(request:{session_id:string;expected_native_session_id:string;fork_cwd:string},signal:AbortSignal)=>Promise<RuntimeForkSessionResult>;
     mcpOAuthLogin?:(request:RuntimeMcpRequest,signal:AbortSignal)=>Promise<NativeMcpOAuthResult>;
   nativeMetadata?:(request:RuntimeMcpRequest,signal:AbortSignal)=>Promise<NativeMetadata|null>;
     emit: (value: unknown) => void;
@@ -122,6 +128,7 @@ export class RuntimeControlInbox {
     modelCatalog?: () => Promise<ModelCatalog | null>;
     accountInfo?:(signal:AbortSignal)=>Promise<AgentAccount|null>;
     quotaRead?:(signal:AbortSignal)=>Promise<QuotaReaderResult|null>;
+    forkSession?:(request:{session_id:string;expected_native_session_id:string;fork_cwd:string},signal:AbortSignal)=>Promise<RuntimeForkSessionResult>;
     nativeMetadata?:(request:RuntimeMcpRequest,signal:AbortSignal)=>Promise<NativeMetadata|null>;
     emit: (value: unknown) => void;
     intervalMs?: number;
@@ -228,6 +235,51 @@ export class RuntimeControlInbox {
         session_id: request.session_id,
         id: request.id,
         quota,
+      });
+      return;
+    }
+    if (request.action === 'fork_session') {
+      const remaining = request.expires_at - Date.now();
+      let result: RuntimeForkSessionResult = {
+        ok: false,
+        code: 'RESIDENT_FORK_UNAVAILABLE',
+        message: 'Resident session fork expired or is unavailable.',
+      };
+      if (remaining > 0 && !this.stopped.signal.aborted && this.options.forkSession) {
+        const signal = AbortSignal.any([
+          this.stopped.signal,
+          AbortSignal.timeout(Math.max(1, Math.min(25000, remaining))),
+        ]);
+        try {
+          const value = await this.options.forkSession(
+            {
+              session_id: request.session_id,
+              expected_native_session_id: request.expected_native_session_id!,
+              fork_cwd: request.fork_cwd!,
+            },
+            signal,
+          );
+          if (!signal.aborted && request.expires_at > Date.now()) {
+            result = value;
+          }
+        } catch (cause) {
+          const code =
+            typeof (cause as { code?: unknown } | null)?.code === 'string' && (cause as { code: string }).code.trim()
+              ? (cause as { code: string }).code.trim()
+              : 'RESIDENT_FORK_UNAVAILABLE';
+          const message =
+            cause instanceof Error && cause.message.trim()
+              ? cause.message.trim()
+              : 'Could not fork native session in resident runtime.';
+          result = { ok: false, code, message };
+        }
+      }
+      this.options.emit({
+        type: 'crossnode.runtime.fork_session',
+        lease: this.options.lease,
+        session_id: request.session_id,
+        id: request.id,
+        result,
       });
       return;
     }

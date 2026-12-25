@@ -804,11 +804,22 @@ export class Backend {
       stage: 'selection', trigger, reason });
     const isFresh = !conversation.turn_count && !conversation.last_session_id;
     const mode: 'fresh' | 'resume' = isFresh ? 'fresh' : 'resume';
+    const materializedFork =
+      conversation.forked && !conversation.native_fork_pending
+        ? (this.conversations.materializedFork?.(conversation.id) ?? null)
+        : null;
+    const pendingMaterializedFork =
+      materializedFork && conversation.last_session_id === materializedFork.source_session_id
+        ? materializedFork
+        : null;
     const eligible = (value: Conversation) => !this.closing &&
-      !value.active_session_id && !value.archived && !value.deleted && !value.forked && !value.native_fork_pending &&
+      !value.active_session_id && !value.archived && !value.deleted &&
+      (!value.forked || (!!pendingMaterializedFork && value.last_session_id === pendingMaterializedFork.source_session_id)) &&
+      !value.native_fork_pending &&
       (isFresh ? (!value.turn_count && !value.last_session_id) : (value.turn_count > 0 || !!value.last_session_id));
     if (!eligible(conversation)) { skipped('not_empty_or_unavailable'); return; }
     const profile = this.agentProfiles.get(conversation.agent_profile_id);
+    if (pendingMaterializedFork && profile.provider !== 'antigravity') { skipped('not_empty_or_unavailable'); return; }
     const caps = providerCapabilitiesFor(profile.provider);
     if (profile.archived_at) { skipped('profile_archived'); return; }
     if (profile.provider==='codex' && profile.node_id!=='local' && trigger!=='updated' && this.nodes.live.has(profile.node_id))
@@ -872,6 +883,13 @@ export class Backend {
       }
       if (this.pendingPrewarmOpens.get(profile.node_id) !== selection) { skipped('selection_changed'); return; }
       const target = claudeHistory || antigravityHistory ? (() => {
+        if (antigravityHistory && pendingMaterializedFork) {
+          return {
+            source: pendingMaterializedFork.source_session_id,
+            native: pendingMaterializedFork.native_session_id,
+            directory: pendingMaterializedFork.runtime_directory,
+          };
+        }
         try {
           return this.sessions.historyTarget(conversation.id,conversation.project_id,snapshot,conversation.last_session_id!);
         } catch (error) {
@@ -1738,6 +1756,8 @@ export class Backend {
         project_id,
         fork_id,
         agent_profile_id,
+        source_conversation_id,
+        source_session_id,
         source_native_session_id,
       }) => {
         const profile = this.agentProfiles.get(agent_profile_id);
@@ -1747,7 +1767,11 @@ export class Backend {
           nodes: this.nodes,
           host,
           forkId: fork_id,
+          sourceConversationId: source_conversation_id,
+          sourceSessionId: source_session_id,
           sourceNativeSessionId: source_native_session_id,
+          residentFork: (request, signal) =>
+            this.sessions.conversationRuntimes.forkAntigravitySession(request, signal),
         });
       },
     });

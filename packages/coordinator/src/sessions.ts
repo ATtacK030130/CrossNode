@@ -3109,10 +3109,18 @@ export class Sessions {
       }
       if ([...this.live.values()].some((s) => s.runtimeDirectory === runtimeDirectory))
         fail('BUSY', 'Another turn is using this native session runtime.');
+      const resumeHistory =
+        args.resume_from && !args.fork_from && !args.materialized_fork
+          ? { source: args.resume_from, native: parent.native_session_id, directory: runtimeDirectory }
+          : args.materialized_fork && !args.fork_from && args.provider === 'antigravity'
+            ? {
+                source: args.materialized_fork.source_session_id,
+                native: args.materialized_fork.native_session_id,
+                directory: args.materialized_fork.runtime_directory,
+              }
+            : undefined;
       if (
-        args.resume_from &&
-        !args.fork_from &&
-        !args.materialized_fork &&
+        resumeHistory &&
         agentProfile &&
         !args.control &&
         !args.native_goal
@@ -3136,7 +3144,8 @@ export class Sessions {
                 agentProfile,
                 args.native_controls,
                 'resume',
-                {source:args.resume_from,native:parent.native_session_id,directory:runtimeDirectory},args.id,
+                resumeHistory,
+                args.id,
               ) ?? runtimeDirectory;
           }
         }

@@ -210,10 +210,23 @@ export async function materializeAntigravityFork(input: {
   nodes: Nodes;
   host: Host;
   forkId: string;
+  sourceConversationId?: string;
+  sourceSessionId?: string;
   sourceNativeSessionId: string;
+  residentFork?: (
+    request: {
+      conversationId: string;
+      sourceSessionId: string;
+      sourceNativeSessionId: string;
+      forkCwd: string;
+      nodeBinding: string | null;
+      timeoutMs: number;
+    },
+    signal?: AbortSignal,
+  ) => Promise<{ native_session_id: string } | null>;
   signal?: AbortSignal;
 }): Promise<AntigravityForkResult> {
-  const { profile, nodes, host, forkId, sourceNativeSessionId, signal } = input;
+  const { profile, nodes, host, forkId, sourceConversationId, sourceSessionId, sourceNativeSessionId, residentFork, signal } = input;
   if (profile.provider !== 'antigravity') {
     fail('INVALID_CONFIG', 'Eager Antigravity fork requires an Antigravity profile.');
   }
@@ -229,6 +242,22 @@ export async function materializeAntigravityFork(input: {
       fail('AGENT_PLATFORM_UNSUPPORTED', 'This Agent is not supported on the selected runtime node platform.');
     }
     const runtimeDirectory = path.join(host.config.state_dir, 'agent-runs', 'fork-' + forkId);
+    if (residentFork && sourceConversationId && sourceSessionId) {
+      const fast = await residentFork(
+        {
+          conversationId: sourceConversationId,
+          sourceSessionId,
+          sourceNativeSessionId,
+          forkCwd: runtimeDirectory,
+          nodeBinding: null,
+          timeoutMs: 25000,
+        },
+        signal,
+      );
+      if (fast) {
+        return { native_session_id: fast.native_session_id, runtime_directory: runtimeDirectory };
+      }
+    }
     return await materializeLocalAntigravityFork(
       {
         executable: preview.executable,
@@ -240,6 +269,7 @@ export async function materializeAntigravityFork(input: {
         timeout_ms: 25000,
       },
       signal,
+      { waitForClose: false },
     );
   }
 
@@ -254,6 +284,22 @@ export async function materializeAntigravityFork(input: {
       : executionRuntimeRoot(node.remote_root, node.execution_user ?? node.username);
   const runtimeDirectory =
     runtimeRoot + '/fork-' + forkId + '-' + randomBytes(4).toString('hex');
+  if (residentFork && sourceConversationId && sourceSessionId) {
+    const fast = await residentFork(
+      {
+        conversationId: sourceConversationId,
+        sourceSessionId,
+        sourceNativeSessionId,
+        forkCwd: runtimeDirectory,
+        nodeBinding: preview.node_runtime_hash ?? null,
+        timeoutMs: 25000,
+      },
+      signal,
+    );
+    if (fast) {
+      return { native_session_id: fast.native_session_id, runtime_directory: runtimeDirectory };
+    }
+  }
   return await runRemoteAntigravityFork(
     profile.node_id,
     nodes,

@@ -222,6 +222,10 @@ interface Runtime {
     emit: (event: Record<string, any>) => void;
     onSubmissionStarted?: () => void;
   }): Promise<TurnResult>;
+  forkSession?(
+    options: { sourceNativeSessionId: string; cwd: string },
+    signal?: AbortSignal,
+  ): Promise<{ native_session_id: string }>;
   close(): Promise<void>;
 }
 
@@ -367,6 +371,74 @@ async function startNativeMcpOAuth(request:RuntimeMcpRequest,signal:AbortSignal)
     return value;
   }finally{mcpMaintenanceTask=undefined;release();}
 }
+async function forkResidentSession(
+  request: { session_id: string; expected_native_session_id: string; fork_cwd: string },
+  signal: AbortSignal,
+): Promise<{ ok: true; native_session_id: string } | { ok: false; code: string; message: string }> {
+  if (
+    activeId ||
+    mcpMaintenanceTask ||
+    commandAdmitted ||
+    commandReading ||
+    gate?.poisoned ||
+    !runtime?.alive ||
+    !runtime.forkSession ||
+    runtime.sessionId !== request.expected_native_session_id
+  ) {
+    return { ok: false, code: 'RESIDENT_FORK_UNAVAILABLE', message: 'Resident runtime is busy or unavailable.' };
+  }
+  const owner = runtime;
+  let release!: () => void;
+  mcpMaintenanceTask = new Promise<void>((resolve) => { release = resolve; });
+  let createdDir = false;
+  let succeeded = false;
+  try {
+    if (!path.isAbsolute(request.fork_cwd)) {
+      return { ok: false, code: 'INVALID_CONFIG', message: 'Fork runtime directory must be absolute.' };
+    }
+    try {
+      const stat = await fs.lstat(request.fork_cwd);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) {
+        return { ok: false, code: 'INVALID_CONFIG', message: 'Fork runtime directory must be an ordinary directory.' };
+      }
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === 'ENOENT') {
+        await fs.mkdir(request.fork_cwd, { recursive: true, mode: 0o700 });
+        createdDir = true;
+      } else {
+        throw cause;
+      }
+    }
+    if (activeId || runtime !== owner || !owner.alive || owner.sessionId !== request.expected_native_session_id) {
+      return { ok: false, code: 'RESIDENT_FORK_UNAVAILABLE', message: 'Resident runtime state changed before fork.' };
+    }
+    const forked = await owner.forkSession!(
+      { sourceNativeSessionId: request.expected_native_session_id, cwd: request.fork_cwd },
+      signal,
+    );
+    if (!forked.native_session_id || forked.native_session_id === request.expected_native_session_id) {
+      return { ok: false, code: 'NATIVE_SESSION_MISMATCH', message: 'Resident fork did not confirm a distinct child session.' };
+    }
+    succeeded = true;
+    return { ok: true, native_session_id: forked.native_session_id };
+  } catch (cause) {
+    const code =
+      typeof (cause as { code?: unknown } | null)?.code === 'string' && (cause as { code: string }).code.trim()
+        ? (cause as { code: string }).code.trim()
+        : 'RESIDENT_FORK_UNAVAILABLE';
+    const message =
+      cause instanceof Error && cause.message.trim()
+        ? cause.message.trim()
+        : 'Could not fork native session in resident runtime.';
+    return { ok: false, code, message };
+  } finally {
+    if (!succeeded && createdDir) {
+      await fs.rm(request.fork_cwd, { recursive: true, force: true }).catch(() => {});
+    }
+    mcpMaintenanceTask = undefined;
+    release();
+  }
+}
 const currentInterrupt = () => interrupting;
 async function interruptCurrent(request: RuntimeInterruptRequest): Promise<RuntimeInterruptResult> {
   if (!promptActive || activeId !== request.session_id || !activeAbort || activeAbort.signal.aborted ||
@@ -422,6 +494,7 @@ const controls =
         modelCatalog: () => catalogReader?.() ?? Promise.resolve(null),
         accountInfo:signal=>accountReader?.(signal) ?? Promise.resolve(null),
         quotaRead: (signal) => quotaReader?.(signal) ?? Promise.resolve(null),
+        forkSession: forkResidentSession,
         nativeMetadata: async(request,signal)=>{
           if(activeId||mcpMaintenanceTask)return null;
           const owner=await currentMcpOwner(request,signal).catch(()=>null);
@@ -2063,7 +2136,7 @@ const commandChanges = new RuntimeDirectorySignal(bootstrap.runtime_directory, [
 write({
   type: 'crossnode.runtime.ready',
   ...(bootstrap.protocol_version === 3
-    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, pi_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, idle_touch:!!bootstrap.durable, catalog_hint:true, image_refs:!!turnImages, quota_read: true }
+    ? { protocol_version: 3, control_lease: bootstrap.control_lease, model_catalog: true, claude_live_settings: true, codex_live_settings:true, codex_thread_title: true, antigravity_live_settings: true, antigravity_resident_fork: true, minimax_live_settings: true, zcode_live_settings: true, grok_live_settings: true, pi_live_settings: true, native_interrupt: true, native_mcp:true, native_metadata:true, claude_prewarm:true, runtime_prewarm:true, claude_initial_context:true, idle_retirement:true, idle_touch:!!bootstrap.durable, catalog_hint:true, image_refs:!!turnImages, quota_read: true }
     : {}),
 });
 controls?.start();

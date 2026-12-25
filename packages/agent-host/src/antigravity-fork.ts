@@ -49,6 +49,7 @@ export type AntigravityForkResult = z.infer<typeof antigravityForkResultSchema>;
 export async function materializeLocalAntigravityFork(
   rawInput: AntigravityForkInput,
   signal?: AbortSignal,
+  options?: { waitForClose?: boolean },
 ): Promise<AntigravityForkResult> {
   const input = antigravityForkInputSchema.parse(rawInput);
   signal?.throwIfAborted();
@@ -88,6 +89,7 @@ export async function materializeLocalAntigravityFork(
         boundary: 'after',
         before_message_id: 'eager-fork',
       },
+      forkOnly: true,
       signal: controller.signal,
     });
     const childSessionId = runtime.sessionId;
@@ -117,7 +119,11 @@ export async function materializeLocalAntigravityFork(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
-    await runtime?.close().catch(() => {});
+    if (succeeded && options?.waitForClose === false) {
+      void runtime?.close().catch(() => {});
+    } else {
+      await runtime?.close().catch(() => {});
+    }
     if (!succeeded && createdDir) {
       await fs.rm(input.runtime_directory, { recursive: true, force: true }).catch(() => {});
     }
