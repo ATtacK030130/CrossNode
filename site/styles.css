@@ -66,7 +66,7 @@
     'Source Han Serif SC', 'PingFang SC', 'Microsoft YaHei', serif;
   --mono-base:
     'Geist Mono Variable', 'JetBrains Mono', 'Cascadia Code', 'Cascadia Mono', 'SF Mono', Consolas,
-    monospace;
+    'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', monospace;
   --mono: var(--mono-base);
   --font-mono: var(--mono);
   /* Agent reply prose only; lib-typography.ts overrides it inline from Settings → Fonts.
