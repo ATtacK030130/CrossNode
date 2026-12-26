@@ -24,6 +24,8 @@ import {
   composerSegmentsModelText,
   composerSegmentsPlainText,
   composerSegmentsQuotes,
+  computeComposerDeleteRange,
+  deleteComposerRange,
   formatComposerSegments,
   insertQuoteIntoSegments,
   insertSegmentsAtRange,
@@ -36,6 +38,8 @@ import {
   quoteSingleLinePreview,
   removeQuoteFromSegments,
   sliceComposerSegments,
+  type ComposerDeleteDirection,
+  type ComposerDeleteUnit,
   type ComposerQuoteItem,
   type ComposerSegment,
   type ComposerSelectionRange,
@@ -207,18 +211,74 @@ function renderSegmentsToDom(
   root.replaceChildren(fragment);
 }
 
-function maintainTrailingSentinel(root: HTMLElement): void {
-  const last = root.lastChild;
-  if (isSentinelBr(last)) {
-    const prev = last.previousSibling;
-    if (!prev) return;
-    const prevEndsWithNewline =
-      prev.nodeType === Node.TEXT_NODE && Boolean(prev.nodeValue?.endsWith('\n'));
-    if (!prevEndsWithNewline) {
-      last.remove();
+function isQuoteElement(node: Node | null | undefined): node is HTMLElement {
+  return node instanceof HTMLElement && Boolean(node.dataset.quoteId);
+}
+
+/**
+ * Identifies `<br>` elements that exist purely as browser caret placeholders and must NOT
+ * be promoted into logical `'\n'` characters:
+ * - our own trailing sentinel `<br data-quote-sentinel="1">`
+ * - sole `<br>` inside the root or an empty block element
+ * - any trailing `<br>` at the end of a container (line-terminating placeholder)
+ * - any bare `<br>` synthesized by Blink directly adjacent to an atomic `[data-quote-id]` token
+ */
+function isIgnoredPlaceholderBr(
+  br: HTMLBRElement,
+  container: Node,
+  root: HTMLElement,
+  children: NodeListOf<ChildNode>,
+  index: number,
+): boolean {
+  if (isSentinelBr(br)) return true;
+  if (children.length === 1 && (container === root || isBlockElement(container))) return true;
+  const prev = index > 0 ? children[index - 1] : null;
+  const next = index + 1 < children.length ? children[index + 1] : null;
+  if (!next) return true;
+  if (isQuoteElement(prev) || isQuoteElement(next)) return true;
+  return false;
+}
+
+/** Returns true if `root` contains any non-canonical element (bare `<br>`, displaced sentinel, `<div>`, etc.). */
+function hasNonCanonicalDom(root: HTMLElement): boolean {
+  const children = root.childNodes;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i]!;
+    if (child.nodeType === Node.TEXT_NODE) continue;
+    if (child instanceof HTMLElement) {
+      if (child.dataset.quoteId) continue;
+      if (isSentinelBr(child)) {
+        const isValidTrailing =
+          i === children.length - 1 &&
+          (i === 0 ||
+            (children[i - 1]!.nodeType === Node.TEXT_NODE &&
+              Boolean(children[i - 1]!.nodeValue?.endsWith('\n'))));
+        if (isValidTrailing) continue;
+        return true;
+      }
+      return true;
     }
-    return;
+    return true;
   }
+  return false;
+}
+
+function maintainTrailingSentinel(root: HTMLElement): void {
+  // Clean up any stale sentinel `<br>` that is no longer the valid trailing sentinel.
+  const sentinels = root.querySelectorAll<HTMLBRElement>('br[data-quote-sentinel="1"]');
+  for (const br of sentinels) {
+    const isValidLast =
+      br.parentNode === root &&
+      br === root.lastChild &&
+      (!br.previousSibling ||
+        (br.previousSibling.nodeType === Node.TEXT_NODE &&
+          Boolean(br.previousSibling.nodeValue?.endsWith('\n'))));
+    if (!isValidLast) {
+      br.remove();
+    }
+  }
+  const last = root.lastChild;
+  if (isSentinelBr(last)) return;
   if (!last || (last.nodeType === Node.TEXT_NODE && last.nodeValue?.endsWith('\n'))) {
     root.appendChild(createSentinelBr());
   }
@@ -248,12 +308,10 @@ function readSegmentsFromDom(
         if (quoteId) {
           const item = quoteMap.get(quoteId);
           if (item) out.push({ type: 'quote', quote: item });
-        } else if (child.tagName === 'BR') {
-          if (isSentinelBr(child)) continue;
-          const isOnlyPlaceholder =
-            (container === root && children.length === 1) ||
-            (isBlockElement(container) && container !== root && children.length === 1);
-          if (!isOnlyPlaceholder) pushText('\n');
+        } else if (child instanceof HTMLBRElement) {
+          if (!isIgnoredPlaceholderBr(child, container, root, children, i)) {
+            pushText('\n');
+          }
         } else if (isBlockElement(child)) {
           if (i > 0) pushText('\n');
           walk(child);
@@ -309,16 +367,14 @@ function domPointToModelOffset(
             return;
           }
           offset += 1;
-        } else if (child.tagName === 'BR') {
+        } else if (child instanceof HTMLBRElement) {
           if (child === targetNode) {
             found = true;
             return;
           }
-          if (isSentinelBr(child)) continue;
-          const isOnlyPlaceholder =
-            (container === root && children.length === 1) ||
-            (isBlockElement(container) && container !== root && children.length === 1);
-          if (!isOnlyPlaceholder) offset += 1;
+          if (!isIgnoredPlaceholderBr(child, container, root, children, i)) {
+            offset += 1;
+          }
         } else if (isBlockElement(child)) {
           if (i > 0) offset += 1;
           walk(child);
@@ -369,15 +425,15 @@ function modelOffsetToDomPoint(
             return;
           }
           remaining -= 1;
-        } else if (child.tagName === 'BR') {
+        } else if (child instanceof HTMLBRElement) {
           if (isSentinelBr(child)) {
-            resolved = { node: container, offset: i };
-            return;
+            if (remaining === 0) {
+              resolved = { node: container, offset: i };
+              return;
+            }
+            continue;
           }
-          const isOnlyPlaceholder =
-            (container === root && children.length === 1) ||
-            (isBlockElement(container) && container !== root && children.length === 1);
-          if (!isOnlyPlaceholder) {
+          if (!isIgnoredPlaceholderBr(child, container, root, children, i)) {
             if (remaining === 0) {
               resolved = { node: container, offset: i };
               return;
@@ -710,9 +766,17 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     const undoStackRef = useRef<HistorySnapshot[]>([]);
     const redoStackRef = useRef<HistorySnapshot[]>([]);
     const lastTypingSnapshotAtRef = useRef(0);
+    const lastEditKindRef = useRef<'insert' | 'delete' | null>(null);
     const observerRef = useRef<MutationObserver | null>(null);
     const syncFromDomInputRef = useRef<
       ((allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => void) | null
+    >(null);
+    const applyModelDeletionRef = useRef<
+      ((
+        direction: ComposerDeleteDirection,
+        unit: ComposerDeleteUnit,
+        explicitRange?: ComposerSelectionRange | null,
+      ) => boolean) | null
     >(null);
 
     const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
@@ -784,6 +848,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         for (const quote of composerSegmentsAtoms(nextSegments)) {
           quoteMapRef.current.set(quote.id, quote);
         }
+        lastTypingSnapshotAtRef.current = 0;
+        lastEditKindRef.current = null;
         pendingSelectionRef.current = nextSelection;
         lastSelectionRef.current = nextSelection;
         keepHistoryOnSyncRef.current = true;
@@ -869,6 +935,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         observerRef.current?.takeRecords();
         lastEmittedRef.current = segments;
         compositionStartPlainRef.current = null;
+        lastTypingSnapshotAtRef.current = 0;
+        lastEditKindRef.current = null;
         const keepHistory = keepHistoryOnSyncRef.current;
         keepHistoryOnSyncRef.current = false;
         if (!segments.length) {
@@ -1038,6 +1106,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       (allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => {
         const root = editorRef.current;
         if (!root) return;
+        const prevSelectionBeforeInput = lastSelectionRef.current;
         const preservedSelection = cleanStrayArrowCharsInDom(root);
         if (allowSentinelCleanup) {
           maintainTrailingSentinel(root);
@@ -1061,19 +1130,44 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           nextSegments = clamped.segments;
         }
 
-        if (allowSentinelCleanup && nextSegments.length === 0) {
-          if (!(root.childNodes.length === 1 && isSentinelBr(root.firstChild))) {
-            root.replaceChildren(createSentinelBr());
-            if (document.activeElement === root) {
-              applyDomSelection(root, 0, 0);
-            }
-          }
-        }
-
         const liveRange = readDomSelectionRange(root);
         const nextLen = composerSegmentsLength(nextSegments);
         const caret = Math.min(liveRange?.end ?? nextLen, nextLen);
         const nextSelection = { start: Math.min(liveRange?.start ?? caret, caret), end: caret };
+
+        // Reconcile empty DOM, rejected maxLength overflow, or Blink-injected non-canonical nodes
+        // (such as bare `<br>` placeholders synthesized after cancelling IME next to a quote token).
+        if (allowSentinelCleanup) {
+          if (nextSegments.length === 0) {
+            if (!(root.childNodes.length === 1 && isSentinelBr(root.firstChild))) {
+              root.replaceChildren(createSentinelBr());
+              if (document.activeElement === root) {
+                applyDomSelection(root, 0, 0);
+              }
+            }
+          } else if (exceededMax || hasNonCanonicalDom(root)) {
+            renderSegmentsToDom(
+              root,
+              nextSegments,
+              openQuoteId,
+              quoteTitle,
+              Boolean(onMentionClick),
+              activeMentionId,
+            );
+            if (document.activeElement === root) {
+              if (exceededMax || !liveRange) {
+                applyDomSelection(root, caret, caret);
+              } else {
+                applyDomSelection(
+                  root,
+                  Math.min(liveRange.anchor, nextLen),
+                  Math.min(liveRange.focus, nextLen),
+                );
+              }
+            }
+          }
+        }
+
         if (liveRange) {
           lastSelectionRef.current = nextSelection;
         }
@@ -1085,28 +1179,31 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         const now = Date.now();
         const segmentsChanged = !composerSegmentsEqual(prevSegments, nextSegments);
         if (allowSentinelCleanup && segmentsChanged) {
-          if (now - lastTypingSnapshotAtRef.current > 650) {
+          const editKind =
+            composerSegmentsLength(nextSegments) < composerSegmentsLength(prevSegments)
+              ? 'delete'
+              : 'insert';
+          if (
+            lastEditKindRef.current !== editKind ||
+            now - lastTypingSnapshotAtRef.current > 650
+          ) {
             const prevLen = composerSegmentsLength(prevSegments);
             pushUndo(
               prevSegments,
-              lastSelectionRef.current
+              prevSelectionBeforeInput
                 ? {
-                    start: Math.min(lastSelectionRef.current.start, prevLen),
-                    end: Math.min(lastSelectionRef.current.end, prevLen),
+                    start: Math.min(prevSelectionBeforeInput.start, prevLen),
+                    end: Math.min(prevSelectionBeforeInput.end, prevLen),
                   }
                 : { start: prevLen, end: prevLen },
             );
           }
           lastTypingSnapshotAtRef.current = now;
+          lastEditKindRef.current = editKind;
         }
 
-        // At the limit the model may be unchanged, so there may be no React render to
-        // remove the rejected input. Reconcile the DOM once the IME has committed.
-        if (exceededMax && allowSentinelCleanup) {
-          renderSegmentsToDom(root, nextSegments, openQuoteId, quoteTitle, Boolean(onMentionClick), activeMentionId);
-          if (document.activeElement === root) applyDomSelection(root, caret, caret);
-        }
         observerRef.current?.takeRecords();
+        segmentsRef.current = nextSegments;
         lastEmittedRef.current = nextSegments;
         if (segmentsChanged) {
           onChange(nextSegments, nextSelection);
@@ -1131,6 +1228,177 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     );
     syncFromDomInputRef.current = syncFromDomInput;
 
+    const applyModelDeletion = useCallback(
+      (
+        direction: ComposerDeleteDirection,
+        unit: ComposerDeleteUnit,
+        explicitRange?: ComposerSelectionRange | null,
+      ): boolean => {
+        const root = editorRef.current;
+        if (!root || disabled) return false;
+        const prevSegments = segmentsRef.current;
+        const docLen = composerSegmentsLength(prevSegments);
+        const live = readDomSelectionRange(root);
+        const range: ComposerSelectionRange = explicitRange
+          ? {
+              start: Math.max(0, Math.min(explicitRange.start, docLen)),
+              end: Math.max(
+                Math.max(0, Math.min(explicitRange.start, docLen)),
+                Math.min(explicitRange.end, docLen),
+              ),
+            }
+          : live
+            ? { start: Math.min(live.start, docLen), end: Math.min(live.end, docLen) }
+            : currentRangeOrEnd();
+
+        const deleteRange = computeComposerDeleteRange(prevSegments, range, direction, unit, {
+          isMac,
+        });
+        if (!deleteRange) return true;
+
+        const result = deleteComposerRange(prevSegments, deleteRange);
+        const nextSegments = result.segments;
+        const nextSelection: ComposerSelectionRange = {
+          start: result.caret,
+          end: result.caret,
+        };
+
+        const now = Date.now();
+        const isCoalesceableCharDelete =
+          unit === 'char' &&
+          range.start === range.end &&
+          result.removedQuoteIds.length === 0 &&
+          !result.removedText.includes('\n');
+        if (
+          !isCoalesceableCharDelete ||
+          lastEditKindRef.current !== 'delete' ||
+          now - lastTypingSnapshotAtRef.current > 650
+        ) {
+          pushUndo(prevSegments, range);
+        }
+        lastTypingSnapshotAtRef.current = isCoalesceableCharDelete ? now : 0;
+        lastEditKindRef.current = isCoalesceableCharDelete ? 'delete' : null;
+
+        const nextOpenQuoteId =
+          openQuoteId && result.removedQuoteIds.includes(openQuoteId) ? null : openQuoteId;
+        if (openQuoteId && nextOpenQuoteId === null) {
+          setOpenQuoteId(null);
+        }
+
+        for (const quote of composerSegmentsAtoms(nextSegments)) {
+          quoteMapRef.current.set(quote.id, quote);
+        }
+
+        const prevPlain = composerSegmentsModelText(prevSegments);
+        renderSegmentsToDom(
+          root,
+          nextSegments,
+          nextOpenQuoteId,
+          quoteTitle,
+          Boolean(onMentionClick),
+          activeMentionId,
+        );
+        observerRef.current?.takeRecords();
+        segmentsRef.current = nextSegments;
+        lastEmittedRef.current = nextSegments;
+        lastSelectionRef.current = nextSelection;
+        pendingSelectionRef.current = null;
+        pendingFocusRef.current = false;
+        keepHistoryOnSyncRef.current = true;
+
+        const nextLen = composerSegmentsLength(nextSegments);
+        if (document.activeElement !== root) {
+          root.focus({ preventScroll: true });
+        }
+        applyDomSelection(root, result.caret, result.caret);
+        if (!nextSegments.length) {
+          root.scrollTop = 0;
+        } else {
+          scrollCaretIntoView(root, result.caret, nextLen);
+        }
+
+        onChangeRef.current(nextSegments, nextSelection);
+        onSelectionChangeRef.current?.(nextSelection);
+
+        if (onTextEdited) {
+          const nextPlain = composerSegmentsModelText(nextSegments);
+          if (nextPlain !== prevPlain) {
+            onTextEdited({
+              element: root,
+              previousPlain: prevPlain,
+              nextPlain,
+              inserted: null,
+              caret: result.caret,
+              hasQuotes: composerSegmentsQuotes(nextSegments).length > 0,
+            });
+          }
+        }
+        return true;
+      },
+      [
+        activeMentionId,
+        currentRangeOrEnd,
+        disabled,
+        onMentionClick,
+        onTextEdited,
+        openQuoteId,
+        pushUndo,
+        quoteTitle,
+      ],
+    );
+    applyModelDeletionRef.current = applyModelDeletion;
+
+    // Intercept native `beforeinput` deletions (e.g. context-menu Delete/Cut, macOS Ctrl+H/D/K,
+    // touch keyboards) when atomic quote/mention tokens are present so Blink never mutates around
+    // `contenteditable="false"` spans.
+    useEffect(() => {
+      const root = editorRef.current;
+      if (!root || disabled) return;
+      const handleBeforeInput = (event: InputEvent) => {
+        if (isComposingRef.current || event.isComposing) return;
+        if (composerSegmentsAtoms(segmentsRef.current).length === 0) return;
+        let plan: { direction: ComposerDeleteDirection; unit: ComposerDeleteUnit; rangeOnly?: boolean } | null = null;
+        switch (event.inputType) {
+          case 'deleteContentBackward':
+            plan = { direction: 'backward', unit: 'char' };
+            break;
+          case 'deleteContentForward':
+            plan = { direction: 'forward', unit: 'char' };
+            break;
+          case 'deleteWordBackward':
+            plan = { direction: 'backward', unit: 'word' };
+            break;
+          case 'deleteWordForward':
+            plan = { direction: 'forward', unit: 'word' };
+            break;
+          case 'deleteSoftLineBackward':
+          case 'deleteHardLineBackward':
+            plan = { direction: 'backward', unit: 'line' };
+            break;
+          case 'deleteSoftLineForward':
+          case 'deleteHardLineForward':
+            plan = { direction: 'forward', unit: 'line' };
+            break;
+          case 'deleteContent':
+          case 'deleteByCut':
+            plan = { direction: 'backward', unit: 'char', rangeOnly: true };
+            break;
+          default:
+            return;
+        }
+        if (plan.rangeOnly) {
+          const live = readDomSelectionRange(root);
+          if (!live || live.start === live.end) return;
+        }
+        if (event.cancelable) {
+          event.preventDefault();
+          applyModelDeletionRef.current?.(plan.direction, plan.unit);
+        }
+      };
+      root.addEventListener('beforeinput', handleBeforeInput);
+      return () => root.removeEventListener('beforeinput', handleBeforeInput);
+    }, [disabled]);
+
     // Reconcile external DOM mutations (e.g. UIA or automation scripts mutating contentEditable
     // without dispatching an input event) so React state and send-button visibility stay in sync.
     useEffect(() => {
@@ -1140,7 +1408,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         if (isComposingRef.current) return;
         const currentModel = lastEmittedRef.current ?? segmentsRef.current;
         const domSegments = readSegmentsFromDom(root, quoteMapRef.current);
-        if (composerSegmentsEqual(currentModel, domSegments)) return;
+        if (composerSegmentsEqual(currentModel, domSegments) && !hasNonCanonicalDom(root)) return;
         syncFromDomInputRef.current?.(true, null);
       });
       observer.observe(root, { childList: true, characterData: true, subtree: true });
@@ -1276,52 +1544,35 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         return;
       }
 
-      // Atomic Backspace immediately after a quote token
+      // Model-driven Backspace / Delete whenever atomic quote/mention tokens are present.
+      // Prevents Blink from injecting placeholder `<br>` ghost lines or swallowing tokens on
+      // newline / word / range deletions around `contenteditable="false"` spans.
       if (
-        event.key === 'Backspace' &&
-        collapsed &&
-        selStart > 0 &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey
+        (event.key === 'Backspace' || event.key === 'Delete') &&
+        composerSegmentsAtoms(segmentsRef.current).length > 0
       ) {
-        const prevQuote = quoteAtModelOffset(segmentsRef.current, selStart - 1);
-        if (prevQuote) {
-          event.preventDefault();
-          lastTypingSnapshotAtRef.current = 0;
-          if (openQuoteId === prevQuote.id) setOpenQuoteId(null);
-          const before = sliceComposerSegments(segmentsRef.current, 0, selStart - 1);
-          const after = sliceComposerSegments(segmentsRef.current, selStart, docLen);
-          commitProgrammatic(
-            normalizeComposerSegments([...before, ...after]),
-            { start: selStart - 1, end: selStart - 1 },
-            { focus: true, recordUndo: true, prevSelection: { start: selStart, end: selEnd } },
-          );
-          return;
+        const direction: ComposerDeleteDirection =
+          event.key === 'Backspace' ? 'backward' : 'forward';
+        let unit: ComposerDeleteUnit | null = null;
+        if (isMac) {
+          if (event.metaKey && !event.ctrlKey && !event.altKey) unit = 'line';
+          else if (event.altKey && !event.ctrlKey && !event.metaKey) unit = 'word';
+          else if (!event.ctrlKey && !event.altKey && !event.metaKey) unit = 'char';
+        } else {
+          if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) unit = 'line';
+          else if (event.ctrlKey && !event.altKey && !event.metaKey) unit = 'word';
+          else if (
+            !event.ctrlKey &&
+            !event.altKey &&
+            !event.metaKey &&
+            !(event.key === 'Delete' && event.shiftKey)
+          ) {
+            unit = 'char';
+          }
         }
-      }
-
-      // Atomic Delete immediately before a quote token
-      if (
-        event.key === 'Delete' &&
-        collapsed &&
-        selStart < docLen &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey
-      ) {
-        const nextQuote = quoteAtModelOffset(segmentsRef.current, selStart);
-        if (nextQuote) {
+        if (unit !== null) {
           event.preventDefault();
-          lastTypingSnapshotAtRef.current = 0;
-          if (openQuoteId === nextQuote.id) setOpenQuoteId(null);
-          const before = sliceComposerSegments(segmentsRef.current, 0, selStart);
-          const after = sliceComposerSegments(segmentsRef.current, selStart + 1, docLen);
-          commitProgrammatic(
-            normalizeComposerSegments([...before, ...after]),
-            { start: selStart, end: selStart },
-            { focus: true, recordUndo: true, prevSelection: { start: selStart, end: selEnd } },
-          );
+          applyModelDeletion(direction, unit, { start: selStart, end: selEnd });
           return;
         }
       }
@@ -1394,21 +1645,19 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       const live = readDomSelectionRange(root);
       if (!live || live.start === live.end) return;
       const selected = sliceComposerSegments(segmentsRef.current, live.start, live.end);
-      if (!selected.some((seg) => seg.type === 'quote')) return;
+      const selectedHasAtom = selected.some((seg) => seg.type === 'quote');
+      const docHasAtom = composerSegmentsAtoms(segmentsRef.current).length > 0;
+      if (!selectedHasAtom && !(isCut && !disabled && docHasAtom)) return;
 
       event.preventDefault();
-      event.clipboardData.setData('text/plain', formatComposerSegments(selected));
-      event.clipboardData.setData(COMPOSER_SEGMENTS_MIME, JSON.stringify(selected));
+      if (selectedHasAtom) {
+        event.clipboardData.setData('text/plain', formatComposerSegments(selected));
+        event.clipboardData.setData(COMPOSER_SEGMENTS_MIME, JSON.stringify(selected));
+      } else {
+        event.clipboardData.setData('text/plain', composerSegmentsPlainText(selected));
+      }
       if (isCut && !disabled) {
-        lastTypingSnapshotAtRef.current = 0;
-        const docLen = composerSegmentsLength(segmentsRef.current);
-        const before = sliceComposerSegments(segmentsRef.current, 0, live.start);
-        const after = sliceComposerSegments(segmentsRef.current, live.end, docLen);
-        commitProgrammatic(
-          normalizeComposerSegments([...before, ...after]),
-          { start: live.start, end: live.start },
-          { focus: true, recordUndo: true, prevSelection: { start: live.start, end: live.end } },
-        );
+        applyModelDeletion('backward', 'char', { start: live.start, end: live.end });
       }
     };
 

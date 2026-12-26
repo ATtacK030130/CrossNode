@@ -429,6 +429,285 @@ export function removeQuoteFromSegments(
   return { segments: normalizeComposerSegments(next), caret: removedAt };
 }
 
+export type ComposerDeleteDirection = 'backward' | 'forward';
+export type ComposerDeleteUnit = 'char' | 'word' | 'line';
+
+const MODEL_ATOM_CHAR = '\uFFFC';
+const HORIZONTAL_SPACE_RE = /[ \t]/;
+const WORD_CHAR_FALLBACK_RE = /[\p{L}\p{N}_]/u;
+
+const graphemeSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : null;
+
+const wordSegmenter =
+  typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'word' })
+    : null;
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+function stepGraphemeBackward(text: string, runStart: number, caret: number): number {
+  if (caret <= runStart) return runStart;
+  if (graphemeSegmenter) {
+    // Keep a bounded window ending at `caret` so single-char deletes stay O(1) even on large prompts.
+    let winStart = Math.max(runStart, caret - 64);
+    while (winStart > runStart) {
+      const code = text.charCodeAt(winStart);
+      if (isLowSurrogate(code) || code === 0x200d || code === 0xfe0f) {
+        winStart--;
+        continue;
+      }
+      if (winStart > runStart && text.charCodeAt(winStart - 1) === 0x200d) {
+        winStart--;
+        continue;
+      }
+      break;
+    }
+    const slice = text.slice(winStart, caret);
+    let lastIndex = 0;
+    for (const part of graphemeSegmenter.segment(slice)) {
+      lastIndex = part.index;
+    }
+    return winStart + lastIndex;
+  }
+  if (
+    caret - 2 >= runStart &&
+    isLowSurrogate(text.charCodeAt(caret - 1)) &&
+    isHighSurrogate(text.charCodeAt(caret - 2))
+  ) {
+    return caret - 2;
+  }
+  return caret - 1;
+}
+
+function stepGraphemeForward(text: string, caret: number, runEnd: number): number {
+  if (caret >= runEnd) return runEnd;
+  if (graphemeSegmenter) {
+    let winEnd = Math.min(runEnd, caret + 64);
+    while (winEnd < runEnd && isHighSurrogate(text.charCodeAt(winEnd - 1))) {
+      winEnd++;
+    }
+    const slice = text.slice(caret, winEnd);
+    const first = graphemeSegmenter.segment(slice)[Symbol.iterator]().next().value;
+    if (first && first.segment.length > 0) {
+      return Math.min(runEnd, caret + first.segment.length);
+    }
+  }
+  if (
+    caret + 2 <= runEnd &&
+    isHighSurrogate(text.charCodeAt(caret)) &&
+    isLowSurrogate(text.charCodeAt(caret + 1))
+  ) {
+    return caret + 2;
+  }
+  return caret + 1;
+}
+
+function stepWordBackward(text: string, runStart: number, caret: number): number {
+  let pos = caret;
+  while (pos > runStart && HORIZONTAL_SPACE_RE.test(text[pos - 1]!)) {
+    pos--;
+  }
+  // Stop cleanly at an atomic token or line boundary when only horizontal spaces sit before caret.
+  if (pos === runStart) return runStart;
+
+  if (wordSegmenter) {
+    const slice = text.slice(runStart, pos);
+    const parts = Array.from(wordSegmenter.segment(slice));
+    const last = parts.at(-1);
+    if (last) {
+      if (last.isWordLike) {
+        return runStart + last.index;
+      }
+      let startIdx = last.index;
+      for (let i = parts.length - 2; i >= 0; i--) {
+        const part = parts[i]!;
+        if (part.isWordLike || /^[ \t]+$/.test(part.segment)) break;
+        startIdx = part.index;
+      }
+      return runStart + startIdx;
+    }
+  }
+
+  const isWord = WORD_CHAR_FALLBACK_RE.test(text[pos - 1]!);
+  while (pos > runStart) {
+    const ch = text[pos - 1]!;
+    if (HORIZONTAL_SPACE_RE.test(ch)) break;
+    if (WORD_CHAR_FALLBACK_RE.test(ch) !== isWord) break;
+    pos--;
+  }
+  return pos;
+}
+
+function stepWordForward(text: string, caret: number, runEnd: number, isMac: boolean): number {
+  let pos = caret;
+  if (HORIZONTAL_SPACE_RE.test(text[pos]!)) {
+    while (pos < runEnd && HORIZONTAL_SPACE_RE.test(text[pos]!)) {
+      pos++;
+    }
+    if (!isMac || pos >= runEnd) return pos;
+  }
+
+  if (wordSegmenter) {
+    const slice = text.slice(pos, runEnd);
+    const parts = Array.from(wordSegmenter.segment(slice));
+    const first = parts[0];
+    if (first) {
+      if (first.isWordLike) {
+        pos += first.segment.length;
+      } else {
+        let endIdx = first.index + first.segment.length;
+        for (let i = 1; i < parts.length; i++) {
+          const part = parts[i]!;
+          if (part.isWordLike || /^[ \t]+$/.test(part.segment)) break;
+          endIdx = part.index + part.segment.length;
+        }
+        pos += endIdx;
+      }
+    }
+  } else {
+    const isWord = WORD_CHAR_FALLBACK_RE.test(text[pos]!);
+    while (pos < runEnd) {
+      const ch = text[pos]!;
+      if (HORIZONTAL_SPACE_RE.test(ch)) break;
+      if (WORD_CHAR_FALLBACK_RE.test(ch) !== isWord) break;
+      pos++;
+    }
+  }
+
+  // On Windows/Linux, Ctrl+Delete consumes trailing horizontal whitespace after a word,
+  // stopping strictly before any newline or atomic quote/mention token.
+  if (!isMac) {
+    while (pos < runEnd && HORIZONTAL_SPACE_RE.test(text[pos]!)) {
+      pos++;
+    }
+  }
+  return pos;
+}
+
+/**
+ * Computes the exact model offset range `[start, end)` to delete for keyboard / `beforeinput`
+ * deletion operations without ever relying on Blink's buggy native `contentEditable` deletion
+ * around `contenteditable="false"` spans. Atomic quote/mention tokens act as hard word boundaries
+ * so word deletions never cross from adjacent text into a token.
+ */
+export function computeComposerDeleteRange(
+  segments: readonly ComposerSegment[],
+  range: ComposerSelectionRange,
+  direction: ComposerDeleteDirection,
+  unit: ComposerDeleteUnit,
+  options?: { isMac?: boolean },
+): ComposerSelectionRange | null {
+  const total = composerSegmentsLength(segments);
+  const start = Math.max(0, Math.min(range.start, total));
+  const end = Math.max(start, Math.min(range.end, total));
+  if (start < end) {
+    return { start, end };
+  }
+
+  const caret = start;
+  const modelText = composerSegmentsModelText(segments);
+
+  if (direction === 'backward') {
+    if (caret <= 0) return null;
+    if (unit === 'line') {
+      if (modelText[caret - 1] === '\n') {
+        return { start: caret - 1, end: caret };
+      }
+      const prevNl = modelText.lastIndexOf('\n', caret - 1);
+      return { start: prevNl + 1, end: caret };
+    }
+    if (modelText[caret - 1] === MODEL_ATOM_CHAR || modelText[caret - 1] === '\n') {
+      return { start: caret - 1, end: caret };
+    }
+    let runStart = caret - 1;
+    while (
+      runStart > 0 &&
+      modelText[runStart - 1] !== MODEL_ATOM_CHAR &&
+      modelText[runStart - 1] !== '\n'
+    ) {
+      runStart--;
+    }
+    const deleteStart =
+      unit === 'word'
+        ? stepWordBackward(modelText, runStart, caret)
+        : stepGraphemeBackward(modelText, runStart, caret);
+    return deleteStart < caret ? { start: deleteStart, end: caret } : null;
+  }
+
+  // direction === 'forward'
+  if (caret >= total) return null;
+  if (unit === 'line') {
+    if (modelText[caret] === '\n') {
+      return { start: caret, end: caret + 1 };
+    }
+    const nextNl = modelText.indexOf('\n', caret);
+    return { start: caret, end: nextNl === -1 ? total : nextNl };
+  }
+  if (modelText[caret] === MODEL_ATOM_CHAR || modelText[caret] === '\n') {
+    return { start: caret, end: caret + 1 };
+  }
+  let runEnd = caret + 1;
+  while (
+    runEnd < total &&
+    modelText[runEnd] !== MODEL_ATOM_CHAR &&
+    modelText[runEnd] !== '\n'
+  ) {
+    runEnd++;
+  }
+  const deleteEnd =
+    unit === 'word'
+      ? stepWordForward(modelText, caret, runEnd, Boolean(options?.isMac))
+      : stepGraphemeForward(modelText, caret, runEnd);
+  return deleteEnd > caret ? { start: caret, end: deleteEnd } : null;
+}
+
+/** Deletes model offset range `[range.start, range.end)` and reports removed quote IDs + plain text. */
+export function deleteComposerRange(
+  segments: readonly ComposerSegment[],
+  range: ComposerSelectionRange,
+): {
+  segments: ComposerSegment[];
+  caret: number;
+  removedQuoteIds: string[];
+  removedText: string;
+} {
+  const total = composerSegmentsLength(segments);
+  const from = Math.max(0, Math.min(range.start, total));
+  const to = Math.max(from, Math.min(range.end, total));
+  if (from === to) {
+    return {
+      segments: normalizeComposerSegments(segments),
+      caret: from,
+      removedQuoteIds: [],
+      removedText: '',
+    };
+  }
+  const removed = sliceComposerSegments(segments, from, to);
+  const removedQuoteIds: string[] = [];
+  let removedText = '';
+  for (const seg of removed) {
+    if (seg.type === 'quote') removedQuoteIds.push(seg.quote.id);
+    else removedText += seg.text;
+  }
+  const before = sliceComposerSegments(segments, 0, from);
+  const after = sliceComposerSegments(segments, to, total);
+  return {
+    segments: normalizeComposerSegments([...before, ...after]),
+    caret: from,
+    removedQuoteIds,
+    removedText,
+  };
+}
+
 /**
  * Serializes an inline composer document into clean Markdown for sending/storage.
  * Text and quotes stay in their exact narrative order; each quote becomes a clean
