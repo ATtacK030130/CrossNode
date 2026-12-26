@@ -106,6 +106,7 @@ function focusComposerInputAtEnd(input:HTMLElement){
     sel.removeAllRanges();
     sel.addRange(range);
   }
+  if(input.scrollHeight>input.clientHeight)input.scrollTop=input.scrollHeight;
 }
 
 export function useTerminalSelectionDraft(options:{projectId?:string;target?:TerminalSelectionTarget;draft:string;setDraft(text:string):void;input:RefObject<HTMLTextAreaElement|HTMLElement|null>;maximum:number;label?:string}){

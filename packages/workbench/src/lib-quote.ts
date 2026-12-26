@@ -369,7 +369,14 @@ export function insertSegmentsAtRange(
     const trimmed: ComposerSegment[] = [];
     for (const seg of cleanInserted) {
       if (seg.type === 'quote') {
-        trimmed.push(seg);
+        if (seg.quote.mention) {
+          if (seg.quote.text.length <= remaining) {
+            trimmed.push(seg);
+            remaining -= seg.quote.text.length;
+          }
+        } else {
+          trimmed.push(seg);
+        }
       } else if (remaining > 0) {
         const piece = seg.text.slice(0, remaining);
         if (piece) trimmed.push({ type: 'text', text: piece });

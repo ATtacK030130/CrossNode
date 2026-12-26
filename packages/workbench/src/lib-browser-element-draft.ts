@@ -284,6 +284,9 @@ function focusComposerElementAtEnd(input: HTMLElement): void {
     sel.removeAllRanges();
     sel.addRange(range);
   }
+  if (input.scrollHeight > input.clientHeight) {
+    input.scrollTop = input.scrollHeight;
+  }
 }
 
 export function useBrowserElementDraft(options: {

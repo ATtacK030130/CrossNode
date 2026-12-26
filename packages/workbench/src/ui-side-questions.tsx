@@ -678,8 +678,10 @@ export function SideQuestionsPane({
       ? followUpSegments[activePersisted.id] ?? []
       : [];
 
+  const lastHandledFocusNonceRef = useRef(0);
   useEffect(() => {
-    if (!focusNonce) return;
+    if (!focusNonce || !activeTab?.key || lastHandledFocusNonceRef.current === focusNonce) return;
+    lastHandledFocusNonceRef.current = focusNonce;
     requestAnimationFrame(() => inputRef.current?.focusEnd());
   }, [focusNonce, activeTab?.key]);
 

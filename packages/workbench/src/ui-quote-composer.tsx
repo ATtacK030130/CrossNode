@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type ClipboardEvent as ReactClipboardEvent,
+  type DragEvent as ReactDragEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -101,6 +102,7 @@ function createMentionSpan(
   const span = document.createElement('span');
   span.className = 'composer-mention-inline';
   span.contentEditable = 'false';
+  span.draggable = false;
   span.dataset.quoteId = quote.id;
   span.dataset.mention = '1';
   span.dataset.provider = mention.provider;
@@ -159,6 +161,7 @@ function createQuoteSpan(
   const span = document.createElement('span');
   span.className = 'composer-quote-inline';
   span.contentEditable = 'false';
+  span.draggable = false;
   span.dataset.quoteId = quote.id;
   span.dataset.open = isOpen ? '1' : '0';
   span.setAttribute('role', 'button');
@@ -750,7 +753,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     },
     ref,
   ) {
-    useLocale();
+    const locale = useLocale();
     const editorRef = useRef<HTMLDivElement>(null);
     const peekRef = useRef<HTMLDivElement>(null);
     const onChangeRef = useRef(onChange);
@@ -770,6 +773,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     const compositionStartSnapshotRef = useRef<HistorySnapshot | null>(null);
     const pendingExternalSegmentsRef = useRef<readonly ComposerSegment[] | null>(null);
     const lastHistoryScopeKeyRef = useRef<string | undefined>(historyScopeKey);
+    const lastMentionInteractiveRef = useRef<boolean>(Boolean(onMentionClick));
+    const lastLocaleRef = useRef(locale);
     const undoStackRef = useRef<HistorySnapshot[]>([]);
     const redoStackRef = useRef<HistorySnapshot[]>([]);
     const lastTypingSnapshotAtRef = useRef(0);
@@ -801,7 +806,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
     const quoteTitle = useCallback(
       (open: boolean) => (open ? tr('收起引用', 'Hide quote') : tr('查看完整引用', 'Show full quote')),
-      [],
+      [locale],
     );
 
     const openQuote = openQuoteId
@@ -945,10 +950,16 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       }
 
       const mentionInteractive = Boolean(onMentionClick);
-      const sameAsDom =
+      const mentionInteractiveChanged = lastMentionInteractiveRef.current !== mentionInteractive;
+      const localeChanged = lastLocaleRef.current !== locale;
+      const segmentsMatchDom =
         lastEmittedRef.current !== null && composerSegmentsEqual(lastEmittedRef.current, segments);
+      const sameAsDom =
+        segmentsMatchDom &&
+        !mentionInteractiveChanged &&
+        !(localeChanged && composerSegmentsAtoms(segments).length > 0);
       if (isComposingRef.current) {
-        if (!sameAsDom) {
+        if (!segmentsMatchDom) {
           pendingExternalSegmentsRef.current = segments;
         }
         return;
@@ -960,8 +971,16 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         const prevSelection = lastSelectionRef.current;
         const keepHistory = keepHistoryOnSyncRef.current;
         keepHistoryOnSyncRef.current = false;
+        lastMentionInteractiveRef.current = mentionInteractive;
+        lastLocaleRef.current = locale;
 
-        if (!scopeChanged && !keepHistory && prevEmitted !== null && segments.length > 0) {
+        if (
+          !segmentsMatchDom &&
+          !scopeChanged &&
+          !keepHistory &&
+          prevEmitted !== null &&
+          segments.length > 0
+        ) {
           const prevLen = composerSegmentsLength(prevEmitted);
           pushUndo(
             prevEmitted,
@@ -986,8 +1005,10 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         lastEmittedRef.current = segments;
         compositionStartPlainRef.current = null;
         compositionStartSnapshotRef.current = null;
-        lastTypingSnapshotAtRef.current = 0;
-        lastEditKindRef.current = null;
+        if (!segmentsMatchDom) {
+          lastTypingSnapshotAtRef.current = 0;
+          lastEditKindRef.current = null;
+        }
         if (!segments.length) {
           lastSelectionRef.current = null;
           root.scrollTop = 0;
@@ -1051,7 +1072,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           }
         }
       }
-    }, [segments, openQuoteId, activeMentionId, disabled, quoteTitle, onMentionClick, historyScopeKey, pushUndo]);
+    }, [segments, openQuoteId, activeMentionId, disabled, quoteTitle, onMentionClick, historyScopeKey, locale, pushUndo]);
 
     // Track live selection inside the editor so Quote (Ctrl+L / click) inserts at the exact saved caret.
     useEffect(() => {
@@ -1540,6 +1561,27 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           }
           return;
         }
+        // Block rich-text formatting commands (`Ctrl+B/I/U`, etc.) and native drag mutations so
+        // `<b>`/`<i>`/`<span style>` or duplicated quote spans can never pollute the DOM.
+        if (
+          event.inputType.startsWith('format') ||
+          event.inputType === 'insertFromDrop' ||
+          event.inputType === 'deleteByDrag'
+        ) {
+          if (event.cancelable) event.preventDefault();
+          return;
+        }
+        if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
+          if (event.cancelable) {
+            event.preventDefault();
+            const live = readDomSelectionRange(root);
+            const range = live
+              ? { start: live.start, end: live.end }
+              : currentRangeOrEnd();
+            applyModelTextInsertRef.current('\n', range);
+          }
+          return;
+        }
         if (composerSegmentsAtoms(segmentsRef.current).length === 0) return;
 
         // Blink misplaces `insertText` typed at `\n|[token]` (dropping the char or pushing it past
@@ -1665,13 +1707,23 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         atEnd: collapsed && selEnd === docLen,
         onFirstRow: () => {
           if (!collapsed || selStart === 0) return collapsed;
-          const selection = window.getSelection();
-          if (!root || !selection?.rangeCount) return false;
+          if (!root) return false;
+          if (composerSegmentsModelText(segmentsRef.current).slice(0, selStart).includes('\n')) {
+            return false;
+          }
+          const caretBounds = measureCaretVerticalBounds(root);
+          if (!caretBounds) return false;
           const all = document.createRange();
           all.selectNodeContents(root);
-          const first = all.getClientRects()[0], caret = selection.getRangeAt(0).getClientRects()[0];
-          // A caret on an empty line has no box; it is never the first row once text precedes it.
-          return !!first && !!caret && caret.top + caret.height / 2 < first.bottom;
+          const rects = Array.from(all.getClientRects()).filter((r) => r.height > 0);
+          if (!rects.length) return false;
+          const firstTop = Math.min(...rects.map((r) => r.top));
+          const lineHeight = parseFloat(getComputedStyle(root).lineHeight) || 22;
+          const firstRowBottom = Math.max(
+            ...rects.filter((r) => r.top < firstTop + lineHeight * 0.6).map((r) => r.bottom),
+            firstTop + lineHeight,
+          );
+          return (caretBounds.top + caretBounds.bottom) / 2 < firstRowBottom;
         },
       });
       if (handledByParent || event.defaultPrevented || composing) return;
@@ -1712,24 +1764,10 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           performHistoryStep('redo', { start: selStart, end: selEnd });
           return;
         }
-      }
-
-      // Shift+Enter / Alt+Enter inserts a clean \n at the caret without browser <div> wrapping quirks.
-      if (event.key === 'Enter' && (event.shiftKey || event.altKey)) {
-        event.preventDefault();
-        lastTypingSnapshotAtRef.current = 0;
-        const result = insertSegmentsAtRange(
-          segmentsRef.current,
-          [{ type: 'text', text: '\n' }],
-          { start: selStart, end: selEnd },
-          { maxLength, maxQuotes },
-        );
-        commitProgrammatic(
-          result.segments,
-          { start: result.caret, end: result.caret },
-          { focus: true, recordUndo: true, prevSelection: { start: selStart, end: selEnd } },
-        );
-        return;
+        if (!event.shiftKey && (lower === 'b' || lower === 'i' || lower === 'u')) {
+          event.preventDefault();
+          return;
+        }
       }
 
       // Model-driven Backspace / Delete whenever atomic quote/mention tokens are present.
@@ -1980,6 +2018,53 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       }
     };
 
+    const handleDragStart = (event: ReactDragEvent<HTMLDivElement>) => {
+      const root = editorRef.current;
+      if (!root) return;
+      if (findQuoteElement(event.target as Node | null, root)) {
+        event.preventDefault();
+      }
+    };
+
+    const handleDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+      if (disabled) return;
+      const root = editorRef.current;
+      if (!root) return;
+      const dt = event.dataTransfer;
+      // Preserve file attachment and split-pane drops handled by outer containers.
+      const hasExternalDropPayload =
+        dt.files.length > 0 ||
+        Array.from(dt.types).some(
+          (type) =>
+            type === 'Files' ||
+            (type.startsWith('application/x-crossnode-') && type !== COMPOSER_SEGMENTS_MIME),
+        );
+      if (hasExternalDropPayload) return;
+
+      event.preventDefault();
+      const plain = dt.getData('text/plain');
+      if (!plain) return;
+
+      let dropOffset: number | null = null;
+      const doc = document as Document & {
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      };
+      if (typeof document.caretRangeFromPoint === 'function') {
+        const dropRange = document.caretRangeFromPoint(event.clientX, event.clientY);
+        if (dropRange && root.contains(dropRange.startContainer)) {
+          dropOffset = domPointToModelOffset(root, dropRange.startContainer, dropRange.startOffset);
+        }
+      } else if (typeof doc.caretPositionFromPoint === 'function') {
+        const pos = doc.caretPositionFromPoint(event.clientX, event.clientY);
+        if (pos && root.contains(pos.offsetNode)) {
+          dropOffset = domPointToModelOffset(root, pos.offsetNode, pos.offset);
+        }
+      }
+      const range =
+        dropOffset !== null ? { start: dropOffset, end: dropOffset } : currentRangeOrEnd();
+      applyModelTextInsert(plain, range);
+    };
+
     const handleMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
       const root = editorRef.current;
       if (!root || !onMentionClick) return;
@@ -2056,6 +2141,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           onCopy={(event) => handleCopyOrCut(event, false)}
           onCut={(event) => handleCopyOrCut(event, true)}
           onPaste={handlePaste}
+          onDragStart={handleDragStart}
+          onDrop={handleDrop}
           onCompositionStart={() => {
             isComposingRef.current = true;
             compositionStartPlainRef.current = composerSegmentsModelText(segmentsRef.current);

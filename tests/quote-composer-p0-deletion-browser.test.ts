@@ -333,6 +333,7 @@ test(
     assert.equal(st.bareBrs, 0);
     assert.deepEqual(st.caret, { start: 1, end: 1 });
     await page.evaluate((q) => (window as any).__ref.current.insertQuote(q), Q2);
+    await page.waitForFunction(() => (window as any).__getSegments().length === 2);
     st = await readState();
     assert.deepEqual(st.summary, ['[Q:q1]', '[Q:q2]']);
 

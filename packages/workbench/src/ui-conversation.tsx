@@ -2442,7 +2442,7 @@ export function ChatComposer({
                 }
               }}
               onTextEdited={({ element, previousPlain, nextPlain, caret, hasQuotes, inserted }) => {
-                if (!hasQuotes && chipMentionSource) {
+                if (chipMentionSource) {
                   chipSummon.handleTextChange(
                     element,
                     previousPlain,
@@ -2460,7 +2460,7 @@ export function ChatComposer({
                   previousPlain,
                   nextPlain,
                   caret,
-                  () => composerSegmentsPlainText(segmentsRef.current),
+                  () => composerSegmentsModelText(segmentsRef.current),
                   () => richInputRef.current?.getSelectionRange().start ?? nextPlain.length,
                   inserted,
                 );
