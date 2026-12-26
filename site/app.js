@@ -45,6 +45,7 @@ function Header({ lang, language, dark, theme }) {
     ['tour', t('工作台', 'Workbench')],
     ['capabilities', t('跨节点', 'Cross-node')],
     ['safety', t('改动回滚', 'Rollback')],
+    ['plugins', t('插件', 'Plugins')],
     ['cards', t('成员', 'Members')],
     ['install', t('安装', 'Install')],
     ['faq', t('常见问题', 'FAQ')],
@@ -287,6 +288,108 @@ function Safety() {
   );
 }
 
+const addon = (label, phrase) =>
+  `export default (cn) => {
+  const { h, ui } = cn;
+  const text = '${phrase}';
+  cn.addComposerItem({
+    id: 'tests-first',
+    render: (box) => h(ui.Button, {
+      onClick: () => box.insertText(text),
+    }, '${label}'),
+  });
+};`;
+
+function Plugins() {
+  const [on, toggle] = useState(true);
+  const [text, write] = useState('');
+  const name = t('先写测试', 'Tests first');
+  const phrase = t('先补测试，再改代码。', 'Write the test first.');
+  return (
+    <section id="plugins" className="wrap prose duo">
+      <div>
+        <h2>{t('缺什么功能，写个插件加上', 'Missing something? Add it with a plugin')}</h2>
+        <p>
+          {t(
+            '一个文件夹，一份 plugin.json，加上几行 JavaScript 就是插件。填 Git 仓库地址就能装，也可以指向本机文件夹，边改边重新加载。',
+            'A plugin is a folder with a plugin.json and a little JavaScript. Install one from a Git repository, or point to a local folder and reload it as you edit.',
+          )}
+        </p>
+        <dl className="facts">
+          <dt>
+            <Icon name="plugin" />
+            {t('改界面', 'In the window')}
+          </dt>
+          <dd>
+            {t(
+              '加整页、会话面板、输入框按钮和 / 命令，也可以只改样式。',
+              'Add pages, conversation panels, composer buttons and slash commands, or just restyle things.',
+            )}
+          </dd>
+          <dt>
+            <Icon name="terminal" />
+            {t('跑后台', 'In the background')}
+          </dt>
+          <dd>
+            {t(
+              '在一轮回复结束时收到通知，读写文件、启动进程，或调用 Crossnode 的任意接口。',
+              'React when a turn finishes, read and write files, start processes, or call any Crossnode API.',
+            )}
+          </dd>
+        </dl>
+        <p className="caution">
+          {t(
+            '插件没有沙箱，权限和 Crossnode 相同，请只装你信得过的。',
+            'Plugins are not sandboxed and have the same access as Crossnode. Only install ones you trust.',
+          )}
+        </p>
+        <a className="textlink" href={repo + '/blob/main/docs/PLUGINS.md'}>
+          {t('阅读插件文档', 'Read the plugin guide (in Chinese)')}
+          <Icon name="external" size={15} />
+        </a>
+      </div>
+      <div className="receipt">
+        <div className="addon">
+          <Icon name="plugin" size={18} />
+          <div>
+            <b>{name}</b>
+            <small>1.0.0</small>
+            <p>{t('在输入框下加一个常用语按钮', 'Adds a phrase button below the composer')}</p>
+          </div>
+          <button
+            className="toggle"
+            role="switch"
+            aria-checked={on}
+            aria-label={t('启用插件', 'Enable plugin')}
+            onClick={() => toggle(!on)}
+          >
+            <i />
+          </button>
+        </div>
+        <div className="receipt-title">
+          <Icon name="file" size={16} />
+          client.js
+        </div>
+        <pre>
+          <code>{addon(name, phrase)}</code>
+        </pre>
+        <div className="try-addon">
+          <input
+            value={text}
+            onChange={(e) => write(e.target.value)}
+            placeholder={t('点下面的按钮试试', 'Try the button below')}
+            aria-label={t('插件演示输入框', 'Plugin demo message')}
+          />
+          <div>
+            {t('项目访问', 'Project access')}
+            {on && <button onClick={() => write(text + phrase)}>{name}</button>}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function Machine({ node, stack, children }) {
   return (
     <div className="machine" data-node={node} data-stack={stack || undefined}>
@@ -517,6 +620,10 @@ function GettingStarted() {
           {t('阅读安装与配置指南', 'Read the setup guide')}
           <Icon name="external" size={15} />
         </a>
+        <a className="textlink" href={repo + '/blob/main/docs/LINUX.md'}>
+          {t('在 Linux 上从源码构建（预览）', 'Build from source on Linux (preview)')}
+          <Icon name="external" size={15} />
+        </a>
       </div>
       <div className="source">
         <div>
@@ -654,6 +761,7 @@ function Site() {
         <Hero open={open} covered={card !== null} settings={{ dark, theme, lang, language }} />
         <Network />
         <Safety />
+        <Plugins />
         <Collection open={open} />
         <GettingStarted />
       </main>

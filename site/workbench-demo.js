@@ -4,14 +4,8 @@ import { ProviderMark } from '../packages/workbench/src/ui-provider-mark.tsx';
 import { Portrait } from './cards-3d.js';
 import { members, nodeOf, t } from './i18n.js';
 import { NodeChip, RouteStrip } from './node-route.js';
-import { ClaudeLiveSpinner } from '../packages/workbench/src/ui-claude-spinner.tsx';
-import { AntigravityLiveSpinner } from '../packages/workbench/src/ui-antigravity-spinner.tsx';
-import {
-  CodexLiveSpinner,
-  DshLiveSpinner,
-  GrokLiveSpinner,
-  MinimaxLiveSpinner,
-} from '../packages/workbench/src/ui-provider-spinner.tsx';
+import { AgentIcon, LiveWords } from '../packages/workbench/src/ui-live-row.tsx';
+import { SubagentIcon, WebSearchIcon } from '../packages/workbench/src/ui-composer-modes.tsx';
 import '../packages/workbench/src/styles-task-browser.css';
 import { BROWSER_VIEWPORT_PRESETS } from '../packages/workbench/src/lib-browser-stream.ts';
 import { Terminal } from './terminal-demo.js';
@@ -39,41 +33,47 @@ import {
 } from './tour-renderer.js';
 import { animatePaneCell } from '../packages/workbench/src/lib-split-motion.ts';
 
-const spinners = {
-  claude: ClaudeLiveSpinner,
-  codex: CodexLiveSpinner,
-  dsh: DshLiveSpinner,
-  antigravity: AntigravityLiveSpinner,
-  grok: GrokLiveSpinner,
-  minimax: MinimaxLiveSpinner,
-};
+// Members whose sessions are still at work when the page opens. The others have finished.
+const busy = new Set(['claude', 'codex', 'dsh', 'grok', 'pi']);
+// These take a follow-up in the middle of a turn. The others get it when the turn ends.
+const steerable = new Set(['claude', 'codex', 'dsh', 'antigravity', 'minimax']);
+// Example readings of the 5-hour and weekly limits, for the plans that have them.
+const quotas = { claude: [31, 46], codex: [18, 27] };
+const liveState = { reading: 'read', editing: 'edit', testing: 'run' };
 
-// Only mount the desktop's live indicator while the demo is in view.
-function Activity({ member, paused, phase = 'testing' }) {
-  const label =
-    phase === 'reading'
-      ? t('正在读取文件', 'Reading files')
-      : phase === 'editing'
-        ? t('正在修改文件', 'Editing files')
-        : t('正在运行测试', 'Running tests');
+function isWorking(member, film, session) {
+  if (session?.stopped) return false;
+  if (session?.sent?.length) return true;
+  return film ? !film.complete : busy.has(member.id);
+}
+
+// The desktop's live row: the agent's own glyph and the operation in progress.
+// Its glyph is only drawn while the demo is in view.
+function Activity({ member, paused, phase = 'testing', file }) {
+  const state = liveState[phase];
+  const line = {
+    state,
+    verb: { read: t('读取', 'Read'), edit: t('修改', 'Edit'), run: t('运行', 'Run') }[state],
+    target: state === 'run' ? 'npm test' : file,
+    code: state === 'run',
+  };
   const ref = useRef(null);
   const [active, setActive] = useState(false);
-  const Spinner = spinners[member.id];
   useEffect(() => {
     const observer = new IntersectionObserver(([entry]) => setActive(entry.isIntersecting));
     observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
   return (
-    <div className="working" ref={ref}>
-      {active && !paused && Spinner ? (
-        <Spinner seed="field-notes" activity={{ phase, label }} hideElapsed />
+    <div className="working turn-work" data-provider={member.id} data-live="1" ref={ref}>
+      {active && !paused ? (
+        <AgentIcon provider={member.id} state={state} />
       ) : (
-        <>
-          <ProviderMark provider={member.id} />
-          {label}…
-        </>
+        <span className="live-icon">
+          <ProviderMark provider={member.id} size={18} />
+        </span>
       )}
+      <LiveWords line={line} />
     </div>
   );
 }
@@ -204,11 +204,24 @@ function stories() {
       31,
       0,
     ],
+    [
+      t('补全图片说明', 'Image descriptions'),
+      t('给每张插画补上替代文字。', 'Add alt text to every illustration.'),
+      t(
+        '三张插画都有了中英双语的说明，读屏软件会跟随页面语言。',
+        'All three illustrations now have descriptions in both languages, matching the page.',
+      ),
+      'captions.ts',
+      'Figure.tsx',
+      24,
+      2,
+    ],
   ];
 }
 
-function Usage({ film }) {
+function Usage({ film, member }) {
   const amount = film?.usage ?? 38;
+  const quota = quotas[member.id];
   const [expanded, show] = useState(false);
   return (
     <div
@@ -225,7 +238,13 @@ function Usage({ film }) {
         onClick={() => show(!expanded)}
       >
         <span className="ring" style={{ '--fill': amount + '%' }} />
-        {amount}%<span className="speed">58 t/s</span>
+        {amount}%
+        {quota && (
+          <span className="quota">
+            5h {quota[0]}% · {t('周', 'wk')} {quota[1]}%
+          </span>
+        )}
+        <span className="speed">58 t/s</span>
       </button>
       {(expanded || film?.details) && (
         <dl className="telemetry">
@@ -235,9 +254,46 @@ function Usage({ film }) {
           <dd>92%</dd>
           <dt>{t('输出速度', 'Output speed')}</dt>
           <dd>58 t/s</dd>
+          {quota && (
+            <>
+              <dt>{t('5 小时额度', '5-hour limit')}</dt>
+              <dd>{quota[0]}%</dd>
+              <dt>{t('每周额度', 'Weekly limit')}</dt>
+              <dd>{quota[1]}%</dd>
+            </>
+          )}
         </dl>
       )}
     </div>
+  );
+}
+
+// Subagent policy and web search, the two small buttons beside the model.
+function Modes() {
+  const [policy, setPolicy] = useState(1);
+  const [online, setOnline] = useState(true);
+  const names = [t('单兵', 'Solo'), t('平衡', 'Balanced'), t('优先并行', 'Prefer parallel')];
+  const subagents = t('子任务策略：', 'Subagents: ') + names[policy];
+  return (
+    <span className="mode-buttons">
+      <button
+        className="menu-trigger mode-button"
+        title={subagents}
+        aria-label={subagents}
+        onClick={() => setPolicy((policy + 1) % 3)}
+      >
+        <SubagentIcon mode={['off', 'balanced', 'aggressive'][policy]} />
+      </button>
+      <button
+        className="menu-trigger mode-button"
+        title={online ? t('联网搜索：已开启', 'Web search: on') : t('联网搜索：已关闭', 'Web search: off')}
+        aria-label={t('联网搜索', 'Web search')}
+        aria-pressed={online}
+        onClick={() => setOnline(!online)}
+      >
+        <WebSearchIcon mode={online ? 'live' : 'disabled'} />
+      </button>
+    </span>
   );
 }
 
@@ -252,6 +308,7 @@ function conversationFrame(peer, story, s) {
   const steer = t('加上湖面倒影，让船动起来。', 'Reflect the sky and sail the boat.');
   const change = smooth(ramp(elapsed, 1.28, 3.28));
   const note = !peer && s >= 7.87 ? '@e4 ' + steer : '';
+  const first = elapsed < (read ? 0.4 : 1.8);
   const result =
     !peer && s >= 8.48
       ? type(
@@ -265,6 +322,8 @@ function conversationFrame(peer, story, s) {
     phase,
     complete,
     note,
+    delivered: s >= 8.3,
+    file: running || first ? story[3] : story[4],
     result,
     reply: typing,
     change,
@@ -274,28 +333,49 @@ function conversationFrame(peer, story, s) {
     extra: !peer ? Math.round(smooth(ramp(s, 8, 9.5)) * 18) : 0,
     usage: Math.round((peer ? 21 : 29) + 9 * change + (!peer && s >= 8 ? 3 : 0)),
     details: peer && s >= 19.54 && s < 21.2,
+    // Finished work only. What is still running has its own row at the foot of the turn.
     log: read
-      ? t('正在读取 3 个文件', 'Reading 3 files')
+      ? ''
       : elapsed < 2.4
-        ? t('正在修改 {0}', 'Editing {0}', [elapsed < 1.8 ? story[3] : story[4]])
+        ? t('读取了 3 个文件', 'Read 3 files')
         : t('读取了 3 个文件，修改了 2 个文件', 'Read 3 files, changed 2 files'),
   };
 }
 
-function Chat({ index, story, peer, session, patch, showChanges, open, paused, film, split }) {
+function Chat({
+  index,
+  story,
+  peer,
+  session,
+  patch,
+  showChanges,
+  open,
+  paused,
+  halted,
+  film,
+  split,
+}) {
   const member = members[index];
-  const { draft = '', queue = [], note = '' } = session;
+  const { draft = '', queue = [], sent = [], stopped } = session;
   const setDraft = (draft) => patch({ draft });
   const [steps, expand] = useState(false);
   const sample = t('再补一条切换主题的测试', 'Add a theme switch test');
-  function submit(steer) {
-    const message = draft.trim() || sample;
-    patch(steer ? { note: message, draft: '' } : { queue: [...queue, message], draft: '' });
+  const working = isWorking(member, film, session);
+  const done = !working && !stopped;
+  // A follow-up joins the running turn. An agent that cannot take it there gets it afterwards.
+  function submit() {
+    const message = draft.trim();
+    if (!message) return;
+    if (working && !steerable.has(member.id)) patch({ queue: [...queue, message], draft: '' });
+    else patch({ sent: [...sent, message], draft: '', stopped: false });
   }
-  function edit() {
-    if (queue.length && !draft) patch({ draft: queue.at(-1), queue: queue.slice(0, -1) });
+  function sendAll() {
+    const all = [...queue, draft.trim()].filter(Boolean);
+    if (all.length) patch({ sent: [...sent, ...all], queue: [], draft: '', stopped: false });
   }
-  const done = film?.complete;
+  function takeBack() {
+    patch({ draft: queue.join(' '), queue: [] });
+  }
   const transcript = useRef(null);
   // Keep the newest line in view on narrow sheets without moving the page.
   useLayoutEffect(() => {
@@ -304,11 +384,14 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
     const overflow = body.scrollHeight - body.clientHeight;
     body.scrollTop = overflow < 16 ? 0 : overflow;
   }, [film?.reply, film?.note, film?.result, film?.complete, steps]);
+  useLayoutEffect(() => {
+    if (sent.length) transcript.current.scrollTop = transcript.current.scrollHeight;
+  }, [sent.length]);
   const visible = !film || film.change > 0;
   const progress = film?.change ?? 1;
   return (
     <div className={'sheet' + (peer ? ' peer' : '')} data-done={!!done}>
-      <AgentHeader {...{ member, index, done, paused, open, split }} title={story[0]} />
+      <AgentHeader {...{ member, index, done, stopped, paused, open, split }} title={story[0]} />
       <div className="transcript" ref={transcript}>
         <div className="ask">{story[1]}</div>
         <div className="bubble-meta">
@@ -320,11 +403,13 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
             <Icon name="rename" size={15} />
           </button>
         </div>
-        <button className="worklog" aria-expanded={steps} onClick={() => expand(!steps)}>
-          {film?.log ?? t('读取了 3 个文件，修改了 2 个文件', 'Read 3 files, changed 2 files')}
-          <Icon name="chev" size={13} />
-        </button>
-        {steps && (
+        {film?.log !== '' && (
+          <button className="worklog" aria-expanded={steps} onClick={() => expand(!steps)}>
+            {film?.log ?? t('读取了 3 个文件，修改了 2 个文件', 'Read 3 files, changed 2 files')}
+            <Icon name="chev" size={13} />
+          </button>
+        )}
+        {steps && film?.log !== '' && (
           <code className="steps">
             files_read　src/
             <br />
@@ -339,19 +424,30 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
           </p>
         )}
         {film?.note && (
-          <div className="steered-note">
-            <Icon name="bolt" size={14} />
+          <div className="ask steered-note" data-delivered={film.delivered}>
             {film.note}
           </div>
         )}
         {film?.result && <p className={film.typing ? 'ink-trail' : ''}>{film.result}</p>}
-        {done ? (
+        {(done || (film?.complete && sent.length > 0)) && (
           <div className="passed">
             <Icon name="check" size={16} />
-            {t('{0} 项测试全部通过', 'All {0} tests passed', [film.total])}
+            {t('{0} 项测试全部通过', 'All {0} tests passed', [film?.total ?? 9])}
           </div>
-        ) : (
-          <Activity member={member} paused={paused} phase={film?.phase} />
+        )}
+        {sent.map((message, i) => (
+          <div key={i} className="ask steered-note fresh">
+            {message}
+          </div>
+        ))}
+        {stopped && <div className="halted">{t('已停止', 'Stopped')}</div>}
+        {working && (
+          <Activity
+            member={member}
+            paused={halted}
+            phase={film?.complete ? 'testing' : film?.phase}
+            file={film?.file}
+          />
         )}
         {visible && (
           <section className="conversation-changes-card">
@@ -398,34 +494,18 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
         )}
       </div>
       <div className="messages" aria-live="polite">
-        {note && (
-          <div>
-            <span>
-              {t('已插话', 'Steered')}　{note}
-            </span>
-            <button onClick={() => patch({ note: '' })} aria-label={t('清除插话', 'Clear note')}>
-              <Icon name="close" size={14} />
-            </button>
-          </div>
-        )}
-        {queue.length > 0 && (
-          <div>
-            <span>
-              {t('排队', 'Queued')} ×{queue.length}　{queue.at(-1)}
-            </span>
-            {!draft && (
-              <button onClick={edit} aria-label={t('编辑末条', 'Edit last')}>
-                <Icon name="rename" size={14} />
-              </button>
-            )}
+        {queue.map((message, i) => (
+          <div key={i}>
+            <i />
+            <span>{message}</span>
             <button
-              onClick={() => patch({ queue: queue.slice(0, -1) })}
-              aria-label={t('取消末条', 'Remove last')}
+              onClick={() => patch({ queue: queue.filter((_, n) => n !== i) })}
+              aria-label={t('取消排队消息', 'Cancel queued message')}
             >
               <Icon name="close" size={14} />
             </button>
           </div>
-        )}
+        ))}
       </div>
       <div className={'composer' + (film?.prompt ? ' typing' : '')}>
         <button
@@ -438,16 +518,31 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
         <div className="entry">
           <input
             aria-label={t('演示输入框', 'Demo message')}
-            placeholder={t('输入消息，或输入 / 查看命令', 'Message, or type / for commands')}
+            placeholder={
+              queue.length
+                ? t(
+                    '↑ 取回排队消息 · Ctrl+Enter 全部立即发出',
+                    '↑ edits queued messages · Ctrl+Enter sends all now',
+                  )
+                : t('输入消息，或输入 / 查看命令', 'Message, or type / for commands')
+            }
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === 'Enter') {
                 e.preventDefault();
-                submit(e.altKey);
+                if (e.ctrlKey || e.metaKey) sendAll();
+                else submit();
               }
-              if (e.key === 'ArrowUp' && !draft) edit();
+              if (e.key === 'ArrowUp' && !draft && queue.length) {
+                e.preventDefault();
+                takeBack();
+              }
+              if (e.key === 'Escape' && queue.length) {
+                e.preventDefault();
+                sendAll();
+              }
             }}
           />
           {film?.prompt && (
@@ -457,37 +552,44 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
           )}
         </div>
         <div className="send-group">
-          <button
-            title={t('排队 · Enter', 'Queue · Enter')}
-            aria-label={t('排队', 'Queue')}
-            onClick={() => submit(false)}
-          >
-            <Icon name="arrowUp" size={18} />
-          </button>
-          <button
-            className="steer"
-            title={t('插话 · Alt+Enter', 'Steer · Alt+Enter')}
-            aria-label={t('插话', 'Steer')}
-            onClick={() => submit(true)}
-          >
-            <Icon name="bolt" size={16} />
-          </button>
+          {working && (
+            <button
+              className="stop"
+              title={t('停止回复', 'Stop response')}
+              aria-label={t('停止回复', 'Stop response')}
+              onClick={() => patch({ stopped: true, sent: [] })}
+            >
+              <Icon name="stop" size={15} />
+            </button>
+          )}
+          {(!working || draft || film?.prompt) && (
+            <button
+              className="send"
+              disabled={!draft && !film?.prompt}
+              title={t('发送 · Enter', 'Send · Enter')}
+              aria-label={t('发送', 'Send')}
+              onClick={submit}
+            >
+              <Icon name="send" size={16} />
+            </button>
+          )}
+          {working && queue.length > 0 && (
+            <button
+              className="send-now"
+              title={t('全部立即发出 · Ctrl+Enter', 'Send all now · Ctrl+Enter')}
+              aria-label={t('全部立即发出', 'Send all now')}
+              onClick={sendAll}
+            >
+              <Icon name="bolt" size={16} />
+            </button>
+          )}
         </div>
       </div>
       <div className="lower">
-        <span>
-          {t('项目访问', 'Project access')}
-          <Icon name="chev" size={13} />
-        </span>
-        <span className="worktree">
-          <Icon name="branch" size={14} />
-        </span>
-        <Usage film={film} />
-        <span className="model">
-          {modelNames[index]}
-          <Icon name="branch" size={13} />
-          <Icon name="chev" size={13} />
-        </span>
+        <span>{t('项目访问', 'Project access')}</span>
+        <Usage film={film} member={member} />
+        <span className="model">{modelNames[index]}</span>
+        <Modes />
         <span className="effort">
           <svg viewBox="0 0 26 12" width="26" height="12">
             <path
@@ -498,8 +600,7 @@ function Chat({ index, story, peer, session, patch, showChanges, open, paused, f
               strokeDasharray="3 2"
             />
           </svg>
-          {t('默认', 'Default')}
-          <Icon name="chev" size={13} />
+          {t('深思', 'High')}
         </span>
       </div>
     </div>
@@ -785,6 +886,7 @@ function Swarm({ at, person, setPerson, frozen }) {
     tasks[0][3] = t('2 个分支 · 21 项测试通过', '2 branches · 21 tests passed');
   }
   const current = tasks[person];
+  const checks = ['320 px', '390 px', '768 px'];
   return (
     <div className="pane swarm">
       <h4>
@@ -827,6 +929,25 @@ function Swarm({ at, person, setPerson, frozen }) {
       <div key={person + String(ready)} className="report">
         <b>@{members[person].label}</b>
         <p>{current[2]}</p>
+        {person === 2 && (
+          <details className="subs">
+            <summary>
+              <SubagentIcon mode="aggressive" />
+              {ready
+                ? t('3 个子任务已完成', '3 subagents finished')
+                : t('1 个子任务运行中', '1 subagent running')}
+              <Icon name="chev" size={12} />
+            </summary>
+            <ul>
+              {checks.map((name, i) => (
+                <li key={name} data-running={!ready && i === 0}>
+                  <i />
+                  {t('检查 {0} 布局', 'Check the layout at {0}', [name])}
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         <code>{current[3]}</code>
       </div>
     </div>
@@ -939,6 +1060,7 @@ export function Workbench({ open, covered, settings }) {
     <Chat
       key={'conversation-' + id}
       paused={frozen}
+      halted={halted}
       film={other ? (guided ? conversationFrame(true, tasks[id], s) : null) : film}
       index={id}
       story={tasks[id]}
@@ -953,9 +1075,20 @@ export function Workbench({ open, covered, settings }) {
       }}
     />
   );
+  // The glyphs hold still by themselves for visitors who prefer reduced motion.
+  const halted = frozen && !reduced;
+  // What each conversation's agent is doing, for its glyph in the list.
+  const live = members.map((member, i) => {
+    if (guided && i === 1 && (s < 15 || s >= 19.3)) return null;
+    const own = i === index ? film : null;
+    if (!isWorking(member, own, guided ? null : sessions[i])) return null;
+    return liveState[own && !own.complete ? own.phase : 'testing'];
+  });
   const railContent = (
     <Sidebar
       tasks={tasks}
+      live={live}
+      frozen={halted}
       index={index}
       view={view}
       settings={settings}
@@ -1190,5 +1323,9 @@ const changes = [
   [
     ['# Journal', '# Field Notes'],
     ['# 手记', '# 山野手记'],
+  ],
+  [
+    ['fuji: ""', 'fuji: "Mount Fuji at dusk"'],
+    ['alt=""', 'alt={captions[lang][id]}'],
   ],
 ];

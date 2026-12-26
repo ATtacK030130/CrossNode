@@ -453,6 +453,20 @@ html:has(.tour[data-view='full']) {
     display: none;
   }
 }
+/* Phones: both agents stay in view, whatever else has to go. */
+@media (max-width: 400px) {
+  .route-swap {
+    display: none;
+  }
+}
+@media (max-width: 370px) {
+  .route-home .node-chip {
+    font-size: 0;
+    gap: 0;
+    padding: 0 4px;
+    height: 14px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .route-beam {
     display: none;
@@ -623,9 +637,16 @@ html:has(.tour[data-view='full']) {
   text-overflow: ellipsis;
   line-height: 1.35;
 }
-.session svg:last-child {
+.session > svg:last-child {
   margin-left: auto;
   color: var(--ink-3);
+}
+.session .cs-slot {
+  margin-left: auto;
+}
+.session .cs-slot,
+.session .live-icon {
+  overflow: visible;
 }
 .rail-bottom {
   border-top: 1px solid var(--line);
@@ -943,7 +964,7 @@ html:has(.tour[data-view='full']) {
 }
 .messages div {
   gap: 8px;
-  color: var(--plum-ink);
+  color: var(--ink-2);
   font-size: 13px;
   margin: 3px 0 6px;
 }
@@ -994,7 +1015,14 @@ html:has(.tour[data-view='full']) {
   background: var(--ink);
   color: var(--on-ink);
 }
-.composer .send-group .steer {
+.composer .send-group .stop {
+  background: var(--paper-3);
+  color: var(--ink);
+}
+.composer .send-group .send:disabled {
+  opacity: 0.32;
+}
+.composer .send-group .send-now {
   background: var(--paper-3);
   color: var(--saffron-ink);
   border: 1px solid color-mix(in srgb, var(--saffron) 35%, var(--line));
@@ -1024,10 +1052,22 @@ html:has(.tour[data-view='full']) {
 .lower > span:first-child {
   padding-inline: 8px;
 }
-.lower .model {
+.lower .usage {
   margin-left: auto;
+}
+.lower .model {
   overflow: hidden;
   font-size: 12.5px;
+}
+.lower > .mode-buttons {
+  gap: 0;
+}
+.lower .mode-button {
+  display: flex;
+  align-items: center;
+}
+.lower .mode-button:hover {
+  background: var(--hover);
 }
 .lower .effort {
   padding: 0 11px;
@@ -1035,10 +1075,6 @@ html:has(.tour[data-view='full']) {
   border: 1px solid var(--line-2);
   height: 28px;
   font: 500 13px var(--serif);
-}
-.lower .worktree {
-  height: 28px;
-  background: color-mix(in srgb, var(--persimmon) 9%, transparent);
 }
 .usage {
   position: relative;
@@ -1048,8 +1084,10 @@ html:has(.tour[data-view='full']) {
   padding: 4px 8px;
   font: 500 11px var(--mono);
   border-radius: 99px;
-  background: var(--paper-2);
-  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.usage button:hover {
+  background: var(--hover);
 }
 .usage .ring {
   height: 14px;
@@ -1058,6 +1096,7 @@ html:has(.tour[data-view='full']) {
   background: conic-gradient(var(--persimmon) var(--fill, 38%), var(--line-2) var(--fill, 38%));
   mask: radial-gradient(circle, transparent 45%, black 50%);
 }
+.quota,
 .speed {
   border-left: 1px solid var(--line-2);
   padding-left: 6px;
@@ -1065,7 +1104,9 @@ html:has(.tour[data-view='full']) {
 .telemetry {
   position: absolute;
   bottom: calc(100% + 7px);
-  left: -40px;
+  right: 0;
+  white-space: nowrap;
+  z-index: 2;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -1406,9 +1447,13 @@ html:has(.tour[data-view='full']) {
 .terminal-empty button:hover {
   background: var(--hover);
 }
+@container (max-width:620px) {
+  .lower .quota {
+    display: none;
+  }
+}
 @container (max-width:510px) {
-  .lower .speed,
-  .lower .worktree {
+  .lower .speed {
     display: none;
   }
 }
@@ -1495,6 +1540,45 @@ html:has(.tour[data-view='full']) {
 .report code {
   color: var(--moss-ink);
   font-size: 12px;
+}
+.subs {
+  margin: -4px 0 14px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.subs summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  cursor: pointer;
+}
+.subs summary > svg:last-child {
+  color: var(--ink-3);
+}
+.subs[open] summary > svg:last-child {
+  rotate: 90deg;
+}
+.subs ul {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0 0;
+  padding: 0 0 0 4px;
+  list-style: none;
+}
+.subs li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.subs li i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--moss-ink);
+}
+.subs li[data-running='true'] i {
+  background: var(--persimmon);
 }
 .review details {
   margin: 0 0 12px;
@@ -1855,13 +1939,48 @@ html:has(.tour[data-view='full']) {
   font-size: 12px;
   line-height: 1.45;
 }
-.steered-note {
-  color: var(--plum-ink);
-  background: var(--plum-tint);
-  border-radius: 10px;
+/* A follow-up is grey until the running turn has taken it in. */
+.desktop .steered-note {
   width: fit-content;
   margin-left: auto;
-  padding: 6px 10px;
+  transition:
+    color 0.4s var(--ease),
+    opacity 0.22s var(--ease),
+    translate 0.26s var(--ease);
+}
+.desktop .steered-note[data-delivered='false'] {
+  color: var(--ink-3);
+}
+.desktop .steered-note.fresh {
+  animation: deliver 1.3s var(--ease);
+}
+@keyframes deliver {
+  from,
+  70% {
+    color: var(--ink-3);
+  }
+}
+.halted {
+  margin-top: 14px;
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.working.turn-work {
+  position: relative;
+  min-height: 26px;
+  padding-left: var(--live-inset);
+  font: 400 14px/26px var(--sans);
+}
+.paused .live-text[data-shine='1'],
+.paused .live-dots > i {
+  animation-play-state: paused;
+}
+.messages div > i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ink-3);
 }
 .ink-trail::after,
 .beam {

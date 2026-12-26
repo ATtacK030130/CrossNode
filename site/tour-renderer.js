@@ -26,7 +26,7 @@ function caption(s) {
   if (s < 5)
     return t('点选插画，把页面元素引用到对话', 'Pick the illustration to reference it in chat');
   if (s < 8.5)
-    return t('用插话补充要求，保留正在进行的工作', 'Steer the current turn without starting over');
+    return t('直接补一句要求，正在进行的工作不会中断', 'Add a request mid-turn without interrupting the work');
   if (s < 11)
     return t(
       '预览随改动更新，倒影和帆船都动了起来',
@@ -200,7 +200,7 @@ export function usePlayback(stage, covered) {
 // on every move, so the same cues work in narrow layouts, English, and zoom.
 const moves = [
   [3.45, 4.68, '.cover', 0.59, 0.73],
-  [6.86, 7.87, '.desktop > .sheet .steer'],
+  [6.86, 7.87, '.desktop > .sheet .send'],
   [9.87, 11, '.sunset'],
   [13.78, 15, '[data-tool="1"]'],
   [18.58, 19.54, '.peer .usage button'],

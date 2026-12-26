@@ -6,7 +6,7 @@ export type SubagentPolicy = 'off' | 'balanced' | 'aggressive';
 export type WebSearchMode = 'disabled' | 'cached' | 'live';
 
 /** One, two or three parallel strokes. Unused ones stay as faint slots, so the box never changes. */
-function SubagentIcon({ mode }: { mode: SubagentPolicy }) {
+export function SubagentIcon({ mode }: { mode: SubagentPolicy }) {
   const level = mode === 'off' ? 'off' : mode === 'aggressive' ? 'max' : 'mid';
   return (
     <svg className="mode-icon" data-level={level} width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">
@@ -20,7 +20,7 @@ function SubagentIcon({ mode }: { mode: SubagentPolicy }) {
 }
 
 /** A globe; the cached index adds a dot at its corner. */
-function WebSearchIcon({ mode }: { mode: WebSearchMode }) {
+export function WebSearchIcon({ mode }: { mode: WebSearchMode }) {
   const level = mode === 'disabled' ? 'off' : mode === 'live' ? 'max' : 'mid';
   return (
     <svg className="mode-icon" data-level={level} width={16} height={16} viewBox="0 0 16 16" fill="none" aria-hidden="true">

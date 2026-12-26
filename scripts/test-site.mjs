@@ -26,7 +26,12 @@ async function open(width, height, mobile = false, motion = 'reduce') {
     if (msg.type() === 'error') errors.add(msg.text());
   });
   page.on('pageerror', (err) => errors.add(err.message));
-  page.on('requestfailed', (req) => errors.add(req.url()));
+  page.on('requestfailed', (req) => {
+    // Turning to the next card cancels a portrait that is still loading. A missing file
+    // fails with another error and is still reported.
+    if (req.resourceType() === 'media' && req.failure()?.errorText === 'net::ERR_ABORTED') return;
+    errors.add(req.url());
+  });
   page.on('request', (req) => {
     if (/^https?:/.test(req.url())) errors.add(req.url());
   });
@@ -46,20 +51,11 @@ async function layout(page) {
     );
     const issues = await page.evaluate(() => {
       const nodes = document.querySelectorAll(
-        'body,.mast,.titlebar,.agent-line,.lower,.desktop,.scene-nav,.receipt,.routes,.faces',
+        'body,.mast,.titlebar,.agent-line,.lower,.desktop,.scene-nav,.receipt,.try-addon,.routes,.faces',
       );
       const warnings = [...nodes]
         .filter((e) => e.scrollWidth > e.clientWidth + 1)
         .map((e) => e.className || e.tagName);
-      const recording = document.querySelector('#hero video');
-      const frame = recording.getBoundingClientRect();
-      const copy = document.querySelector('.node-intro').getBoundingClientRect();
-      if (!frame.width || frame.left < 0 || frame.right > innerWidth ||
-          (frame.top < copy.bottom && frame.left < copy.right)) warnings.push('recording overlap');
-      const lang = document.documentElement.lang === 'en' ? 'en' : 'zh';
-      if (!recording.src.endsWith(`crossnode-nodes-${lang}.mp4`) ||
-          !recording.poster.endsWith(`pulse-${lang}.webp`) || !recording.controls ||
-          !recording.paused || recording.error) warnings.push('reduced-motion recording');
       // Check all six transformed corners against both text and actions in
       // either composition, including the narrow title / fan / CTA layout.
       const cards = Array.from(document.querySelectorAll('.fan .print'));
@@ -147,7 +143,7 @@ async function checkTour() {
     await page.waitForSelector(target);
     assert.equal(await page.locator('.aux').evaluate((el) => getComputedStyle(el).opacity), '1');
   }
-  assert.match(await page.locator('.browser-tabs').textContent(), /SSH/);
+  assert.match(await page.locator('.forward-note').textContent(), /linux-us.*SSH/);
   await seek(9.7);
   assert.equal(await image(), day);
   await page.locator('.play').click();
@@ -224,6 +220,8 @@ async function checkNativeSize() {
   ]) {
     await page.setViewportSize({ width, height });
     const sheet = width - 248 - 480 - 8;
+    // The 40px title bar, then the site's own 50px route strip.
+    const top = 90;
     const column = Math.min(760, sheet - 2 - 48 - 12);
     const sizes = await page.evaluate(() => {
       const box = (selector) => {
@@ -244,11 +242,11 @@ async function checkNativeSize() {
     });
     assert.deepEqual(sizes.stage, [0, 0, width, height]);
     assert.deepEqual(sizes.bar, [0, 0, width, 40]);
-    assert.deepEqual(sizes.rail, [0, 40, 248, height - 40]);
-    assert.deepEqual(sizes.sheet, [248, 40, sheet, height - 48]);
-    assert.deepEqual(sizes.tool, [width - 480, 40, 472, height - 48]);
+    assert.deepEqual(sizes.rail, [0, top, 248, height - top]);
+    assert.deepEqual(sizes.sheet, [248, top, sheet, height - top - 8]);
+    assert.deepEqual(sizes.tool, [width - 480, top, 472, height - top - 8]);
     assert.deepEqual(sizes.composer, [248 + (sheet - 12 - column) / 2, height - 99, column, 48]);
-    assert.deepEqual(sizes.terminal, [width - 479, 119, 470, height - 157]);
+    assert.deepEqual(sizes.terminal, [width - 479, top + 79, 470, height - top - 117]);
     assert.equal(sizes.avatar[2], column <= 559 ? 64 : 74);
     assert.equal(sizes.overflow, 0);
   }
@@ -324,7 +322,6 @@ async function checkScrollExperience() {
         return [el.style.transform, Math.round(r.x), center?.closest('.print')?.dataset.art];
       }),
     );
-  await page.waitForFunction(() => document.querySelector('#hero video').currentTime > 0);
   const { startY, arc } = await page.evaluate(() => {
     const deck = document.querySelector('.hero');
     const stage = deck.querySelector('.hero-stage');
@@ -345,8 +342,9 @@ async function checkScrollExperience() {
   const card = page.locator('.print[data-art=claude]');
   await card.click();
   await page.waitForSelector('dialog [data-member=claude]');
+  // The viewer follows the fan from left to right.
   await page.keyboard.press('ArrowRight');
-  await page.waitForSelector('dialog [data-member=codex]');
+  await page.waitForSelector('dialog [data-member=antigravity]');
   await page.keyboard.press('Escape');
   assert.equal(await pos(), startY + arc);
   await align();
@@ -455,7 +453,7 @@ async function checkReadmeLinks() {
   }
   await page.locator('.terminal .tty-link').click();
   await page.waitForSelector('.browser .landscape');
-  assert.match(await page.locator('.browser-tabs').textContent(), /SSH/);
+  assert.match(await page.locator('.forward-note').textContent(), /linux-us.*SSH/);
   await page.goto(start + '?scene=swarm#tour');
   await page.locator('.swarm .worker-1').click();
   assert.match(await page.locator('.report').textContent(), /Codex/);
@@ -514,7 +512,7 @@ async function checkCollection() {
   for (let i = 1; i < members.length; i++) await turn(step, i);
   await page.mouse.wheel(0, step);
   await page.waitForFunction(
-    () => document.querySelector('#safety').getBoundingClientRect().top < innerHeight,
+    () => document.querySelector('#install').getBoundingClientRect().top < innerHeight,
   );
   await turn(-step, 5);
   for (let i = 4; i >= 0; i--) await turn(-step, i);
@@ -593,10 +591,11 @@ try {
   await page.waitForSelector('.journal.dusk');
   await click('.cover');
   assert.match(await message.inputValue(), /^@e4/);
+  // Claude takes a follow-up in the running turn, so it goes straight into the transcript.
   await message.press('Enter');
-  await message.press('ArrowUp');
-  assert.match(await message.inputValue(), /^@e4/);
-  await message.press('Alt+Enter');
+  assert.equal(await message.inputValue(), '');
+  assert.match(await page.locator('.transcript .steered-note').textContent(), /^@e4/);
+  assert.equal(await page.locator('.messages div').count(), 0);
   await click('.usage button');
   await page.waitForSelector('.telemetry');
   await page.keyboard.press('Escape');
@@ -612,7 +611,7 @@ try {
   assert.match(await page.locator('.console').textContent(), /PowerShell/);
   await click('.terminal .seg button', 1);
   await click('.console button');
-  assert.match(await page.locator('.browser-tabs').textContent(), /SSH/);
+  assert.match(await page.locator('.forward-note').textContent(), /linux-us.*SSH/);
 
   // The tool index and the conversation index can coincide. Check for stale sheets.
   const names = [
@@ -623,14 +622,31 @@ try {
     'MiniMax Code',
     'Grok',
     'ZCode',
+    'Pi',
   ];
   for (const [i, name] of names.entries()) {
     await click('.session', i);
     assert.equal(await page.locator('.sheet').count(), 1);
     assert.ok((await page.locator('.identity').innerText()).startsWith(name));
   }
+  // Grok cannot take one mid-turn: it queues, comes back for editing, and can be sent at once.
+  await click('.session', 5);
+  for (const text of ['One', 'Two']) {
+    await message.fill(text);
+    await message.press('Enter');
+  }
+  assert.equal(await page.locator('.messages div').count(), 2);
+  await message.press('ArrowUp');
+  assert.equal(await message.inputValue(), 'One Two');
+  assert.equal(await page.locator('.messages div').count(), 0);
+  await message.press('Enter');
+  await message.press('Control+Enter');
+  assert.equal(await page.locator('.messages div').count(), 0);
+  assert.equal(await page.locator('.transcript .steered-note').textContent(), 'One Two');
+  await click('.send-group .stop');
+  await page.waitForSelector('.halted');
   await click('.session');
-  assert.match(await page.locator('.messages').textContent(), /@e4/);
+  assert.match(await page.locator('.transcript').textContent(), /@e4/);
   await click('.files');
   await page.waitForSelector('.review');
   for (let i = 0; i < 6; i++) {
@@ -648,6 +664,11 @@ try {
     await click('.receipt .primary');
     assert.ok((await page.locator('.receipt-id').textContent()).includes(op));
   }
+  await click('.try-addon button');
+  assert.notEqual(await page.locator('.try-addon input').inputValue(), '');
+  await click('#plugins [role=switch]');
+  assert.equal(await page.locator('.try-addon button').count(), 0);
+  await click('#plugins [role=switch]');
   await click('.network .seg button', 2);
   await click('#compare summary');
   await page.waitForSelector('#compare table');
@@ -672,16 +693,9 @@ try {
   assert.ok(await visitor.locator('#tour').evaluate((el) => el.getBoundingClientRect().top < 120));
   await visitor.locator('.lang').click();
   assert.equal(visitor.url(), start + '?lang=zh#tour');
-  assert.equal(await visitor.locator('#hero video').getAttribute('src'), 'assets/crossnode-nodes-zh.mp4');
   await visitor.reload();
   await visitor.waitForSelector('#tour');
   assert.equal(await visitor.locator('html').getAttribute('lang'), 'zh-CN');
-  await visitor.locator('#hero video').evaluate(async (video) => {
-    await video.play();
-    await new Promise((resolve) => video.requestVideoFrameCallback(resolve));
-    video.pause();
-  });
-  assert.equal(await visitor.locator('#hero video').evaluate((video) => video.videoWidth), 1440);
   await visitor.close();
 
   const phone = await open(390, 844, true);

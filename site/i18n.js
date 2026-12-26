@@ -11,6 +11,9 @@ export function useLocale() {
 export function resolveEnglishSpinnerLabel(activity) {
   return activity?.label ?? null;
 }
+export function englishPendingLabel(activity, fallback = 'Responding') {
+  return resolveEnglishSpinnerLabel(activity) ?? fallback;
+}
 
 export function remember(kind, value) {
   try {
@@ -47,6 +50,7 @@ const homes = {
   minimax: 'linux-us',
   grok: 'win-local',
   zcode: 'win-local',
+  pi: 'linux-us',
 };
 export const nodeOf = (id) => homes[id] ?? 'win-local';
 
@@ -100,6 +104,7 @@ export const members = [
     motif: ['轨道', 'Orbit'],
   },
   { id: 'zcode', name: 'ZCode', label: 'ZCode', model: 'GLM', maker: 'Z.ai' },
+  { id: 'pi', name: 'Pi', label: 'Pi', model: 'Pi' },
 ];
 export const cast = members.slice(0, 6);
 export const media = (id) => 'assets/' + (id === 'dsh' ? 'deepseek' : id);
@@ -114,10 +119,10 @@ export function questions() {
       ),
     ],
     [
-      t('排队和插话有什么区别？', 'How do queueing and steering differ?'),
+      t('Agent 还在运行时能补充要求吗？', 'Can I add a request while an agent is running?'),
       t(
-        'Agent 运行时按 Enter 把要求排到下一轮，清空输入框后按 ↑ 可以修改末条待发消息。按 Alt+Enter 让 Agent 尝试在当前轮处理补充要求。如果当前轮无法接收，消息会排到队首。',
-        'Press Enter during a run to queue the next turn. With an empty input, press ↑ to edit the last queued message. Alt+Enter steers the current turn when supported, or puts the message at the front of the queue.',
+        '直接输入后按 Enter。Agent 支持中途接收时，消息会进入当前回合，不打断正在进行的工作；暂时接收不了就自动排队，等这一轮结束再发。排队期间，在空输入框按 ↑ 可以取回修改，按 Ctrl+Enter 全部立即发出，按 Esc 会打断当前回复并发出。',
+        'Yes. Type it and press Enter. If the agent can take messages mid-turn, yours joins the running turn without interrupting it. Otherwise it queues until the turn ends. While messages are queued, press ↑ in an empty input to take them back for editing, Ctrl+Enter to send them all now, or Esc to interrupt the reply and send them.',
       ),
     ],
     [
@@ -153,6 +158,13 @@ export function questions() {
       t(
         '可以把约定写进项目记忆，或者给项目挂载 Skills 和 MCP 服务。长期记忆可以按项目、成员档案或全局保存，也能查看版本和撤销。',
         'Save conventions as project memories, or attach Skills and MCP services to the project. You can review and revert versions of project, profile and global memories.',
+      ),
+    ],
+    [
+      t('可以给 Crossnode 加功能吗？', 'Can I add features to Crossnode?'),
+      t(
+        '可以装插件，或者自己写一个。插件能加页面、会话面板、输入框工具和 / 命令，也能在后台运行。插件没有沙箱，和 Crossnode 本身的权限相同，只装你信得过的。',
+        'Yes, install a plugin or write your own. Plugins can add pages, conversation panels, composer tools and slash commands, or run in the background. They are not sandboxed and have the same access as Crossnode, so only install ones you trust.',
       ),
     ],
     [

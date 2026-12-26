@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[**简体中文**](docs/README.zh-CN.md) · [Interactive Website](https://attack030130.github.io/CrossNode/?lang=en) · [Cross-Node Topologies](#three-ways-to-work-across-nodes) · [Member Cards](#member-cards-and-agent-integrations) · [Quick Start](#quick-start)
+[**简体中文**](docs/README.zh-CN.md) · [Interactive Website](https://attack030130.github.io/CrossNode/?lang=en) · [Cross-Node Topologies](#three-ways-to-work-across-nodes) · [Member Cards](#member-cards-and-agent-integrations) · [Plugins](#plugins) · [Quick Start](#quick-start)
 
 </div>
 
@@ -40,7 +40,7 @@ Most multi-agent tools keep every agent on one machine. Crossnode decouples **wh
 <details>
 <summary><strong>Split view &amp; multi-node Swarm collaboration</strong></summary>
 
-Compare agents side by side in [split view](https://attack030130.github.io/CrossNode/?lang=en&scene=split#tour) (up to four panes on desktop), or coordinate heterogeneous agents across local and remote nodes on the [Swarm board](https://attack030130.github.io/CrossNode/?lang=en&scene=swarm#tour) with shared folders or isolated Git worktrees.
+Compare agents side by side in [split view](https://attack030130.github.io/CrossNode/?lang=en&scene=split#tour) (up to four panes on desktop), or coordinate heterogeneous agents across local and remote nodes on the [Swarm board](https://attack030130.github.io/CrossNode/?lang=en&scene=swarm#tour) with shared folders or isolated Git worktrees. The board also shows the subagents each member starts.
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en&amp;scene=split#tour"><picture>
@@ -58,8 +58,8 @@ Compare agents side by side in [split view](https://attack030130.github.io/Cross
 
 | What you want to do | How to do it |
 | --- | --- |
-| Queue a follow-up for the next turn | Press **Enter** while an agent is running. Press **↑** in an empty composer to edit the last pending message. |
-| Steer the active turn mid-flight | Press **Alt+Enter** to send text, images, audio, PDFs, videos or files (delivered mid-turn where the agent supports steering; otherwise queued for the next turn). |
+| Add a request while an agent is running | Press **Enter** to send text, images, audio, PDFs, videos or files. They join the running turn where the agent supports it, and otherwise queue until the turn ends. |
+| Change or hurry queued messages | In an empty composer, press **↑** to take them back for editing or **Ctrl+Enter** to send them all now. **Esc** interrupts the reply and sends them. |
 | Inspect live context &amp; quota | Open the status ring for cache hits, output speed and quota, or type `/context` for a breakdown. |
 | Reference a folder or browser element | Pick elements directly in the task browser, or use **+ → Add folder** (or drag a folder on Windows). |
 
@@ -128,7 +128,7 @@ Pick any card below to flip it in the [interactive 3D collection](https://attack
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=en#cards"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/members-dark.webp" />
-    <img src="docs/assets/members-light.webp" width="100%" alt="Six animated member portraits with ZCode brand mark." />
+    <img src="docs/assets/members-light.webp" width="100%" alt="Six animated member portraits with the ZCode and Pi brand marks." />
   </picture></a>
 </p>
 
@@ -150,9 +150,16 @@ Pick any card below to flip it in the [interactive 3D collection](https://attack
 
 - **Appearance** includes Warm Ivory and Obsidian themes, with English, 简体中文 and 繁體中文 interfaces. Preview separate fonts for replies, UI and code under **Settings → Preferences**.
 - **Memory** keeps revisions at the project, profile and global levels. Search your conversation history and Swarm decisions.
-- **Tools** include project-specific Skills and MCP servers. The task browser supports element picking, ARIA snapshots and batched actions. The terminal uses ConPTY on Windows and a POSIX PTY on macOS.
+- **Tools** include project-specific Skills and MCP servers. The task browser supports element picking, ARIA snapshots and batched actions. The terminal uses ConPTY on Windows and a POSIX PTY on macOS and Linux.
+- **Files** open beside the chat. PDF, DOCX, SVG, image, audio and video files preview right in the sidebar.
 
 </details>
+
+## Plugins
+
+Add what Crossnode is missing: whole pages, conversation panels, composer buttons, `/` commands, styles, or a background task that reacts when a turn finishes. A plugin is a folder with a `plugin.json` and a little JavaScript. Install one under **Settings → Plugins** from a Git URL, a GitHub `owner/repo` or a local folder, and reload it there as you edit. [See a small example ↗](https://attack030130.github.io/CrossNode/?lang=en#plugins) or read the [plugin guide](docs/PLUGINS.md) (in Chinese).
+
+> **Note:** Plugins are not sandboxed and have the same access as Crossnode itself. Only install ones you trust.
 
 ## Quick Start
 
@@ -160,6 +167,7 @@ Pick any card below to flip it in the [interactive 3D collection](https://attack
 | --- | --- |
 | **Windows x64** | Get the installer from [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest). Moving from a source build? Read the [data migration and update guide](docs/APP_UPDATES.md) before the first launch. |
 | **macOS 13.5+ preview** | Look for the `arm64.app.zip` (Apple Silicon) or `x64.app.zip` (Intel) archive in [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest). The preview uses an ad-hoc signature and is unnotarized. See the [macOS guide](docs/MACOS.md) for setup and first launch. |
+| **Linux preview** | Build from source on Arch Linux or Debian/Ubuntu with the [Linux guide](docs/LINUX.md). There are no prebuilt packages yet. |
 
 <details>
 <summary><strong>Build from source on Windows</strong></summary>

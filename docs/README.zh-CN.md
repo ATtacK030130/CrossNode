@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[**English**](../README.md) · [交互式官网](https://attack030130.github.io/CrossNode/?lang=zh) · [三种跨节点方式](#三种跨节点协作方式) · [成员档案卡](#成员档案卡与-agent-接入) · [快速开始](#快速开始)
+[**English**](../README.md) · [交互式官网](https://attack030130.github.io/CrossNode/?lang=zh) · [三种跨节点方式](#三种跨节点协作方式) · [成员档案卡](#成员档案卡与-agent-接入) · [插件](#插件) · [快速开始](#快速开始)
 
 </div>
 
@@ -40,7 +40,7 @@
 <details>
 <summary><strong>分屏对话与跨节点 Swarm 并行协作</strong></summary>
 
-在[分屏视图](https://attack030130.github.io/CrossNode/?lang=zh&scene=split#tour)中并排对照不同节点上的 Agent 进度（桌面端最多 4 窗格），或在 [Swarm 讨论板](https://attack030130.github.io/CrossNode/?lang=zh&scene=swarm#tour)里混合调度本机与多台远端节点的异构 Agent，共享目录或分配独立 Git Worktree 各自验证后合入。
+在[分屏视图](https://attack030130.github.io/CrossNode/?lang=zh&scene=split#tour)中并排对照不同节点上的 Agent 进度（桌面端最多 4 窗格），或在 [Swarm 讨论板](https://attack030130.github.io/CrossNode/?lang=zh&scene=swarm#tour)里混合调度本机与多台远端节点的异构 Agent，共享目录或分配独立 Git Worktree 各自验证后合入。成员自己派出的子任务也会显示在讨论板上。
 
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=zh&amp;scene=split#tour"><picture>
@@ -58,8 +58,8 @@
 
 | 想做什么 | 怎么操作 |
 | --- | --- |
-| 当前轮结束后继续下一条要求 | Agent 运行时按 **Enter** 排队。输入框为空时按 **↑** 可修改末条待发消息。 |
-| 在当前轮中途补充要求或附件 | 按 **Alt+Enter** 发送文本、图片、音频、PDF、视频或任意文件（Agent 支持原生插话时中途送达，否则排到下一轮）。 |
+| Agent 运行时补充要求或附件 | 直接按 **Enter** 发送文本、图片、音频、PDF、视频或任意文件。Agent 支持中途接收时会进入当前回合，否则自动排队，等这一轮结束再发。 |
+| 修改或提前发出排队消息 | 输入框为空时按 **↑** 取回修改，按 **Ctrl+Enter** 全部立即发出，按 **Esc** 打断当前回复并发出。 |
 | 查看剩余上下文与额度 | 状态环实时展示上下文占比，点开看缓存命中、输出速度与额度；输入 `/context` 看拆解。 |
 | 引用文件夹或页面元素 | 直接在任务浏览器拾取页面元素，或点输入框 **+ → 添加文件夹**（Windows 支持拖入）。 |
 
@@ -128,7 +128,7 @@
 <p align="center">
   <a href="https://attack030130.github.io/CrossNode/?lang=zh#cards"><picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/members-dark.webp" />
-    <img src="assets/members-light.webp" width="100%" alt="六位成员原创动态立绘与 ZCode 品牌标识展示。" />
+    <img src="assets/members-light.webp" width="100%" alt="六位成员原创动态立绘与 ZCode、Pi 品牌标识展示。" />
   </picture></a>
 </p>
 
@@ -150,9 +150,16 @@
 
 - **界面**可切换暖纸和黑曜石主题，以及简体中文、繁體中文和英文。在「设置 → 偏好设置」里可分别预览回复正文、界面与代码字体。
 - **记忆**可按项目、档案和全局范围保存，支持查看历史版本。历史搜索可以找回对话和 Swarm 决策。
-- **工具**可按项目启用 Skills 和 MCP 服务。任务浏览器支持元素拾取、ARIA 快照和批量操作。终端在 Windows 上使用 ConPTY，在 macOS 上使用 POSIX PTY。
+- **工具**可按项目启用 Skills 和 MCP 服务。任务浏览器支持元素拾取、ARIA 快照和批量操作。终端在 Windows 上使用 ConPTY，在 macOS 和 Linux 上使用 POSIX PTY。
+- **文件**在对话旁边打开，PDF、DOCX、SVG、图片、音频和视频都能直接在侧栏预览。
 
 </details>
+
+## 插件
+
+Crossnode 缺的功能可以自己加：整页、会话面板、输入框按钮、`/` 命令、样式，或者在一轮回复结束时触发的后台任务。插件就是一个文件夹，里面有 `plugin.json` 和几行 JavaScript。在**设置 → 插件**里填 Git 地址、GitHub 的 `owner/repo` 或本机文件夹路径就能安装，改完代码在同一处重新加载。[看一个小例子 ↗](https://attack030130.github.io/CrossNode/?lang=zh#plugins)，或阅读[插件文档](PLUGINS.md)。
+
+> **注意**：插件没有沙箱，权限和 Crossnode 本身相同，请只安装你信得过的。
 
 ## 快速开始
 
@@ -160,6 +167,7 @@
 | --- | --- |
 | **Windows x64** | 到 [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest) 下载最新安装包。从源码版切换过来时，请先阅读[数据迁移和更新说明](APP_UPDATES.md)。 |
 | **macOS 13.5+ 预览版** | 在 [Releases](https://github.com/ATtacK030130/CrossNode/releases/latest) 中，Apple Silicon 选 `arm64.app.zip`，Intel 选 `x64.app.zip`。预览版使用 ad-hoc 签名，尚未公证，首次运行请看 [macOS 指南](MACOS.md)。 |
+| **Linux 预览版** | 目前没有现成安装包，Arch Linux 和 Debian/Ubuntu 可按 [Linux 指南](LINUX.md)从源码构建。 |
 
 <details>
 <summary><strong>在 Windows 从源码构建</strong></summary>

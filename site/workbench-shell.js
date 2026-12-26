@@ -3,6 +3,8 @@ import { Icon, Mark } from '../packages/workbench/src/ui-icons.tsx';
 import { ProviderMark } from '../packages/workbench/src/ui-provider-mark.tsx';
 import { ClaudeAccount } from '../packages/workbench/src/ui-claude-account.tsx';
 import { SoloAgentStrip } from '../packages/workbench/src/ui-solo-agent-strip.tsx';
+import { AgentIcon } from '../packages/workbench/src/ui-live-row.tsx';
+import '../packages/workbench/src/styles-conversation-status.css';
 import '../packages/workbench/src/styles-titlebar.css';
 import '../packages/workbench/src/styles-changes-summary.css';
 import { DemoSeat } from './desk-adapters.js';
@@ -81,16 +83,17 @@ export function useWindowMode(covered) {
 }
 
 export const modelNames = [
-  'claude-sonnet-4-6',
+  'Opus 5.6',
   'gpt-6.2-sol',
   'DeepSeek Harness',
   'Gemini',
   'MiniMax',
   'Grok',
   'GLM',
+  'Pi',
 ];
 
-export function AgentHeader({ member, index, done, paused, open, split, title }) {
+export function AgentHeader({ member, index, done, stopped, paused, open, split, title }) {
   const account =
     !split && (member.id === 'codex' || member.id === 'claude') ? (
       <ClaudeAccount provider={member.id} profileId={member.id} />
@@ -107,9 +110,15 @@ export function AgentHeader({ member, index, done, paused, open, split, title })
           name={member.name}
           profileId={member.id}
           provider={member.id}
-          state={done ? 'completed' : 'working'}
-          activityLabel={done ? t('回复完成', 'Reply complete') : t('正在工作', 'Working')}
-          activityTone={done ? 'ended' : 'active'}
+          state={done || stopped ? 'completed' : 'working'}
+          activityLabel={
+            stopped
+              ? t('已停止', 'Stopped')
+              : done
+                ? t('回复完成', 'Reply complete')
+                : t('正在工作', 'Working')
+          }
+          activityTone={stopped ? 'muted' : done ? 'ended' : 'active'}
           title={title}
           model={modelNames[index]}
           badge={<NodeChip node={nodeOf(member.id)} />}
@@ -263,7 +272,7 @@ export function Titlebar({
   );
 }
 
-export function Sidebar({ tasks, index, onSelect, view, settings }) {
+export function Sidebar({ tasks, live, frozen, index, onSelect, view, settings }) {
   const [filter, search] = useState('');
   const [panel, setPanel] = useState('');
   const [folded, fold] = useState(false);
@@ -393,7 +402,13 @@ export function Sidebar({ tasks, index, onSelect, view, settings }) {
             <button className="session" key={id} aria-pressed={index === i} onClick={() => pick(i)}>
               <ProviderMark provider={id} size={16} />
               <span>{title}</span>
-              {index === i && <Icon name="more" size={14} />}
+              {live[i] ? (
+                <span className="cs-slot" role="img" aria-label={t('正在工作', 'Working')}>
+                  {frozen ? <span className="cs-dot" /> : <AgentIcon provider={id} state={live[i]} />}
+                </span>
+              ) : (
+                index === i && <Icon name="more" size={14} />
+              )}
             </button>
           ))}
         {!list.length && <p>{t('没有匹配的会话', 'No matching chats')}</p>}
