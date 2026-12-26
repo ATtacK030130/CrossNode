@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {samePlatformPath} from './windows-control-platform.ts';
-import { contextPolicy } from '../../contracts/src/context-policy.ts';
+import { contextPolicyFor } from '../../contracts/src/context-policy.ts';
 import type { StartupTiming } from './startup-timing.ts';
 import { NativeLineBuffer } from './native-line-buffer.ts';
 import path from 'node:path';
@@ -313,7 +313,7 @@ export function codexDeveloperInstructions(options: {
     (options.swarm?.unattended
       ? 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. '
       : 'Use request_user_input for choices or typed answers. ') +
-    contextPolicy
+    contextPolicyFor({ includeBrowser: options.swarm?.role !== 'worker' })
   );
 }
 

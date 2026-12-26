@@ -760,7 +760,7 @@ test('swarm_cancel_turn clears the failed member error from status, evidence, an
   assert.ok(!stoppedLine.includes('error='));
 });
 
-test('Item 1: worker workspace_jailed requires BOTH workspace_full and host full_access (ask/auto/unknown/read_only stay jailed)', async (t) => {
+test('Item 1: worker workspace_jailed follows host writable modes (ask/auto/full_access) with native lockdown on ask/auto, while unknown/read_only stay jailed', async (t) => {
   const h = createMockHarness({ hostPermissionMode: 'auto' });
   t.after(async () => {
     await h.service.close();
@@ -780,6 +780,7 @@ test('Item 1: worker workspace_jailed requires BOTH workspace_full and host full
   await h.service.dispatchMemberTurn(swarmId, SWARM_COORDINATOR_NAME);
   const coordGrant = h.getGrant(h.dispatched[0]!.grant_id);
   assert.equal(coordGrant.workspace_jailed, false);
+  assert.equal(coordGrant.permission_mode, 'auto');
 
   await h.service.invoke(coordGrant, 'swarm_spawn', {
     idempotency_key: 'sp_w_auto',
@@ -810,17 +811,21 @@ test('Item 1: worker workspace_jailed requires BOTH workspace_full and host full
     workspace: 'inherit',
   });
 
-  // 1. Host = auto -> workspace_full worker remains jailed
+  // 1. Host = auto -> workspace_full worker inherits auto (unjailed for MCP reads/Windows commands, native locked down)
   await h.service.dispatchMemberTurn(swarmId, 'w-auto');
   const ctxAuto = h.dispatched.find((d) => d.member.name === 'w-auto')!;
-  assert.equal(h.getGrant(ctxAuto.grant_id).workspace_jailed, true);
-  assert.ok(ctxAuto.prompt.includes('Workers are project-jailed'));
+  assert.equal(h.getGrant(ctxAuto.grant_id).workspace_jailed, false);
+  assert.equal(h.getGrant(ctxAuto.grant_id).permission_mode, 'auto');
+  assert.equal(ctxAuto.swarm_controls.mcp_only_native_tools, true);
+  assert.ok(ctxAuto.prompt.includes('external file writes and the task browser are unavailable'));
 
   // 2. Host = unknown/null -> fail-closed jailed
   h.setHostPermissionMode(null);
   await h.service.dispatchMemberTurn(swarmId, 'w-unknown');
   const ctxUnknown = h.dispatched.find((d) => d.member.name === 'w-unknown')!;
   assert.equal(h.getGrant(ctxUnknown.grant_id).workspace_jailed, true);
+  assert.equal(h.getGrant(ctxUnknown.grant_id).permission_mode, 'ask');
+  assert.equal(ctxUnknown.swarm_controls.mcp_only_native_tools, true);
   assert.ok(ctxUnknown.prompt.includes('Workers are project-jailed'));
 
   // 3. Host = full_access -> workspace_full worker unjailed, read_only worker still jailed
@@ -831,6 +836,7 @@ test('Item 1: worker workspace_jailed requires BOTH workspace_full and host full
   const ctxRo = h.dispatched.find((d) => d.member.name === 'w-ro')!;
   assert.equal(h.getGrant(ctxFull.grant_id).workspace_jailed, false);
   assert.equal(h.getGrant(ctxFull.grant_id).permission_mode, 'full_access');
+  assert.equal(ctxFull.swarm_controls.mcp_only_native_tools, undefined);
   assert.ok(!ctxFull.prompt.includes('project-jailed'));
   assert.ok(ctxFull.prompt.includes('task browser is unavailable'));
   assert.equal(h.getGrant(ctxRo.grant_id).workspace_jailed, true);
@@ -839,7 +845,7 @@ test('Item 1: worker workspace_jailed requires BOTH workspace_full and host full
   assert.ok(ctxRo.prompt.includes('read-only and project-jailed'));
 });
 
-test('Item 15: host permission sync upgrades ceiling only on full_access without disturbing existing workers, narrows on read_only, and fails closed on live check', async (t) => {
+test('Item 15: host permission sync upgrades ceiling on ask/auto/full_access without disturbing existing workers, narrows on read_only, and fails closed on live check', async (t) => {
   const h = createMockHarness({ hostPermissionMode: 'read_only' });
   t.after(async () => {
     await h.service.close();
@@ -886,17 +892,23 @@ test('Item 15: host permission sync upgrades ceiling only on full_access without
   await h.service.dispatchMemberTurn(swarmId, 'worker-ro');
   const existingRoGrantId = h.dispatched.find((d) => d.member.name === 'worker-ro')!.grant_id;
 
-  // 2. Switching host to ask / auto MUST NOT upgrade ceiling to workspace_full
+  // 2. Switching host to ask / auto upgrades ceiling to workspace_full (members inherit ask/auto, never escalate to full_access)
   h.setHostPermissionMode('ask');
   const askRes = h.service.syncHostConversationPermission('conv_main', { permission_mode: 'ask' });
-  assert.equal(askRes.updated, false);
-  assert.equal(h.store.getSwarm(swarmId).permission_ceiling, 'read_only');
+  assert.equal(askRes.updated, true);
+  assert.equal(askRes.previous_ceiling, 'read_only');
+  assert.equal(askRes.permission_ceiling, 'workspace_full');
+  assert.equal(h.store.getSwarm(swarmId).permission_ceiling, 'workspace_full');
+  assert.equal(h.store.getMember(swarmId, 'worker-ro').permission, 'read_only');
+  assert.equal(h.revokedGrants.has(existingRoGrantId), false);
   h.setHostPermissionMode('auto');
   const autoRes = h.service.syncHostConversationPermission('conv_main', { permission_mode: 'auto' });
   assert.equal(autoRes.updated, false);
-  assert.equal(h.store.getSwarm(swarmId).permission_ceiling, 'read_only');
+  assert.equal(h.store.getSwarm(swarmId).permission_ceiling, 'workspace_full');
 
-  // 3. Switching host to full_access upgrades ceiling without interrupting or upgrading existing worker-ro
+  // 3. Switching host back to read_only and then to full_access upgrades ceiling without interrupting or upgrading existing worker-ro
+  h.setHostPermissionMode('read_only');
+  h.service.syncHostConversationPermission('conv_main', { permission_mode: 'read_only' });
   h.setHostPermissionMode('full_access');
   const upRes = h.service.syncHostConversationPermission('conv_main', {
     permission_mode: 'full_access',

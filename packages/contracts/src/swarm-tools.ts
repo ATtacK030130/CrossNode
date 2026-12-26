@@ -151,6 +151,10 @@ export const swarmToolSchemas = {
       name: swarmMemberNameSchema,
       brief: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BRIEF_CHARS),
       permission: swarmPermissionSchema,
+      /** Optional opt-in for read_only workers to read non-sensitive external files when the host
+       * conversation permits external reads (ask/auto/full_access). No schema default for backwards
+       * compatibility with Hosts running an earlier build. */
+      allow_external_read: z.boolean().optional(),
       workspace: swarmWorkspaceModeSchema.default('inherit'),
       /** Only for workspace="worktree": start from the current content (when omitted), or from the last
        * commit. No schema default: the bridge would add it to every call, and a Host that is still

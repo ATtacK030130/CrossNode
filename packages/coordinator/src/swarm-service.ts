@@ -8,7 +8,7 @@ import {
   type Grant,
   type SwarmGrantMetadata,
 } from '../../contracts/src/index.ts';
-import { nativePermissionAuthoritySchema } from '../../contracts/src/permissions.ts';
+import { nativePermissionAuthoritySchema, type PermissionMode } from '../../contracts/src/permissions.ts';
 import { SWARM_COORDINATOR_ONLY_TOOLS } from '../../contracts/src/tool-scope.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
@@ -239,7 +239,7 @@ export interface SwarmServicePorts {
   issueGrant: (input: {
     project_id: string;
     session_id: string;
-    permission_mode: 'read_only' | 'full_access';
+    permission_mode: PermissionMode;
     modes: Array<'read' | 'edit' | 'execute'>;
     command_profiles: string[];
     browser_ids: string[];
@@ -250,6 +250,7 @@ export interface SwarmServicePorts {
     full_access_confirmed?: boolean;
     checkout_id?: string;
     workspace_jailed?: boolean;
+    allow_external_read?: boolean;
     swarm: SwarmGrantMetadata;
     native_permissions?: Grant['native_permissions'];
   }) => Promise<{ id: string }>;
@@ -372,7 +373,10 @@ function normalizeProvider(provider: string): SwarmProvider {
   fail('UNSUPPORTED', `Provider "${provider}" is not supported in Swarm mode.`);
 }
 
-function buildSwarmRuntimeControls(member: SwarmMemberRecord): SwarmRuntimeControls {
+function buildSwarmRuntimeControls(
+  member: SwarmMemberRecord,
+  options?: { mcpOnlyNativeTools?: boolean },
+): SwarmRuntimeControls {
   const unattended = member.role === 'worker';
   return {
     role: member.role,
@@ -382,6 +386,7 @@ function buildSwarmRuntimeControls(member: SwarmMemberRecord): SwarmRuntimeContr
       unattended &&
       member.permission === 'workspace_full' &&
       member.workspace_mode === 'worktree',
+    ...(options?.mcpOnlyNativeTools ? { mcp_only_native_tools: true } : {}),
     ...(member.ephemeral_dsh_home ? { ephemeral_dsh_home: member.ephemeral_dsh_home } : {}),
   };
 }
@@ -718,24 +723,41 @@ export class SwarmService {
       swarm.host_conversation_id,
     );
     const effectivePermission: SwarmPermission =
-      member.role === 'coordinator' && hostPermissionMode === 'read_only'
+      hostPermissionMode === 'read_only' ? 'read_only' : member.permission;
+    const permissionMode: PermissionMode =
+      effectivePermission === 'read_only'
         ? 'read_only'
-        : member.permission;
-    const permissionMode: 'full_access' | 'read_only' =
-      effectivePermission === 'workspace_full' ? 'full_access' : 'read_only';
-    const swarmControls = buildSwarmRuntimeControls(member);
-    // A read-only Swarm member grant is a Crossnode execution boundary, not a Claude-native
-    // interactive plan mode (which triggers ExitPlanMode and blocks swarm_post). Match team-service.ts.
-    const nativeControls =
-      member.provider === 'claude' && permissionMode === 'read_only'
-        ? undefined
-        : clampSwarmNativeControls(
-            member.provider,
-            defaultNativeControls(member.provider, permissionMode),
-            swarmControls,
-            effectivePermission,
-          );
-    return { hostPermissionMode, effectivePermission, permissionMode, swarmControls, nativeControls };
+        : hostPermissionMode === 'full_access' ||
+            hostPermissionMode === 'auto' ||
+            hostPermissionMode === 'ask'
+          ? hostPermissionMode
+          : 'ask';
+    const mcpOnlyNativeTools =
+      member.role === 'worker' &&
+      effectivePermission === 'workspace_full' &&
+      permissionMode !== 'full_access';
+    const swarmControls = buildSwarmRuntimeControls(member, { mcpOnlyNativeTools });
+    const nativeControls = clampSwarmNativeControls(
+      member.provider,
+      defaultNativeControls(member.provider, permissionMode),
+      swarmControls,
+      effectivePermission,
+    );
+    const effectiveAllowExternalRead =
+      member.role === 'worker' &&
+      effectivePermission === 'read_only' &&
+      Boolean(member.allow_external_read) &&
+      (hostPermissionMode === 'full_access' ||
+        hostPermissionMode === 'auto' ||
+        hostPermissionMode === 'ask');
+    return {
+      hostPermissionMode,
+      effectivePermission,
+      permissionMode,
+      effectiveAllowExternalRead,
+      swarmControls,
+      nativeControls,
+    };
   }
 
   /**
@@ -1216,7 +1238,12 @@ export class SwarmService {
       const currentSwarm = this.store.getSwarm(swarm.id);
       const boardMsgs = this.store.readBoardMessages(swarm.id, { limit: 100 }).messages;
       const origBrief =
-        boardMsgs.find((m) => m.kind === 'brief' && m.mentions.includes(target.name))?.body ??
+        boardMsgs.find(
+          (m) =>
+            (m.sender_name === null || m.sender_name === SWARM_COORDINATOR_NAME) &&
+            m.kind === 'brief' &&
+            m.mentions.includes(target.name),
+        )?.body ??
         currentSwarm.goal ??
         'Continue assigned work.';
       const wsSnapshot = await this.getWorkspaceSnapshot(swarm.project_id, target.checkout_id);
@@ -1435,17 +1462,29 @@ export class SwarmService {
     });
   }
 
+  private hostPermissionRank(mode: SwarmHostPermissionMode | null, role: 'prev' | 'next'): number {
+    if (mode === 'full_access') return 3;
+    if (mode === 'auto') return 2;
+    if (mode === 'ask') return 1;
+    if (mode === 'read_only') return 0;
+    // Unknown previous mode is treated as highest (fail-closed: narrowing still revokes).
+    // Unknown next mode falls back to 'ask' (rank 1) matching memberTurnControls.
+    return role === 'prev' ? 4 : 1;
+  }
+
   /**
    * Syncs Swarm permission_ceiling when the owner changes the host conversation's permission mode.
    * Only owner-initiated host updates may call this; never exposed to model/worker MCP tools.
-   * - full_access: upgrades ceiling to workspace_full (without interrupting running turns or upgrading existing workers).
-   * - read_only: narrows ceiling to read_only for subsequent spawns.
-   * - ask / auto: never upgrades ceiling (workspace_full grants full_access, which would exceed ask/auto).
+   * - read_only: narrows ceiling to read_only for subsequent spawns and member turns.
+   * - ask / auto / full_access: unlocks workspace_full only when permission strictly increased
+   *   (when previousAuthorization is supplied); downgrading (e.g. full_access -> ask) never
+   *   overrides a user's explicit read-only Swarm collaboration choice.
    * Does not swallow errors; caller and spawn-time live checks remain fail-closed.
    */
   syncHostConversationPermission(
     hostConversationId: string,
     nextAuthorization: { permission_mode?: string; modes?: string[] } | null | undefined,
+    previousAuthorization?: { permission_mode?: string; modes?: string[] } | null | undefined,
   ): {
     updated: boolean;
     swarm_id?: string;
@@ -1463,7 +1502,7 @@ export class SwarmService {
       return { updated: false };
     }
     const nextMode = resolveSwarmHostPermissionMode(nextAuthorization);
-    if (nextMode !== 'read_only' && nextMode !== 'full_access') {
+    if (!nextMode) {
       return {
         updated: false,
         swarm_id: swarm.id,
@@ -1471,7 +1510,18 @@ export class SwarmService {
         permission_ceiling: swarm.permission_ceiling,
       };
     }
-    const nextCeiling: SwarmPermission = nextMode === 'full_access' ? 'workspace_full' : 'read_only';
+    let nextCeiling: SwarmPermission;
+    if (nextMode === 'read_only') {
+      nextCeiling = 'read_only';
+    } else if (swarm.permission_ceiling === 'read_only' && previousAuthorization !== undefined) {
+      const prevMode = resolveSwarmHostPermissionMode(previousAuthorization);
+      const strictlyUpgraded =
+        prevMode !== null &&
+        this.hostPermissionRank(nextMode, 'next') > this.hostPermissionRank(prevMode, 'prev');
+      nextCeiling = strictlyUpgraded ? 'workspace_full' : 'read_only';
+    } else {
+      nextCeiling = 'workspace_full';
+    }
     const result = this.store.updatePermissionCeiling(swarm.id, nextCeiling);
     if (!result.changed) {
       return {
@@ -1492,6 +1542,187 @@ export class SwarmService {
       swarm_id: swarm.id,
       previous_ceiling: result.previous_permission_ceiling,
       permission_ceiling: result.swarm.permission_ceiling,
+    };
+  }
+
+  /**
+   * When the owner narrows the host conversation's permission mode (e.g. full_access -> auto/ask/read_only
+   * or ask/auto -> read_only), synchronously revokes all active & historical grants for affected members,
+   * cancels active turns (while preserving queued/unstarted work so briefs are not dropped), and awaits
+   * command cancellations and extension cleanup. Upgrades never interrupt active members.
+   */
+  async enforceHostPermissionNarrowing(
+    hostConversationId: string,
+    previousAuthorization: { permission_mode?: string; modes?: string[] } | null | undefined,
+    nextAuthorization: { permission_mode?: string; modes?: string[] } | null | undefined,
+    closeExtensionSession?: (sessionId: string) => Promise<void> | void,
+  ): Promise<{
+    revoked_members: string[];
+    revoked_grants: string[];
+    failed_revocations: Array<{ grant_id: string; error: string }>;
+  }> {
+    if (this.closed) return { revoked_members: [], revoked_grants: [], failed_revocations: [] };
+    const prevMode = resolveSwarmHostPermissionMode(previousAuthorization);
+    const nextMode = resolveSwarmHostPermissionMode(nextAuthorization);
+    if (
+      nextMode === 'full_access' ||
+      (prevMode === null && nextMode === null) ||
+      (prevMode !== null &&
+        this.hostPermissionRank(nextMode, 'next') >= this.hostPermissionRank(prevMode, 'prev'))
+    ) {
+      return { revoked_members: [], revoked_grants: [], failed_revocations: [] };
+    }
+    const swarm = this.store.getSwarmByConversation(hostConversationId);
+    if (
+      !swarm ||
+      (swarm.status !== 'active' &&
+        swarm.status !== 'paused' &&
+        swarm.status !== 'needs_attention')
+    ) {
+      return { revoked_members: [], revoked_grants: [], failed_revocations: [] };
+    }
+    let host: Host | null = null;
+    try {
+      host = this.ports.host(swarm.project_id);
+    } catch {
+      host = null;
+    }
+
+    const effectiveNextLabel = nextMode ?? 'ask';
+    const effectivePrevLabel = prevMode ?? 'unknown';
+    const grantsToRevoke = new Set<string>();
+    const sessionsToClose = new Set<string>();
+    const cancelledMembers: string[] = [];
+    const cancelledWorkers: string[] = [];
+    let cancelledCoordinator = false;
+
+    // Synchronous phase (BEFORE any await): revoke every affected member's active & historical
+    // grants in the Host store and stop active turns immediately so no tool call can slip through
+    // while command cancellations are awaiting. Queued/unstarted members are NOT cancelled so their
+    // pending brief/wake launches cleanly under the already-committed new host permission mode.
+    for (const member of this.store.listMembers(swarm.id)) {
+      const exceedsNext =
+        member.permission === 'workspace_full' ||
+        ((nextMode === 'read_only' || nextMode === null) && Boolean(member.allow_external_read));
+      if (!exceedsNext) continue;
+
+      if (member.active_grant_id) grantsToRevoke.add(member.active_grant_id);
+      try {
+        const histRows = this.db
+          .prepare(
+            `SELECT DISTINCT grant_id FROM swarm_member_sessions
+             WHERE swarm_id = ? AND member_id = ? AND grant_id IS NOT NULL`,
+          )
+          .all(swarm.id, member.member_id) as Array<{ grant_id?: string | null }>;
+        for (const row of histRows) {
+          if (row.grant_id) grantsToRevoke.add(String(row.grant_id));
+        }
+      } catch {
+        /* Older schemas/mocks without swarm_member_sessions still revoke active_grant_id. */
+      }
+
+      if (member.member_state === 'killed') continue;
+
+      const hasActiveExecution =
+        member.active_grant_id !== null ||
+        member.active_session_id !== null ||
+        member.member_state === 'working';
+      if (!hasActiveExecution) continue;
+
+      if (member.active_session_id) sessionsToClose.add(member.active_session_id);
+      this.executeMemberCancel(swarm, null, {
+        target_name: member.name,
+        reason: `Host conversation permission narrowed from ${effectivePrevLabel} to ${effectiveNextLabel}.`,
+      });
+      cancelledMembers.push(member.name);
+      if (member.role === 'coordinator') cancelledCoordinator = true;
+      else cancelledWorkers.push(member.name);
+    }
+
+    if (host && !host.closed) {
+      for (const grantId of grantsToRevoke) {
+        try {
+          host.store?.revoke?.(grantId, 'permission_changed');
+        } catch {
+          /* Async revokeGrant below reports any persistent failure. */
+        }
+      }
+    }
+
+    // Post a Board notice when active turn(s) were stopped so @coordinator does not hang waiting
+    // on a worker deliverable that was cancelled due to permission narrowing.
+    if (cancelledMembers.length > 0) {
+      const stoppedList = cancelledMembers.map((name) => `@${name}`).join(', ');
+      const wakeCoordinator =
+        cancelledWorkers.length > 0 &&
+        !cancelledCoordinator &&
+        this.store.getSwarm(swarm.id).status === 'active';
+      try {
+        this.router.routePost(
+          swarm.id,
+          null,
+          {
+            idempotency_key: `perm_narrow_${Date.now()}_${randomUUID().slice(0, 8)}`,
+            kind: wakeCoordinator ? 'directive' : 'status_update',
+            priority: 'normal',
+            body: `Host conversation permission narrowed (${effectivePrevLabel} -> ${effectiveNextLabel}). Stopped active turn(s) for ${stoppedList} and revoked their prior grants.`,
+            mentions: wakeCoordinator ? [SWARM_COORDINATOR_NAME] : [],
+            artifact_ids: [],
+            evidence_op_ids: [],
+          },
+          { is_user_origin: true },
+        );
+        if (wakeCoordinator) {
+          this.scheduleWake(swarm.id, SWARM_COORDINATOR_NAME, null, 0);
+        }
+      } catch {
+        /* Board notification is best-effort; never block grant revocation. */
+      }
+    }
+
+    // Asynchronous phase: cancel any running commands owned by active OR historical grants
+    // (including background commands left over from earlier finished turns) and close extensions.
+    const revokedGrants: string[] = [];
+    const failedRevocations: Array<{ grant_id: string; error: string }> = [];
+    if (host && !host.closed) {
+      for (const grantId of grantsToRevoke) {
+        try {
+          if (typeof host.revokeGrant === 'function') {
+            await host.revokeGrant(grantId, 'permission_changed');
+          } else {
+            host.store?.revoke?.(grantId, 'permission_changed');
+          }
+          revokedGrants.push(grantId);
+        } catch (error) {
+          failedRevocations.push({
+            grant_id: grantId,
+            error: publicError(error).message,
+          });
+        }
+      }
+    }
+    if (failedRevocations.length > 0) {
+      this.emit('swarm.permission_narrowing_revocation_failed', {
+        swarm_id: swarm.id,
+        project_id: swarm.project_id,
+        previous_mode: effectivePrevLabel,
+        next_mode: effectiveNextLabel,
+        failed_revocations: failedRevocations,
+      });
+    }
+    if (closeExtensionSession) {
+      for (const sessionId of sessionsToClose) {
+        try {
+          await closeExtensionSession(sessionId);
+        } catch {
+          // Best-effort extension session cleanup.
+        }
+      }
+    }
+    return {
+      revoked_members: cancelledMembers,
+      revoked_grants: revokedGrants,
+      failed_revocations: failedRevocations,
     };
   }
 
@@ -3094,7 +3325,18 @@ export class SwarmService {
           if (args.permission === 'workspace_full' && effectiveCeiling !== 'workspace_full') {
             fail(
               'SCOPE_DENIED',
-              `Requested permission "workspace_full" exceeds the current Swarm permission ceiling ("${effectiveCeiling}"). Switch the host conversation to Full Access (full_access), or start a new Swarm with write permissions.`,
+              `Requested permission "workspace_full" exceeds the current Swarm permission ceiling ("${effectiveCeiling}"). Switch the host conversation to a writable permission mode (ask, auto, or full_access), or start a new Swarm with write permissions.`,
+            );
+          }
+          if (
+            args.allow_external_read === true &&
+            liveHostMode !== 'full_access' &&
+            liveHostMode !== 'auto' &&
+            liveHostMode !== 'ask'
+          ) {
+            fail(
+              'SCOPE_DENIED',
+              'allow_external_read requires the host conversation to allow external reads (ask, auto, or full_access).',
             );
           }
         }
@@ -3192,6 +3434,9 @@ export class SwarmService {
               name: args.name,
               brief: args.brief,
               permission: args.permission,
+              ...(args.allow_external_read !== undefined
+                ? { allow_external_read: args.allow_external_read }
+                : {}),
               workspace: args.workspace,
               target_checkout_id: args.target_checkout_id,
               authorized_slot_id: args.authorized_slot_id,
@@ -5156,8 +5401,14 @@ export class SwarmService {
       }
     }
     const schedulingPriority = this.computeSchedulingPriority(member);
-    const { hostPermissionMode, effectivePermission, permissionMode, swarmControls, nativeControls } =
-      this.memberTurnControls(swarm, member);
+    const {
+      hostPermissionMode,
+      effectivePermission,
+      permissionMode,
+      effectiveAllowExternalRead,
+      swarmControls,
+      nativeControls,
+    } = this.memberTurnControls(swarm, member);
     const modes: Array<'read' | 'edit' | 'execute'> =
       effectivePermission === 'workspace_full' ? ['read', 'edit', 'execute'] : ['read'];
     const workspaceJailed = isSwarmWorkerWorkspaceJailed(
@@ -5167,8 +5418,8 @@ export class SwarmService {
     const grantMeta = buildGrantMetadata(member);
     const claudeNativePerm: Grant['native_permissions'] =
       member.provider === 'claude' &&
-      permissionMode === 'full_access' &&
-      nativeControls?.permission_mode
+      nativeControls?.permission_mode &&
+      nativeControls.permission_mode !== 'crossnode_read_only'
         ? nativePermissionAuthoritySchema.parse({
             provider: 'claude',
             mode: nativeControls.permission_mode,
@@ -5287,9 +5538,10 @@ export class SwarmService {
         artifact_ids: grantArtifactIds,
         approval_tools: [],
         ttl_seconds: 3600,
-        full_access_confirmed: effectivePermission === 'workspace_full',
+        full_access_confirmed: permissionMode === 'full_access',
         checkout_id: member.checkout_id,
         workspace_jailed: workspaceJailed,
+        ...(effectiveAllowExternalRead ? { allow_external_read: true } : {}),
         swarm: grantMeta,
         ...(claudeNativePerm ? { native_permissions: claudeNativePerm } : {}),
       });
@@ -5298,8 +5550,9 @@ export class SwarmService {
         await this.ports.recoverHostConversationIfInterrupted?.(swarm.host_conversation_id);
       }
 
-      // Re-check member & swarm state after async grant/workspace awaits so a cancellation,
-      // kill, or pause arriving mid-dispatch aborts cleanly before launching the runtime.
+      // Re-check member, swarm, and live host permission state after async grant/workspace awaits
+      // so a cancellation, kill, pause, or host permission narrowing arriving mid-dispatch aborts
+      // cleanly before launching the runtime with stale permissions.
       const freshSwarm = this.store.getSwarm(swarmId);
       const freshMember = this.store.getMember(swarmId, memberName);
       const freshAllowNeedsAttention =
@@ -5320,6 +5573,22 @@ export class SwarmService {
         try {
           this.ports.host(swarm.project_id).store.revoke(grantId);
         } catch {}
+        return;
+      }
+      const freshControls = this.memberTurnControls(freshSwarm, freshMember);
+      const permissionsDrifted =
+        freshControls.permissionMode !== permissionMode ||
+        freshControls.effectivePermission !== effectivePermission ||
+        freshControls.effectiveAllowExternalRead !== effectiveAllowExternalRead ||
+        Boolean(freshControls.swarmControls.mcp_only_native_tools) !==
+          Boolean(swarmControls.mcp_only_native_tools);
+      if (permissionsDrifted) {
+        this.authorizedForks.delete(sessionId);
+        if (watchdogNudge !== null) this.pendingWatchdogNudge.set(key, watchdogNudge);
+        try {
+          this.ports.host(swarm.project_id).store.revoke(grantId, 'permission_changed');
+        } catch {}
+        this.scheduleWake(swarmId, memberName, wakeOrigin, 0);
         return;
       }
       this.targetedRetryAllowed.delete(key);
@@ -5347,7 +5616,7 @@ export class SwarmService {
               'Task triage & execution balance (choose lightweight direct/subagent vs formal Swarm — avoid both extremes):',
               '- User-explicit instructions always take precedence (e.g., if the user explicitly asks to use Swarm, names cross-vendor collaborators, or asks to handle directly).',
               '- Lightweight / non-Swarm follow-ups (quick Q&A, read-only codebase or external-path research, or small single-file/tightly coupled edits that do not warrant a multi-worker Swarm round): handle directly in @coordinator and, when >=2 independent read-only lookups help (and your provider/subagent policy allows it), use lightweight native subagents (e.g., Antigravity `invoke_subagent` with `TypeName="self"` / Claude `Agent` / Codex native read-only subagent) instead of spawning Swarm workers or rewriting the Swarm Overview panel. Native follow-up tools (Claude `SendMessage`, Antigravity `send_message`) reach only subagents you launched, never Swarm members.',
-              '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks (via directed `swarm_post` reuse of matching standby workers or `swarm_spawn` for fresh workers — omit `authorized_slot_id` to spawn same-provider helper workers; concurrent turns follow `max_concurrent_workers` in `<capacity>` with automatic queueing and `soft_roster_limit` is a soft reminder; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
+              '- Formal Swarm work (multi-module implementation, parallel edits across disjoint file slices or Git worktrees, cross-vendor collaboration via `<swarm_authorized_slots>`, or structured multi-track design/verification): update the Overview task panel via `swarm_overview_update` (`title`, `goal`, and current-round `workstreams`; prior rounds remain on the Swarm Board), and act as a hands-on lead — combine orchestration with direct implementation (handle shared contracts/core wiring, integration, code review, final builds/verification, and optionally one core track yourself) while delegating >=2 independent tracks (via directed `swarm_post` reuse of matching standby workers or `swarm_spawn` for fresh workers — omit `authorized_slot_id` to spawn same-provider helper workers; `soft_roster_limit` in `<capacity>` is a soft reminder; pass `authorized_slot_id` only for `<swarm_authorized_slots>`).',
               '- Workspace selection for `swarm_spawn` (check `<workspace>` in `<control>`): when `worktree_available="true"`, `workspace="worktree"` gives a worker its own Git worktree that starts from the project\'s current content, including uncommitted edits, and landing brings back only what that worker changed. Choose it for parallel edits that may touch the same files. Add `worktree_base="head"` when the branch itself will be pushed or opened as a PR, so uncommitted edits stay out of it. When `worktree_available="false"` (e.g., non-Git repo), or when workers need Git-ignored files such as installed dependencies or build output and `<workspace>` has no `worktree_setup`, use `workspace="inherit"` with strictly non-overlapping file ownership (or `permission="read_only"` for scouts/reviewers) rather than avoiding delegation. `worktree_setup` is the owner\'s command that prepares every new worktree; a worker starts once it has finished.',
               'Dual-channel communication:',
               '- Direct assistant reply (User channel): Displayed directly to the user in the main conversation. On launch, concisely summarize your plan (what you handle directly and any team/tasks you dispatched); on completion, present the final deliverables, verified file paths/evidence, and acceptance results directly to the user.',
@@ -5364,11 +5633,15 @@ export class SwarmService {
               return [
                 `<swarm_protocol role="worker" name="${member.name}" depth="${member.depth}" spawned_by="${spawner}" workspace="${member.workspace_mode}" swarm_id="${swarm.id}">`,
                 `You are @${member.name} in this Crossnode Swarm. Use Crossnode MCP tools for project work; do NOT invoke native workflow, schedule/cron, worktree, or built-in swarm tools. You may use lightweight native subagents for parallel subtasks within your assigned slice when your subagent policy allows it, and continue the ones you launched with your native follow-up tool (Claude \`SendMessage\`, Antigravity \`send_message\`). Reach other members only through \`swarm_post\`. Only @coordinator can add or manage members: if your slice has more independent parts than you can handle, post the split you propose to @coordinator (kind="question").`,
-                !workspaceJailed
+                !workspaceJailed && permissionMode === 'full_access'
                   ? 'You have full workspace access (matching the host full-access file and command policy), but the task browser is unavailable to workers. For task-browser actions or shared context, use swarm_post(kind="question", mentions=["coordinator"]). Do not disclose secrets: board posts and attachments are visible to all members.'
-                  : effectivePermission === 'workspace_full'
-                    ? 'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.'
-                    : 'You are read-only and project-jailed (no file edits, command execution, external directories, or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
+                  : !workspaceJailed
+                    ? 'You can edit files and run commands inside the project via Crossnode MCP and read non-sensitive external files (matching host ask/auto read scope), but external file writes and the task browser are unavailable to workers. Commands must also stay within the project workspace (do not modify external files via commands). For external edits or task-browser actions, use swarm_post(kind="question", mentions=["coordinator"]). Do not disclose secrets: board posts and attachments are visible to all members.'
+                    : effectivePermission === 'workspace_full'
+                      ? 'Workers are project-jailed (no external directories or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt. Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.'
+                      : effectiveAllowExternalRead
+                        ? 'You are read-only (no file edits, command execution, or task browser), with explicit permission to read non-sensitive external files outside the workspace (note: images_read and video_frames remain restricted to workspace files). Do not disclose secrets: board posts and attachments are visible to all members.'
+                        : 'You are read-only and project-jailed (no file edits, command execution, external directories, or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt (or ask @coordinator to enable allow_external_read if needed). Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
                 ...(snapshotBaseOid
                   ? [

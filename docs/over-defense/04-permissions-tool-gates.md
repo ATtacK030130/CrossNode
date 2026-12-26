@@ -101,8 +101,9 @@
 - Swarm 成员禁用原生的编排、worktree、cron、schedule、内置 swarm 与自定义子代理工具（`define_subagent`），由 Crossnode Swarm MCP 作为唯一的跨成员控制面；用户 2026-12-23 决定：Swarm worker 的原生轻量 subagent 改为与 coordinator 一样遵循用户设置的 `subagent_policy`（`off` 禁、`balanced`/`aggressive` 放行），且 subagent 必须继承所属成员的只读、worktree 限写与 `unattended` 约束，不得越权。
 - 用户 2026-12-24 决定：Swarm 成员可以继续指挥自己派生的 subagent。Claude 的 `SendMessage`、Antigravity 的 `send_message`/`manage_subagents` 只核对收件人是不是自己派生的，不再整类禁用；发给其他会话仍拒绝（会话串线保护）。Grok、MiniMax、ZCode、Pi 无法核对收件人，保持禁用。双向用例见 `tests/swarm-subagent-messages.test.ts` 和 `tests/swarm-host-mcp-guards.test.ts`。
 - 用户 2026-12-24 决定：只有 `@coordinator` 能增减 Swarm 成员，worker 需要加人时用 `swarm_post` 提出拆分建议。
-- Swarm 成员沿用主会话的扩展选择：用户在主会话关掉的 MCP/Skill，worker 也不能用（2026-12-24 修复，此前 worker 会绕过这个选择）。
+- Swarm 成员沿用主会话的扩展选择：用户在主会话关掉的 MCP/Skill，worker 也不能用（2026-12-24 修复，此前 worker 会绕过这个选择；2026-12-27 补齐禁用扩展时对 `swarm_member_sessions` 空闲进程的清理，且禁止 worker 调用 `skills_install`/`skills_install_cancel`）。
 - 原生审批回执不完整时一律 deny（PM-3）。
+- Swarm 权限收窄同步生效（2026-12-27）：所有成员（含 worker）的有效权限取 `min(成员权限, 主会话实时权限)`；主会话降权时立即撤销超权活跃成员的 grant 并停止其当前轮次，升权不打断当前任务；非 `full_access` 写 worker 关闭绕过型原生工具、统一走 Crossnode MCP；仅 `@coordinator`/Host 发的 `kind="brief"` 豁免防循环与唤醒预算。
 
 ## 4. 已修复案例
 
@@ -112,16 +113,15 @@
 | 已选 ask/auto/full_access，每次操作仍要点批准 | 人工审批，外加 `full_access_confirmed` | 在授权范围内直接执行（PM-1） | `docs/EXECUTION_APPROVAL_REMOVAL_20261113.md` |
 | 完全访问的团队执行命令时仍产生审批 | `narrowTeamScope` 把 full_access 降成 auto | 保留原审批模式，并清理历史错误授权（PM-5、PM-8） | `docs/TEAM_PERMISSION_EXECUTION.md` |
 | `Read /docs/workflow.md` 被当成启动工作流而拦下 | 正则把空白当分隔符，匹配整个标题 | 只匹配标识符（PM-2） | 提交 `82c76e9`，`tests/step1-minimax-grok-zcode-gates.test.ts` |
+| 纯路径标题（如 `/tmp/worktree/file.ts`）可能被判成编排工具（2026-12-27） | `isNativeSwarmOrchestrationTool` 对所有标识符跑分段正则 | 标识符像文件路径时跳过分段正则，保留 `native/workflow/run` 等真实编排工具拦截 | `tests/swarm-permission-boundaries.test.ts` |
+| `ask`/`auto` 下 Swarm worker 在 Windows 跑不了单测、且只读编队无法切项目内可写（2026-12-27） | 权限硬压成 `full_access`/`read_only` 两档并给 `ask`/`auto` worker 强加 `workspace_jailed`（Windows 切 `workspace_sandbox`） | 成员直接继承主会话实时 `permission_mode`（`ask`/`auto`/`full_access`/`read_only`），非 `full_access` 写 worker 收紧原生工具走 MCP、外部文件写入硬拒并提示找 `@coordinator`、Windows 对齐主会话 `host_contained`；只读 worker 支持显式 `allow_external_read` 开关（默认关）；对 worker 隐藏不可用的 `browser_*` 与 `skills_install` | `tests/swarm-permission-boundaries.test.ts` |
 
 ## 5. 现存疑点和待决策
 
-1. **标题只有路径、没有动词时，可能仍被误判。**（2026-12-13 读代码确认了写法，尚未确认真实的 ACP 会不会发出这种标题）
-   - `isNativeSwarmOrchestrationTool` 取 `trimmed.split(/\s+/, 1)[0]` 作为 identifier。如果 ACP 的回退标题是 `/tmp/worktree/file.ts` 这样的纯路径，identifier 就是整段路径。
-   - `NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN` 把 `/` 和 `.` 当作分隔符，所以会命中 `/worktree/` 并 deny。
-   - 已有的测试都带了 `Read` 动词，没覆盖到这种情况。
-   - 建议：identifier 看起来像路径时（含 `/`、`\`，或以 `.` 开头），跳过分隔段正则；或者只信任结构化的 `kind` 和工具名字段。
+1. **标题只有路径、没有动词时，可能仍被误判（已修复，2026-12-27）。**
+   - `isNativeSwarmOrchestrationTool` 现通过 `looksLikeFilePath(identifier)` 对文件路径形态跳过 `NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN`，同时保持 `native/workflow/run`、`workflow.run`、`cron.create`、`EnterWorktree` 等真实编排工具的拦截，双向用例见 `tests/swarm-permission-boundaries.test.ts`。
 2. **重定向别名偏短。** `native-tool-redirects.ts` 里有 `task`、`search`、`patch` 这样的短别名。如果某个 provider 的真实工具恰好叫这个名字，就会被重定向。目前只是从别名表推断出来的，没有实测。新增别名时先查各家的工具清单。
-3. **Swarm worker 的 `workspace_jailed`（已决策，2026-12-23）。** 用户 2026-12-23 决定：`workspace_full` 成员在主会话权限为 `full_access` 时等同主会话，不再设置 `workspace_jailed: true`，允许按执行节点策略读写工作区外非敏感文件与运行命令（任务浏览器仍对 worker 隔离）。`read_only` 成员以及主会话处于 `ask`/`auto`/未知权限时的 worker 仍保持 `workspace_jailed: true`（fail-closed，成员不得超过主会话边界）。判断统一收口至 `isSwarmWorkerWorkspaceJailed` / `deriveSwarmMemberAccessScope`。
+3. **Swarm worker 的 `workspace_jailed` 与实时权限继承（2026-12-27 更新）。** 用户 2026-12-27 决定在安全前提下放宽：`workspace_full` 成员在主会话为 `ask`/`auto`/`full_access` 时直接继承主会话实时 `permission_mode` 且不再强加 `workspace_jailed`（Windows 随之与主会话一致走 `host_contained`，避免受限令牌破坏 `node --test`/管道/Git Bash；非 `full_access` 写 worker 通过 `mcp_only_native_tools` 关闭绕过型原生工具，外部文件写入在 Host 侧直接拒绝并提示找 `@coordinator`）。`read_only` 成员与主会话为 `read_only`/未知时仍保持 `workspace_jailed: true`；`read_only` worker 可在主会话允许外部读时通过 `swarm_spawn(allow_external_read: true)` 显式开启非敏感外部只读（默认关）。判断统一收口至 `isSwarmWorkerWorkspaceJailed` / `deriveSwarmMemberAccessScope`。
 
 ## 6. 测试要求
 

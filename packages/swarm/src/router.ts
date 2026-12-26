@@ -280,7 +280,7 @@ export class SwarmBoardRouter {
       const isNonWaking = SWARM_NON_WAKING_KINDS.has(parsed.kind);
       const isUserOrigin = Boolean(options.is_user_origin);
       const isPeerAutoRouting =
-        !isNonWaking && !isUserOrigin && senderName !== null && parsed.kind !== 'brief';
+        !isNonWaking && !isUserOrigin && senderName !== null && !(isPrivileged && parsed.kind === 'brief');
 
       const hadExternalEvidence = this.resolveSenderExternalEvidence(
         swarmId,

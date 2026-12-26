@@ -567,12 +567,12 @@ test('clampSwarmNativeControls enforces read_only across all 4 vendors and jails
   const readOnlyCases: Array<{
     provider: NativeProvider;
     input: NativeControls;
-    expected: NativeControls;
+    expected: NativeControls | undefined;
   }> = [
     {
       provider: 'claude',
       input: { provider: 'claude', permission_mode: 'bypassPermissions' },
-      expected: { provider: 'claude', permission_mode: 'plan' },
+      expected: undefined,
     },
     {
       provider: 'codex',
@@ -614,8 +614,18 @@ test('clampSwarmNativeControls enforces read_only across all 4 vendors and jails
   for (const { provider, input, expected } of readOnlyCases) {
     const clamped = clampSwarmNativeControls(provider, input, nonWorktreeSwarm, 'read_only');
     assert.deepEqual(clamped, expected);
-    const resolved = resolveNativeControls(provider, clamped);
-    assert.equal(nativeBridgePermission(resolved), 'read_only');
+    if (clamped) {
+      const resolved = resolveNativeControls(provider, clamped);
+      assert.equal(nativeBridgePermission(resolved), 'read_only');
+    } else {
+      assert.equal(provider, 'claude');
+      const spec = claudeLaunchSpec({
+        mcpConfig: path.resolve('mock-mcp.json'),
+        nativeControls: clamped,
+        swarm: nonWorktreeSwarm,
+      });
+      assert.ok(spec.args.includes('--restricted'));
+    }
   }
 
   // 2. worktree_jailed_writes + workspace_full clamps Codex & DSH to read-only + never (never danger-full-access)

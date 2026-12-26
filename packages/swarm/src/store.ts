@@ -293,6 +293,7 @@ export class SwarmStore {
         pending_model_switch_json TEXT,
         permission TEXT NOT NULL,
         workspace_mode TEXT NOT NULL,
+        allow_external_read INTEGER NOT NULL DEFAULT 0,
         checkout_id TEXT NOT NULL,
         physical_checkout_key TEXT,
         ephemeral_dsh_home TEXT,
@@ -432,6 +433,7 @@ export class SwarmStore {
     this.migrateSwarmMembersWakeCountedSeq();
     this.migrateSwarmMembersPendingModelSwitch();
     this.migrateSwarmModelProvider();
+    this.migrateSwarmMembersAllowExternalRead();
     // Legacy spent and retired slots share the same representation. Keep both closed
     // until reauthorized rather than accidentally restoring superseded authority.
     applySqliteMigrations(this.db, 'swarm', [{
@@ -483,6 +485,18 @@ export class SwarmStore {
     if (!columns.includes('wake_counted_seq')) {
       this.db.exec(
         `ALTER TABLE swarm_members ADD COLUMN wake_counted_seq INTEGER NOT NULL DEFAULT 0;`,
+      );
+    }
+  }
+
+  private migrateSwarmMembersAllowExternalRead(): void {
+    const columns = this.db
+      .prepare(`PRAGMA table_info(swarm_members)`)
+      .all()
+      .map((row) => asString(row.name));
+    if (!columns.includes('allow_external_read')) {
+      this.db.exec(
+        `ALTER TABLE swarm_members ADD COLUMN allow_external_read INTEGER NOT NULL DEFAULT 0;`,
       );
     }
   }
@@ -1106,7 +1120,7 @@ export class SwarmStore {
 
     const assignmentRows = this.db
       .prepare(
-        `SELECT kind, mentions_json, body, delivery_receipts_json FROM swarm_board_messages
+        `SELECT sender_name, kind, mentions_json, body, delivery_receipts_json FROM swarm_board_messages
          WHERE swarm_id = ? AND kind IN ('brief', 'directive', 'review_request')
          ORDER BY seq ASC`,
       )
@@ -1114,6 +1128,8 @@ export class SwarmStore {
     let coordinatorEarliestBrief: string | null = null;
     const latestAssignmentByMember = new Map<string, string>();
     for (const row of assignmentRows) {
+      const senderName = asNullableString(row.sender_name);
+      if (senderName !== null && senderName !== SWARM_COORDINATOR_NAME) continue;
       const kind = asString(row.kind);
       const mentions = z.array(z.string()).parse(JSON.parse(asString(row.mentions_json)));
       const body = asString(row.body);
@@ -1246,7 +1262,7 @@ export class SwarmStore {
       ) {
         const ceilingHint =
           swarm.permission_ceiling === 'read_only'
-            ? ' Switch the host conversation to Full Access (full_access), or start a new Swarm with write permissions.'
+            ? ' Switch the host conversation to a writable permission mode (ask, auto, or full_access), or start a new Swarm with write permissions.'
             : '';
         fail(
           'SCOPE_DENIED',
@@ -1408,17 +1424,18 @@ export class SwarmStore {
         const ephemeralDshHome = resolved?.ephemeral_dsh_home ?? null;
         const nativeSessionId = resolved?.native_session_id ?? null;
 
+        const allowExternalRead = parsed.permission === 'read_only' && Boolean(parsed.allow_external_read);
         this.db
           .prepare(
             `INSERT INTO swarm_members (
               swarm_id, name, member_id, role, depth, spawned_by, origin,
               agent_profile_id, provider, node_id, model, model_provider, reasoning_effort,
-              permission, workspace_mode, checkout_id, physical_checkout_key,
+              permission, allow_external_read, workspace_mode, checkout_id, physical_checkout_key,
               ephemeral_dsh_home, member_epoch, conversation_id, native_session_id,
               active_session_id, active_grant_id, member_state, runtime_state,
               delivered_seq, acked_seq, pending_wake_seq, verified_tree_oid,
               last_error_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             swarmId,
@@ -1435,6 +1452,7 @@ export class SwarmStore {
             modelProvider,
             reasoningEffort,
             parsed.permission,
+            allowExternalRead ? 1 : 0,
             parsed.workspace,
             checkoutId,
             physicalCheckoutKey,
@@ -3184,6 +3202,7 @@ export class SwarmStore {
         }
       })(),
       permission: swarmPermissionSchema.parse(asString(row.permission)),
+      ...(asBoolean(row.allow_external_read) ? { allow_external_read: true } : {}),
       workspace_mode: swarmWorkspaceModeSchema.parse(asString(row.workspace_mode)),
       checkout_id: asString(row.checkout_id),
       physical_checkout_key: asNullableString(row.physical_checkout_key),

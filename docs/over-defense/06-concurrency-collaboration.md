@@ -49,14 +49,12 @@
 - 正例：加一个每 2 秒运行一次的 sweeper。
 - 例外：结果为 `unknown` 的会话不自动释放。这是有意保留的保护，见第 3 节。
 
-### CC-5 并发判定的宽严跟着权限等级走
+### CC-5 并发判定按命令语义与目标路径区分
 
 - 读命令可以和无关的受控写入并行。
-- full_access 下，无法证明写入范围的命令不再被整个 workspace 的锁挡住，而是走 `optimistic:true` 的哈希保护路径，并在事件里记录 “command writes are not bounded”。
-- 非 full_access 下，下面这些写命令仍然阻断：
-  - unknown、lifecycle、shell-control-flow 类的写命令；
-  - 涉及 package metadata、lockfile、依赖目录的命令。
-- 出处：`docs/RESTRICTIONS_REVIEW.md` §1.3。
+- 依赖安装命令（`dependency_install`）会阻断对 package manifest、lockfile 与依赖目录的受控写入。
+- 普通源码写入在有未知范围或 lifecycle 命令并行时，不论 `auto`/`ask`/`full_access` 一律走 `optimistic:true` 的哈希保护路径（见 `command-conflicts.ts` 与 `tests/host-command-concurrency.test.ts`），并在事件里记录并发上下文，不锁死整个工作区。
+- 出处：`docs/RESTRICTIONS_REVIEW.md` §1.3、2026-12-27 代码与文档核对。
 
 ### CC-6 失败只隔离到最小的一片
 
@@ -107,7 +105,7 @@
 
 - **结果为 `unknown` 的会话不自动释放租约。** 文档明确写了“这个保护是故意的，不要去掉”。
 - **`expected_hash` 和 `expected_revision` 的写前校验。** 这是主目录能并行的前提。
-- **非 full_access 下未知写命令的阻断。** 包括 lockfile 和依赖目录相关的命令。
+- **依赖安装对 manifest/lockfile/依赖目录的写入阻断**，以及 **worktree worker 禁止通过 `changes_apply` 绕过合入流程直接修改本项目其他 checkout**（2026-12-27 新增；命令层不受此校验，如实不宣称命令级隔离）。
 - **`require_landed`。** 另外，`OUT_OF_SUBPROJECT_STAGED_FILES` 实现以后也属于必须保留的防线。
 - **执行排他锁或停止对方会话前先确认。**
 
@@ -128,7 +126,7 @@
 
 1. **（欠防御，不属于过度防御）** 重启后恢复的 durable turn 不带写锁，`restoreRecovered()` 没有调用方。出处：`docs/CHECKOUT_LEASE_QUEUE_HANDOFF_20261124.md` §3.4。修复时不要顺手把主目录的默认值改回排他锁。
 2. **（欠防御）** 子目录提交护栏 `OUT_OF_SUBPROJECT_STAGED_FILES` 还没有实现，见 CC-9。
-3. Swarm worker 的 `workspace_jailed`（已于 2026-12-23 决策并实现：仅非 `workspace_full` 或主会话非 `full_access` 的 worker 保持 jailed）。见 [04](04-permissions-tool-gates.md) 第 5 节第 3 条。
+3. Swarm worker 的 `workspace_jailed`（2026-12-27 更新：写 worker 在主会话 `ask`/`auto`/`full_access` 下继承主会话模式且不强加 `workspace_jailed`，非 `full_access` 收紧原生工具走 MCP；只读 worker 支持显式 `allow_external_read` 开关）。见 [04](04-permissions-tool-gates.md) 第 5 节第 3 条。
 
 ## 6. 测试要求
 

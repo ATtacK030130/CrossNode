@@ -1725,6 +1725,12 @@ export class TaskBrowsers {
       }
     }
     const publicWeb = !args.service_id || args.service_id === PUBLIC_WEB_SERVICE_ID;
+    if (grant.swarm?.role === 'worker') {
+      fail(
+        'SCOPE_DENIED',
+        'Browser action was not executed: Swarm workers cannot access the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or interact with the page.',
+      );
+    }
     if (
       !target ||
       this.settings(host, target)?.enabled === false ||

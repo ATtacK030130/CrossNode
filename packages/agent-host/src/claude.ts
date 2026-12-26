@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { contextPolicy } from '../../contracts/src/context-policy.ts';
+import { contextPolicyFor } from '../../contracts/src/context-policy.ts';
 import { fail } from '../../contracts/src/index.ts';
 import { CLAUDE_CHECKLIST_TOOLS } from '../../contracts/src/plan.ts';
 import {
@@ -120,7 +120,7 @@ export function claudeLaunchSpec(options: {
         (askUserAvailable
           ? 'Use AskUserQuestion for choices or typed answers. '
           : 'You run unattended: do not wait for the user; report blockers or questions to your Swarm coordinator with swarm_post. ') +
-        contextPolicy,
+        contextPolicyFor({ includeBrowser: options.swarm?.role !== 'worker' }),
   ];
   if (options.model) args.push('--model', options.model);
   if (options.reasoningEffort) args.push('--effort', options.reasoningEffort);

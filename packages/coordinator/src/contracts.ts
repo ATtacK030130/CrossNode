@@ -622,6 +622,7 @@ export const procedures = {
     checkout_id: id.optional(),
     lease_epoch: z.number().int().positive().optional(),
     workspace_jailed: z.boolean().optional(),
+    allow_external_read: z.boolean().optional(),
     swarm: swarmGrantSchema.optional(),
   }),
   'grants.revoke': project.extend({ grant_id: id }),

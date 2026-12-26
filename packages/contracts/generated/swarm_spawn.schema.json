@@ -23,6 +23,9 @@
         "workspace_full"
       ]
     },
+    "allow_external_read": {
+      "type": "boolean"
+    },
     "workspace": {
       "default": "inherit",
       "type": "string",

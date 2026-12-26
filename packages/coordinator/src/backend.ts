@@ -3795,8 +3795,8 @@ export class Backend {
       return {
         is_call_sidecar: isCallSidecar,
         has_calls: hasCalls,
-        // Sidecar chats can also receive attachments after tool discovery.
-        has_artifacts: grant.swarm ? grant.swarm.role === 'coordinator' : Boolean(turnRow?.conversation_id),
+        // Sidecar chats and Swarm workers can also receive attachments after initial tool discovery.
+        has_artifacts: grant.swarm ? true : Boolean(turnRow?.conversation_id),
         has_mcp_extensions: hasMcpExtensions,
         memory_enabled: this.preferences.get().memory_enabled,
         ...(grant.swarm
@@ -3819,6 +3819,12 @@ export class Backend {
         : host.scopedResourceTool!(grant, tool, args);
     host.scopedResourceTool = async (grant, tool, args, beforeAction) => {
       if (tool === 'skills_install') {
+        if (grant.swarm?.role === 'worker') {
+          fail(
+            'SCOPE_DENIED',
+            'Skill installation was not executed: Swarm workers cannot install project skills. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to install it.',
+          );
+        }
         const session = this.extensions.sessionSnapshot(grant.session_id);
         if (!session) fail('SCOPE_DENIED', 'Skill installation requires a managed Crossnode session.');
         return this.skillInstalls.install({ source: String(args.source),
@@ -3842,8 +3848,16 @@ export class Backend {
       }
       if (tool === 'skills_install_status') return this.skillInstalls.status(String(args.install_id),
         this.skillInstallSession(String(args.install_id), grant.session_id));
-      if (tool === 'skills_install_cancel') return this.skillInstalls.cancel(String(args.install_id),
-        this.skillInstallSession(String(args.install_id), grant.session_id));
+      if (tool === 'skills_install_cancel') {
+        if (grant.swarm?.role === 'worker') {
+          fail(
+            'SCOPE_DENIED',
+            'Skill installation cancellation was not executed: Swarm workers cannot manage skill installations. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]).',
+          );
+        }
+        return this.skillInstalls.cancel(String(args.install_id),
+          this.skillInstallSession(String(args.install_id), grant.session_id));
+      }
       if (tool === 'browser_tabs') return this.taskBrowsers.agentList(host, grant);
       if (tool === 'browser_open')
         return this.taskBrowsers.agentOpen(
@@ -3856,6 +3870,9 @@ export class Backend {
         return this.conversationCalls.readHostConversation(grant, args as Parameters<ConversationCalls['readHostConversation']>[1]);
       if (tool === 'call_result_read')
         return this.conversationCalls.readCallResult(grant, args as Parameters<ConversationCalls['readCallResult']>[1]);
+      const historyProjectScoped =
+        grant.swarm?.role === 'worker' &&
+        (grant.permission_mode !== 'full_access' || !grant.modes.includes('edit'));
       if (tool === 'history_search') {
         const scope = String(args.scope ?? 'all');
         const kinds: HistorySourceKind[] | undefined =
@@ -3870,8 +3887,16 @@ export class Backend {
           typeof args.project_id === 'string' && args.project_id.trim()
             ? args.project_id.trim()
             : undefined;
+        if (historyProjectScoped && explicitProjectId && explicitProjectId !== grant.workspace_id) {
+          fail(
+            'SCOPE_DENIED',
+            'Cross-project history search is restricted to the current project for this Swarm worker. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) if you need context from another project.',
+          );
+        }
         const allProjects = args.all_projects !== false;
-        const projectId = explicitProjectId ?? (allProjects ? undefined : grant.workspace_id);
+        const projectId = historyProjectScoped
+          ? grant.workspace_id
+          : (explicitProjectId ?? (allProjects ? undefined : grant.workspace_id));
         return this.historySearch.search({
           ...(projectId ? { project_id: projectId } : {}),
           ...(typeof args.query === 'string' ? { query: args.query } : {}),
@@ -3889,8 +3914,15 @@ export class Backend {
           typeof args.project_id === 'string' && args.project_id.trim()
             ? args.project_id.trim()
             : undefined;
+        if (historyProjectScoped && explicitProjectId && explicitProjectId !== grant.workspace_id) {
+          fail(
+            'SCOPE_DENIED',
+            'Cross-project history read is restricted to the current project for this Swarm worker. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) if you need context from another project.',
+          );
+        }
+        const effectiveProjectId = historyProjectScoped ? grant.workspace_id : explicitProjectId;
         return this.historySearch.readDocument({
-          ...(explicitProjectId ? { project_id: explicitProjectId } : {}),
+          ...(effectiveProjectId ? { project_id: effectiveProjectId } : {}),
           ...(typeof args.doc_id === 'string' ? { doc_id: args.doc_id } : {}),
           ...(typeof args.conversation_id === 'string'
             ? { conversation_id: args.conversation_id }

@@ -1036,6 +1036,7 @@ export async function dispatchManagementProcedure(
         backend.swarmService.syncHostConversationPermission?.(
           p.conversation_id,
           updated.settings.authorization,
+          previous.settings.authorization,
         );
       }
       if (
@@ -1067,10 +1068,45 @@ export async function dispatchManagementProcedure(
         void backend.prepareFreshClaudeConversation(updated, 'updated').catch(() => {});
       return updated;
     };
-    if (
+    const applyExtensionCleanup = async (updated: Conversation) => {
+      if (
+        p.settings &&
+        (canonical(updated.settings.disabled_extension_ids) !==
+          canonical(previous.settings.disabled_extension_ids) ||
+          canonical(updated.settings.extension_ids ?? null) !==
+            canonical(previous.settings.extension_ids ?? null))
+      ) {
+        const turnIds = backend.db
+          .prepare('SELECT id FROM conversation_turns WHERE conversation_id=?')
+          .all(p.conversation_id)
+          .map((row) => String(row.id));
+        let swarmSessionIds: string[] = [];
+        try {
+          swarmSessionIds = backend.db
+            .prepare(
+              `SELECT sms.session_id
+               FROM swarm_member_sessions sms
+               JOIN swarms s ON s.id = sms.swarm_id
+               WHERE s.host_conversation_id = ?`,
+            )
+            .all(p.conversation_id)
+            .map((row) => String(row.session_id));
+        } catch {
+          swarmSessionIds = [];
+        }
+        await backend.extensions.closeIdleExcluded([...new Set([...turnIds, ...swarmSessionIds])], {
+          extensionIds: updated.settings.extension_ids,
+          disabledExtensionIds: updated.settings.disabled_extension_ids,
+        });
+      }
+    };
+    // native_controls changes can recalculate authorization.permission_mode inside conversations.update.
+    const mightChangeAuthorization = Boolean(
       p.settings &&
-      canonical(p.settings.authorization) !== canonical(previous.settings.authorization)
-    ) {
+        (canonical(p.settings.authorization) !== canonical(previous.settings.authorization) ||
+          canonical(p.settings.native_controls) !== canonical(previous.settings.native_controls)),
+    );
+    if (mightChangeAuthorization) {
       backend.conversationPermissionChanges.add(p.conversation_id);
       try {
         try {
@@ -1081,39 +1117,74 @@ export async function dispatchManagementProcedure(
         }
         backend.conversationGoals.pauseForUser(p.conversation_id);
         const host = backend.requireOpen(previous.project_id);
-        for (const row of backend.db
-          .prepare(
-            'SELECT grant_id FROM conversation_turns WHERE conversation_id=? AND grant_id IS NOT NULL',
-          )
-          .all(p.conversation_id)) {
-          await host.revokeGrant(String(row.grant_id), 'permission_changed');
-          const session = backend.db
-            .prepare('SELECT id FROM agent_sessions WHERE grant_id=?')
-            .get(row.grant_id);
-          if (session) await backend.extensions.closeSession(String(session.id), true);
+        // Commit the updated conversation settings FIRST (synchronous SQLite update) so any
+        // Swarm member reading host permissions immediately sees the committed mode rather
+        // than the pre-update mode during async command/extension cleanup.
+        const updated = backend.conversations.update(p);
+        const cleanupErrors: unknown[] = [];
+        if (canonical(updated.settings.authorization) !== canonical(previous.settings.authorization)) {
+          const turnGrantRows = backend.db
+            .prepare(
+              'SELECT grant_id FROM conversation_turns WHERE conversation_id=? AND grant_id IS NOT NULL',
+            )
+            .all(p.conversation_id);
+          for (const row of turnGrantRows) {
+            host.store?.revoke?.(String(row.grant_id), 'permission_changed');
+          }
+          // Invoke Swarm narrowing before any await so its synchronous prefix revokes all
+          // affected active & historical Swarm grants and stops active turns immediately.
+          // Attach error capture immediately so a rejection during turn-grant awaits cannot
+          // become an unhandled Promise rejection.
+          const swarmNarrowing = Promise.resolve(
+            backend.swarmService.enforceHostPermissionNarrowing?.(
+              p.conversation_id,
+              previous.settings.authorization,
+              updated.settings.authorization,
+              async (sessionId) => {
+                await backend.extensions.closeSession(sessionId, true);
+              },
+            ),
+          ).catch((error) => {
+            cleanupErrors.push(error);
+          });
+          for (const row of turnGrantRows) {
+            try {
+              await host.revokeGrant(String(row.grant_id), 'permission_changed');
+            } catch (error) {
+              cleanupErrors.push(error);
+            }
+            const session = backend.db
+              .prepare('SELECT id FROM agent_sessions WHERE grant_id=?')
+              .get(row.grant_id);
+            if (session) {
+              try {
+                await backend.extensions.closeSession(String(session.id), true);
+              } catch (error) {
+                cleanupErrors.push(error);
+              }
+            }
+          }
+          await swarmNarrowing;
         }
-        return await refreshFreshPreparation(backend.conversations.update(p));
+        try {
+          await applyExtensionCleanup(updated);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        let prepared: Conversation = updated;
+        try {
+          prepared = await refreshFreshPreparation(updated);
+        } catch (error) {
+          cleanupErrors.push(error);
+        }
+        if (cleanupErrors.length > 0) throw cleanupErrors[0];
+        return prepared;
       } finally {
         backend.conversationPermissionChanges.delete(p.conversation_id);
       }
     }
     const updated = backend.conversations.update(p);
-    if (
-      p.settings &&
-      (canonical(updated.settings.disabled_extension_ids) !==
-        canonical(previous.settings.disabled_extension_ids) ||
-        canonical(updated.settings.extension_ids ?? null) !==
-          canonical(previous.settings.extension_ids ?? null))
-    ) {
-      const turnIds = backend.db
-        .prepare('SELECT id FROM conversation_turns WHERE conversation_id=?')
-        .all(p.conversation_id)
-        .map((row) => String(row.id));
-      await backend.extensions.closeIdleExcluded(turnIds, {
-        extensionIds: updated.settings.extension_ids,
-        disabledExtensionIds: updated.settings.disabled_extension_ids,
-      });
-    }
+    await applyExtensionCleanup(updated);
     backend.conversationGoals.pauseForUser(p.conversation_id);
     return await refreshFreshPreparation(updated);
   }

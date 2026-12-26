@@ -4271,8 +4271,11 @@ export class Sessions {
           agentProfile.runtime.subagent_policy,
           agentProfile.runtime.swarm,
         );
+        const extensionPromptOptions = {
+          canInstallSkills: agentProfile.runtime.swarm?.role !== 'worker',
+        };
         const extensionPrompt = extensionSnapshot
-          ? this.extensions!.prompt(extensionSnapshot, extensionChanges)
+          ? this.extensions!.prompt(extensionSnapshot, extensionChanges, extensionPromptOptions)
           : '';
         this.recordTurnContextHints(args.id, {
           memory_injected: Boolean(memoryContext),
@@ -4423,7 +4426,11 @@ export class Sessions {
               args.prompt +
               permissionContext +
               attachmentPrompt +
-              (extensionSnapshot ? this.extensions!.prompt(extensionSnapshot, extensionChanges) : '') +
+              (extensionSnapshot
+                ? this.extensions!.prompt(extensionSnapshot, extensionChanges, {
+                    canInstallSkills: agentProfile?.runtime.swarm?.role !== 'worker',
+                  })
+                : '') +
               openingContext,
             model: args.model,
             resume,
@@ -4633,7 +4640,11 @@ export class Sessions {
               args.prompt +
               permissionContext +
               attachmentPrompt +
-              (extensionSnapshot ? this.extensions!.prompt(extensionSnapshot, extensionChanges) : '') +
+              (extensionSnapshot
+                ? this.extensions!.prompt(extensionSnapshot, extensionChanges, {
+                    canInstallSkills: agentProfile?.runtime.swarm?.role !== 'worker',
+                  })
+                : '') +
               openingContext,
             model: args.model,
             resume,

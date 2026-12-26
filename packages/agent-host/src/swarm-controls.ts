@@ -22,6 +22,7 @@ export const swarmRuntimeControlsSchema = z
     depth: z.union([z.literal(0), z.literal(1), z.literal(2)]),
     unattended: z.boolean(),
     worktree_jailed_writes: z.boolean().default(false),
+    mcp_only_native_tools: z.boolean().optional(),
     ephemeral_dsh_home: z.string().min(1).max(4096).optional(),
   })
   .strict();
@@ -142,6 +143,26 @@ function isMcpQualifiedTool(toolName: string): boolean {
   return toolName.startsWith('mcp__') || toolName.startsWith('crossnode__');
 }
 
+function looksLikeFilePath(identifier: string): boolean {
+  if (
+    identifier.startsWith('/') ||
+    identifier.startsWith('\\') ||
+    identifier.startsWith('./') ||
+    identifier.startsWith('../') ||
+    identifier.startsWith('.\\') ||
+    identifier.startsWith('..\\') ||
+    identifier.startsWith('~/') ||
+    identifier.startsWith('~\\') ||
+    /^[A-Za-z]:[/\\]/.test(identifier) ||
+    identifier.includes('\\')
+  ) {
+    return true;
+  }
+  // Relative path with a directory separator and filename extension (e.g. "docs/worktree/file.ts"),
+  // while preserving namespaced tool identifiers such as "native/workflow/run".
+  return identifier.includes('/') && /\.[A-Za-z0-9]{1,10}$/.test(identifier);
+}
+
 /**
  * Matches provider-native multi-agent orchestration, worktree, workflow, cron, or schedule tools
  * that must be denied across all Swarm members (coordinator & worker) so Crossnode Swarm MCP
@@ -151,13 +172,13 @@ export function isNativeSwarmOrchestrationTool(toolName: string | null | undefin
   if (!toolName || typeof toolName !== 'string') return false;
   const trimmed = toolName.trim();
   if (!trimmed || isMcpQualifiedTool(trimmed)) return false;
-  // ACP can fall back to a title such as "Read /docs/workflow.md". Match
-  // the tool identifier or a known display name, never arbitrary arguments.
+  // ACP can fall back to a title such as "Read /docs/workflow.md" or a bare path
+  // "/tmp/worktree/file.ts". Match tool identifiers, never filesystem paths or arguments.
   const identifier = trimmed.split(/\s+/, 1)[0]!;
   return (
     NATIVE_SWARM_ORCHESTRATION_KEYS.has(normalizeNativeToolKey(trimmed)) ||
     NATIVE_SWARM_ORCHESTRATION_KEYS.has(normalizeNativeToolKey(identifier)) ||
-    NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN.test(identifier)
+    (!looksLikeFilePath(identifier) && NATIVE_SWARM_ORCHESTRATION_SEGMENT_PATTERN.test(identifier))
   );
 }
 
@@ -189,10 +210,13 @@ export function clampSwarmNativeControls(
   controls: NativeControls,
   swarm: SwarmRuntimeControls,
   permission: 'read_only' | 'workspace_full',
-): NativeControls {
+): NativeControls | undefined {
   if (permission === 'read_only') {
     if (provider === 'claude') {
-      return { provider: 'claude', permission_mode: 'plan' };
+      // Returning undefined runs Claude in --restricted MCP-only mode (no native Bash/Edit/Read
+      // and no interactive Plan mode that triggers ExitPlanMode), and avoids resolveNativeControls
+      // rejecting crossnode_read_only as a native Claude permission selection.
+      return undefined;
     }
     if (provider === 'codex') {
       return {
@@ -223,6 +247,40 @@ export function clampSwarmNativeControls(
       return { provider: 'pi', permission_mode: 'read_only' };
     }
     return { provider: 'antigravity', permission_mode: 'read_only' };
+  }
+  if (swarm.mcp_only_native_tools) {
+    if (provider === 'claude') {
+      return undefined;
+    }
+    if (provider === 'codex') {
+      return {
+        provider: 'codex',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+    if (provider === 'dsh') {
+      return {
+        provider: 'dsh',
+        permission_mode: 'read-only',
+        sandbox_mode: 'read-only',
+        approval_policy: 'never',
+      };
+    }
+    if (provider === 'minimax') {
+      return { provider: 'minimax', permission_mode: 'read_only' };
+    }
+    if (provider === 'zcode') {
+      return { provider: 'zcode', permission_mode: 'read_only' };
+    }
+    if (provider === 'grok') {
+      return { provider: 'grok', permission_mode: 'read_only' };
+    }
+    if (provider === 'pi') {
+      return { provider: 'pi', permission_mode: 'read_only' };
+    }
+    return controls;
   }
   if (swarm.worktree_jailed_writes) {
     if (provider === 'codex') {

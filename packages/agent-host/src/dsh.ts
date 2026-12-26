@@ -1,5 +1,5 @@
 import * as fs from 'node:fs/promises';
-import { contextPolicy } from '../../contracts/src/context-policy.ts';
+import { contextPolicyFor } from '../../contracts/src/context-policy.ts';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -420,7 +420,7 @@ export async function prepareDshProfile(options: {
             : options.controlModules?.userQuestions
               ? 'Use ask_user_question for choices or typed answers. '
               : '') +
-          contextPolicy,
+          contextPolicyFor({ includeBrowser: options.swarm?.role !== 'worker' }),
       }),
       row('tools', 'dsh-tools', isModernDsh || nativeToolExecutor ? {} : { mode: 'native' }),
       ...(toolRegistryNative

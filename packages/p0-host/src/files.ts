@@ -312,7 +312,7 @@ export function relativePath(
   return parts.join('/');
 }
 
-function isSensitiveExternalPath(realTarget: string, protectedDirs: string[] = []): boolean {
+export function isSensitiveExternalPath(realTarget: string, protectedDirs: string[] = []): boolean {
   const normalizedTarget = path.resolve(realTarget);
   const compareTarget =
     process.platform === 'win32' ? normalizedTarget.toLowerCase() : normalizedTarget;

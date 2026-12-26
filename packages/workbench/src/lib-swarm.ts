@@ -190,10 +190,12 @@ export function formatSwarmAccessScope(
         ? tr('主控可写', 'Lead write')
         : tr('主控只读', 'Lead read-only')
       : effective.write_access
-        ? effective.filesystem_scope === 'execution_node'
+        ? effective.external_dirs === 'host_policy'
           ? tr('完全访问', 'Full access')
           : tr('项目内可写', 'Project write')
-        : tr('项目内只读', 'Project read-only');
+        : effective.external_dirs === 'read_only'
+          ? tr('外部只读', 'External read-only')
+          : tr('项目内只读', 'Project read-only');
   const fsText =
     effective.filesystem_scope === 'execution_node'
       ? tr('文件范围：执行节点', 'Files: execution node')
@@ -204,7 +206,9 @@ export function formatSwarmAccessScope(
   const extText =
     effective.external_dirs === 'host_policy'
       ? tr('外部目录：按节点策略', 'External dirs: node policy')
-      : tr('外部目录：不可读', 'External dirs: denied');
+      : effective.external_dirs === 'read_only'
+        ? tr('外部目录：仅只读', 'External dirs: read-only')
+        : tr('外部目录：不可读', 'External dirs: denied');
   const browserText =
     effective.task_browser === 'unavailable'
       ? tr('任务浏览器：未开放（成员隔离）', 'Task browser: unavailable (worker isolation)')

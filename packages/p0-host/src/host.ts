@@ -24,7 +24,7 @@ import { validateElicitationAnswer } from './elicitation-validation.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { ReleaseWaiters } from '../../contracts/src/release-waiters.ts';
-import { Files, decodeTextBytes, inside, type MutationAccessOptions } from './files.ts';
+import { Files, decodeTextBytes, inside, isSensitiveExternalPath, type MutationAccessOptions } from './files.ts';
 import {
   HostCheckouts,
   PRIMARY_CHECKOUT_ID,
@@ -88,11 +88,10 @@ function isUnattendedSwarmWorker(grant: Grant): boolean {
   return grant.swarm?.unattended === true && grant.id !== 'local-owner';
 }
 function canReadExternal(grant: Grant): boolean {
+  if (grant.id === 'local-owner') return true;
+  if (grant.allow_external_read === true) return true;
   if (isWorkspaceJailed(grant)) return false;
-  return (
-    grant.id === 'local-owner' ||
-    ['ask', 'auto', 'full_access'].includes(grant.permission_mode ?? '')
-  );
+  return ['ask', 'auto', 'full_access'].includes(grant.permission_mode ?? '');
 }
 function canWriteExternalDirectly(grant: Grant): boolean {
   if (isWorkspaceJailed(grant)) return false;
@@ -925,6 +924,7 @@ export class Host {
         artifact_ids: value.artifact_ids ?? [],
         visual_origins: value.visual_origins,
         workspace_jailed: value.workspace_jailed ?? false,
+        allow_external_read: value.allow_external_read ?? false,
         swarm: value.swarm ?? null,
       });
       if (canonical(scope(effectiveCurrent)) !== canonical(scope(grant)))
@@ -1546,6 +1546,11 @@ export class Host {
       case 'skills_install_cancel':
         if (!this.scopedResourceTool)
           fail('UNSUPPORTED', 'Managed skill installation requires the Coordinator Host.');
+        if (grant.swarm?.role === 'worker')
+          fail(
+            'SCOPE_DENIED',
+            'Skill installation was not executed: Swarm workers cannot install or cancel project skills. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to review and install the skill.',
+          );
         return this.mutate(ctx, request.tool, args, () =>
           this.scopedResourceTool!(grant, request.tool, args, () => {
             // Downloads and browser authentication can outlive this tool call.
@@ -1611,6 +1616,8 @@ export class Host {
               throw error;
             })
             : await ctx.files.resolve(projectPath!);
+          if (path.isAbsolute(input) && nodeAccess && isSensitiveExternalPath(filename, [this.config.state_dir]))
+            fail('SCOPE_DENIED', 'Sensitive paths and Crossnode state directories are excluded.');
           result = await this.documents.read({ filename, name: path.basename(filename) }, args, checkDocumentGrant);
           if (projectPath !== undefined && await ctx.files.resolve(projectPath) !== filename)
             fail('VERSION_CONFLICT', 'The document path changed during reading.');
@@ -1664,6 +1671,11 @@ export class Host {
       case 'browser_navigate':
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
+        if (grant.swarm?.role === 'worker')
+          fail(
+            'SCOPE_DENIED',
+            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser.',
+          );
         return this.mutate(
           ctx,
           request.tool,
@@ -1683,6 +1695,14 @@ export class Host {
       case 'browser_tabs':
       case 'browser_release':
       case 'browser_screenshot':
+        if (!this.scopedResourceTool)
+          fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
+        if (grant.swarm?.role === 'worker')
+          fail(
+            'SCOPE_DENIED',
+            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser.',
+          );
+        return this.evidence(await this.scopedResourceTool(grant, request.tool, args));
       case 'artifacts_read':
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
@@ -2087,6 +2107,10 @@ export class Host {
       }
       case 'changes_apply': {
         const fileArgs = args.files as Parameters<Files['prepareReplacements']>[0];
+        await this.assertNotOtherProjectCheckout(
+          ctx,
+          fileArgs.map((item) => item.path),
+        );
         let mutationOptions: MutationAccessOptions = {
           allowExternal: canWriteExternalDirectly(grant) || Boolean(approvedOperation),
           protectedDirs: [this.config.state_dir],
@@ -2182,6 +2206,7 @@ export class Host {
         const externalRestorePaths = originalChanges
           .map((c) => String(c.path))
           .filter((p) => path.isAbsolute(p));
+        await this.assertNotOtherProjectCheckout(ctx, externalRestorePaths);
         const hasExternal = externalRestorePaths.length > 0;
         const restoreMutationOptions: MutationAccessOptions = {
           allowExternal: canWriteExternalDirectly(grant) || Boolean(approvedOperation),
@@ -2461,6 +2486,72 @@ export class Host {
         });
     }
   }
+  private async resolveCanonicalTargetPath(rawPath: string): Promise<string> {
+    const abs = path.resolve(rawPath);
+    let current = abs;
+    const suffix: string[] = [];
+    while (true) {
+      try {
+        const real = await fs.realpath(current);
+        return suffix.length ? path.join(real, ...suffix.reverse()) : real;
+      } catch {
+        const parent = path.dirname(current);
+        if (parent === current) return abs;
+        suffix.push(path.basename(current));
+        current = parent;
+      }
+    }
+  }
+
+  private async assertNotOtherProjectCheckout(
+    ctx: CheckoutExecutionContext,
+    rawPaths: readonly string[],
+  ): Promise<void> {
+    if (ctx.grant.swarm?.role !== 'worker' || ctx.checkout_id === PRIMARY_CHECKOUT_ID) return;
+    const absolutePaths = rawPaths.filter((p) => path.isAbsolute(p));
+    if (absolutePaths.length === 0) return;
+    const allCheckouts = this.checkouts.list();
+    if (!allCheckouts.some((record) => record.checkout_id !== ctx.checkout_id)) return;
+    const checkoutRoots: Array<{ checkout_id: string; root: string }> = [];
+    const seen = new Set<string>();
+    const addRoot = async (checkoutId: string, candidate: string | undefined) => {
+      if (!candidate) return;
+      const resolved = await fs.realpath(path.resolve(candidate)).catch(() => path.resolve(candidate));
+      const key = `${checkoutId}\0${process.platform === 'win32' ? resolved.toLowerCase() : resolved}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      checkoutRoots.push({ checkout_id: checkoutId, root: resolved });
+    };
+    // Include own checkout roots so nested layouts (e.g. subproject repo where primary.worktree_root
+    // is the repo root containing a sibling/child worktree) attribute the worker's own files to ctx.
+    await addRoot(ctx.checkout_id, ctx.worktree_root);
+    await addRoot(ctx.checkout_id, ctx.root);
+    for (const record of allCheckouts) {
+      await addRoot(record.checkout_id, record.worktree_root);
+      await addRoot(record.checkout_id, record.code_root);
+    }
+    for (const rawPath of absolutePaths) {
+      const target = await this.resolveCanonicalTargetPath(rawPath);
+      let bestMatch: { checkout_id: string; root: string } | null = null;
+      for (const entry of checkoutRoots) {
+        if (!inside(entry.root, target)) continue;
+        if (
+          !bestMatch ||
+          entry.root.length > bestMatch.root.length ||
+          (entry.root.length === bestMatch.root.length && entry.checkout_id === ctx.checkout_id)
+        ) {
+          bestMatch = entry;
+        }
+      }
+      if (bestMatch && bestMatch.checkout_id !== ctx.checkout_id) {
+        fail(
+          'SCOPE_DENIED',
+          `Changes were not applied: worktree worker cannot directly edit another checkout ("${bestMatch.checkout_id}") of this project (${rawPath}). Edit files inside your assigned worktree ("${ctx.checkout_id}") and let @coordinator land them via swarm_land_execute.`,
+        );
+      }
+    }
+  }
+
   private async mutate(
     ctx: CheckoutExecutionContext,
     tool: string,
@@ -2482,6 +2573,17 @@ export class Host {
     if (this.maintenance) fail('BUSY', 'Workspace state is being backed up.');
     this.assertMutationAuthority(grant, approvedOperation);
     if (requireApproval && !approvedOperation && isUnattendedSwarmWorker(grant)) {
+      if (
+        approvalExtra?.approval_reason === 'external_write' &&
+        approvalExtra.external_paths &&
+        approvalExtra.external_paths.length > 0
+      ) {
+        const paths = approvalExtra.external_paths.slice(0, 5).join(', ');
+        fail(
+          'SCOPE_DENIED',
+          `Changes were not executed: unattended Swarm worker cannot write external path(s) outside the project without owner approval (${paths}). Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to handle external edits.`,
+        );
+      }
       fail('SCOPE_DENIED', UNATTENDED_SWARM_APPROVAL_DENIED);
     }
     const intent = executionArguments(tool, args);

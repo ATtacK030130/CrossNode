@@ -197,6 +197,9 @@
           "workspace_jailed": {
             "type": "boolean"
           },
+          "allow_external_read": {
+            "type": "boolean"
+          },
           "swarm": {
             "type": "object",
             "properties": {

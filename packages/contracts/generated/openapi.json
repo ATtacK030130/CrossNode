@@ -25423,6 +25423,9 @@
                         "default": false,
                         "type": "boolean"
                       },
+                      "mcp_only_native_tools": {
+                        "type": "boolean"
+                      },
                       "ephemeral_dsh_home": {
                         "type": "string",
                         "minLength": 1,
@@ -26098,6 +26101,9 @@
                       },
                       "worktree_jailed_writes": {
                         "default": false,
+                        "type": "boolean"
+                      },
+                      "mcp_only_native_tools": {
                         "type": "boolean"
                       },
                       "ephemeral_dsh_home": {
@@ -27141,6 +27147,9 @@
                 "maximum": 9007199254740991
               },
               "workspace_jailed": {
+                "type": "boolean"
+              },
+              "allow_external_read": {
                 "type": "boolean"
               },
               "swarm": {

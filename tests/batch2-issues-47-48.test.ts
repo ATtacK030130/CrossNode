@@ -19,17 +19,32 @@ test('#48 deriveSwarmMemberAccessScope reflects host full_access, worker jail fa
       task_browser_reason: 'swarm_worker_isolated',
     },
   );
-  // ask/auto host mode keeps workspace_full workers project-jailed so they never exceed the host boundary.
+  // ask/auto host mode lets workspace_full workers read external dirs while denying external writes.
   assert.deepEqual(
     deriveSwarmMemberAccessScope(
       { role: 'worker', permission: 'workspace_full' },
       { hostPermissionMode: 'auto' },
     ),
     {
-      filesystem_scope: 'project',
+      filesystem_scope: 'execution_node',
       write_access: true,
       command_execution: true,
-      external_dirs: 'denied',
+      external_dirs: 'read_only',
+      task_browser: 'unavailable',
+      task_browser_reason: 'swarm_worker_isolated',
+    },
+  );
+  // Explicit allow_external_read opt-in on a read_only worker exposes read-only external access when host allows it.
+  assert.deepEqual(
+    deriveSwarmMemberAccessScope(
+      { role: 'worker', permission: 'read_only', allow_external_read: true },
+      { hostPermissionMode: 'full_access' },
+    ),
+    {
+      filesystem_scope: 'execution_node',
+      write_access: false,
+      command_execution: false,
+      external_dirs: 'read_only',
       task_browser: 'unavailable',
       task_browser_reason: 'swarm_worker_isolated',
     },

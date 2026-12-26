@@ -645,6 +645,7 @@ export async function dispatchProjectProcedure(
         artifact_ids: p.artifact_ids,
         approval_tools: p.approval_tools,
         ...(p.workspace_jailed !== undefined ? { workspace_jailed: p.workspace_jailed } : {}),
+        ...(p.allow_external_read !== undefined ? { allow_external_read: p.allow_external_read } : {}),
         ...(p.swarm !== undefined ? { swarm: p.swarm } : {}),
         expires_at: new Date(Date.now() + p.ttl_seconds * 1000).toISOString(),
       };

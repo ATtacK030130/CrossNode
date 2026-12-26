@@ -17,15 +17,22 @@ export const mediaInspectionPolicy =
 export const documentInspectionPolicy =
   'Use documents_read for PDF and DOCX files on the execution node via path or attached artifact_id. Original documents stay on the execution node, not the remote Agent filesystem. Use mode:info for metadata, mode:text with pages/query (continue via next_offset + expected_hash), and mode:pages for PDF figures, layout, or scans.';
 
-/** Shared model instruction; runtime permission checks remain authoritative. */
-export const contextPolicy =
-  replyLanguagePolicy +
-  ' ' +
-  executionPermissionPolicy +
-  ' ' +
-  mediaInspectionPolicy +
-  ' ' +
-  documentInspectionPolicy +
-  ' ' +
-  'For webpages, call browser_tabs first and browser_open with url and idempotency_key when no suitable tab exists (pass reuse_tab:false for parallel workers; public_web requires no local service; local dev services use service_id). Use browser_snapshot to inspect the ARIA tree, short element refs (e1, e2, ...), and console/network diagnostics (pass diff:true for compact incremental updates). Prefer element ref in browser_action or combine multi-step flows into a single browser_batch call; use browser_eval for JS inspection and browser_emulate for viewport/theme switching. Call browser_release when done. ' +
+export const browserInspectionPolicy =
+  'For webpages, call browser_tabs first and browser_open with url and idempotency_key when no suitable tab exists (pass reuse_tab:false for parallel workers; public_web requires no local service; local dev services use service_id). Use browser_snapshot to inspect the ARIA tree, short element refs (e1, e2, ...), and console/network diagnostics (pass diff:true for compact incremental updates). Prefer element ref in browser_action or combine multi-step flows into a single browser_batch call; use browser_eval for JS inspection and browser_emulate for viewport/theme switching. Call browser_release when done.';
+
+export const receiptUsagePolicy =
   'Receipts default compact (pass response_detail:full when needed). Use commands_status for progress and commands_output with saved next offsets for new text (end offsets are availability, not consumed positions); use changes_get for diffs, files_read ranges for targeted lines, and changes_apply replacements with whole-file expected_hash.';
+
+export function contextPolicyFor(options?: { includeBrowser?: boolean }): string {
+  return [
+    replyLanguagePolicy,
+    executionPermissionPolicy,
+    mediaInspectionPolicy,
+    documentInspectionPolicy,
+    ...(options?.includeBrowser === false ? [] : [browserInspectionPolicy]),
+    receiptUsagePolicy,
+  ].join(' ');
+}
+
+/** Shared model instruction; runtime permission checks remain authoritative. */
+export const contextPolicy = contextPolicyFor({ includeBrowser: true });

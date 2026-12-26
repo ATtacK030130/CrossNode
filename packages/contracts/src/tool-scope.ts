@@ -61,6 +61,13 @@ const EDIT_TOOLS = new Set<string>(['changes_apply', 'changes_restore']);
 
 const EXECUTE_COMMAND_TOOLS = new Set<string>(['commands_exec', 'commands_cancel']);
 
+const BROWSER_READ_TOOLS = new Set<string>([
+  'browser_tabs',
+  'browser_snapshot',
+  'browser_screenshot',
+  'browser_release',
+]);
+
 const BROWSER_MUTATION_TOOLS = new Set<string>([
   'browser_open',
   'browser_navigate',
@@ -191,13 +198,14 @@ export function filterAgentToolNames(
       return canRunCommands || canStartProfile || scope.modes.includes('execute');
     }
 
-    if (BROWSER_MUTATION_TOOLS.has(name)) return canExecute;
+    if (BROWSER_READ_TOOLS.has(name)) return swarmRole !== 'worker';
+    if (BROWSER_MUTATION_TOOLS.has(name)) return canExecute && swarmRole !== 'worker';
     if (name === 'visual_capture') return scope.has_visual_origins;
     if (name === 'artifacts_read') return scope.has_artifacts;
     if (name === 'artifacts_save') return canEdit && scope.has_artifacts;
 
     if (name === 'mcp_call') return canExecute && scope.has_mcp_extensions;
-    if (SKILL_MUTATION_TOOLS.has(name)) return canExecute;
+    if (SKILL_MUTATION_TOOLS.has(name)) return canExecute && swarmRole !== 'worker';
 
     if (name === 'host_conversation_read') return scope.is_call_sidecar;
     if (name === 'call_result_read') return scope.has_calls;

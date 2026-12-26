@@ -753,6 +753,7 @@ export const grantSchema = z
     artifact_ids: z.array(id).optional(),
     approval_tools: z.array(z.enum(approvalTools)).optional(),
     workspace_jailed: z.boolean().optional(),
+    allow_external_read: z.boolean().optional(),
     swarm: swarmGrantSchema.optional(),
   })
   .strict();

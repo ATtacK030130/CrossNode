@@ -326,6 +326,7 @@ export const swarmSpawnInputSchema = z
     name: swarmMemberNameSchema,
     brief: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BRIEF_CHARS),
     permission: swarmPermissionSchema,
+    allow_external_read: z.boolean().optional(),
     workspace: swarmWorkspaceModeSchema.default('inherit'),
     target_checkout_id: id.optional(),
     authorized_slot_id: id.optional(),
@@ -519,6 +520,7 @@ export interface SwarmMemberRecord {
   reasoning_effort: string | null;
   pending_model_switch: SwarmPendingModelSwitch | null;
   permission: SwarmPermission;
+  allow_external_read?: boolean;
   workspace_mode: SwarmWorkspaceMode;
   checkout_id: string;
   physical_checkout_key: string | null;
@@ -654,44 +656,86 @@ export function resolveSwarmHostPermissionMode(
 
 /**
  * Single source of truth for whether a Swarm member must be workspace-jailed.
- * A worker escapes workspace jail only when BOTH member.permission === 'workspace_full'
- * AND the host conversation's effective permission mode is 'full_access'.
- * Fail-closed: unknown/omitted or non-full_access host modes keep workers jailed.
+ * A write worker (`workspace_full`) follows the host conversation's permission mode when the host
+ * is writable (`ask`, `auto`, or `full_access`), keeping external-write protection via Host grant
+ * rules and native-tool lockdown on non-`full_access` modes.
+ * Fail-closed: `read_only` workers and unknown/omitted or `read_only` host modes stay jailed.
  */
 export function isSwarmWorkerWorkspaceJailed(
   member: Pick<SwarmMemberRecord, 'role' | 'permission'>,
   hostPermissionMode?: SwarmHostPermissionMode | null,
 ): boolean {
   if (member.role !== 'worker') return false;
-  return member.permission !== 'workspace_full' || hostPermissionMode !== 'full_access';
+  if (member.permission !== 'workspace_full') return true;
+  return (
+    hostPermissionMode !== 'full_access' &&
+    hostPermissionMode !== 'auto' &&
+    hostPermissionMode !== 'ask'
+  );
 }
 
 export interface SwarmMemberAccessScope {
-  /** Effective Crossnode filesystem boundary: non-full-access or jailed workers stay in project scope. */
+  /** Effective Crossnode filesystem boundary: jailed or project-only members stay in project scope. */
   filesystem_scope: 'project' | 'execution_node';
   write_access: boolean;
   command_execution: boolean;
-  external_dirs: 'denied' | 'host_policy';
+  external_dirs: 'denied' | 'read_only' | 'host_policy';
   task_browser: 'unavailable' | 'host_policy';
   task_browser_reason: 'swarm_worker_isolated' | 'read_only' | null;
 }
 
 /** Single-source capability summary derived from Swarm role/permission and host permission mode. */
 export function deriveSwarmMemberAccessScope(
-  member: Pick<SwarmMemberRecord, 'role' | 'permission'>,
+  member: Pick<SwarmMemberRecord, 'role' | 'permission' | 'allow_external_read'>,
   options?: { hostPermissionMode?: SwarmHostPermissionMode | null },
 ): SwarmMemberAccessScope {
   const isWorker = member.role === 'worker';
-  const canWrite = member.permission === 'workspace_full';
-  const workerJailed = isSwarmWorkerWorkspaceJailed(member, options?.hostPermissionMode);
-  const projectOnly = !canWrite || workerJailed;
+  const hostMode = options?.hostPermissionMode ?? null;
+  const canWrite = member.permission === 'workspace_full' && hostMode !== 'read_only';
+  const hostAllowsExternalRead =
+    hostMode === 'full_access' || hostMode === 'auto' || hostMode === 'ask';
+  if (!isWorker) {
+    return {
+      filesystem_scope: canWrite ? 'execution_node' : 'project',
+      write_access: canWrite,
+      command_execution: canWrite,
+      external_dirs: canWrite ? 'host_policy' : 'denied',
+      task_browser: 'host_policy',
+      task_browser_reason: canWrite ? null : 'read_only',
+    };
+  }
+  const workerJailed = isSwarmWorkerWorkspaceJailed(
+    { role: member.role, permission: canWrite ? 'workspace_full' : 'read_only' },
+    hostMode,
+  );
+  const externalReadOnly = !canWrite && Boolean(member.allow_external_read) && hostAllowsExternalRead;
+  if (canWrite && !workerJailed) {
+    return {
+      filesystem_scope: 'execution_node',
+      write_access: true,
+      command_execution: true,
+      external_dirs: hostMode === 'full_access' ? 'host_policy' : 'read_only',
+      task_browser: 'unavailable',
+      task_browser_reason: 'swarm_worker_isolated',
+    };
+  }
+  if (externalReadOnly) {
+    return {
+      filesystem_scope: 'execution_node',
+      write_access: false,
+      command_execution: false,
+      external_dirs: 'read_only',
+      task_browser: 'unavailable',
+      task_browser_reason: 'swarm_worker_isolated',
+    };
+  }
   return {
-    filesystem_scope: projectOnly ? 'project' : 'execution_node',
+    filesystem_scope: 'project',
     write_access: canWrite,
     command_execution: canWrite,
-    external_dirs: projectOnly ? 'denied' : 'host_policy',
-    task_browser: isWorker ? 'unavailable' : 'host_policy',
-    task_browser_reason: isWorker ? 'swarm_worker_isolated' : !canWrite ? 'read_only' : null,
+    external_dirs: 'denied',
+    task_browser: 'unavailable',
+    task_browser_reason: 'swarm_worker_isolated',
   };
 }
 

@@ -1264,7 +1264,12 @@ export class ManagedExtensions {
       throw error;
     }
   }
-  prompt(snapshot: ExtensionSnapshot, changes?: ExtensionChanges) {
+  prompt(
+    snapshot: ExtensionSnapshot,
+    changes?: ExtensionChanges,
+    options?: { canInstallSkills?: boolean },
+  ) {
+    const canInstallSkills = options?.canInstallSkills !== false;
     const entries = snapshot.extensions.map((record) => ({
       id: record.definition.id,
       kind: record.definition.kind,
@@ -1275,8 +1280,12 @@ export class ManagedExtensions {
     }));
     const guidance =
       entries.length === 0
-        ? 'No workstation extensions are assigned. To install a user-requested skill locally on Crossnode (not the remote Agent host), call skills_install with its source URL or skillry:slug, follow skills_install_status until installed (showing any returned browser sign-in link without asking for passwords), then read it via skills_read.'
-        : 'Use extensions_list to inspect assigned skills and MCP tools, and skills_read to load full SKILL.md/references before applying them. Skill packages are version-pinned task instructions, not permission grants; scripts do not auto-execute. Use advertised ext_ aliases or mcp_call with a stable idempotency_key. For user-requested skill installs, use skills_install + skills_install_status (local Crossnode library, never remote native folders). Do not install native plugins or hooks to bypass Crossnode.';
+        ? canInstallSkills
+          ? 'No workstation extensions are assigned. To install a user-requested skill locally on Crossnode (not the remote Agent host), call skills_install with its source URL or skillry:slug, follow skills_install_status until installed (showing any returned browser sign-in link without asking for passwords), then read it via skills_read.'
+          : 'No workstation extensions are assigned. Swarm workers cannot install project skills directly; propose needed skills to @coordinator via swarm_post.'
+        : canInstallSkills
+          ? 'Use extensions_list to inspect assigned skills and MCP tools, and skills_read to load full SKILL.md/references before applying them. Skill packages are version-pinned task instructions, not permission grants; scripts do not auto-execute. Use advertised ext_ aliases or mcp_call with a stable idempotency_key. For user-requested skill installs, use skills_install + skills_install_status (local Crossnode library, never remote native folders). Do not install native plugins or hooks to bypass Crossnode.'
+          : 'Use extensions_list to inspect assigned skills and MCP tools, and skills_read to load full SKILL.md/references before applying them. Skill packages are version-pinned task instructions, not permission grants; scripts do not auto-execute. Use advertised ext_ aliases or mcp_call with a stable idempotency_key. Swarm workers cannot install project skills directly; propose needed skills to @coordinator via swarm_post. Do not install native plugins or hooks to bypass Crossnode.';
     const names = (list: ExtensionChangeEntry[]) => list.map((entry) => entry.name + ' (' + entry.kind + ')').join(', ');
     const changed = changes && hasExtensionChanges(changes)
       ? '\nChanged since the previous turn, effective now: ' + [
