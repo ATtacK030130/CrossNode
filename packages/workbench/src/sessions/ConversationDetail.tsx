@@ -2860,6 +2860,79 @@ export function ConversationDetail({
       clearWorkspaceTargetIfMatch(project.id, currentConversation.id);
     }
   }, [project.id, currentConversation?.id, currentConversation?.deleted]);
+  // While a message is being edited the log shows the conversation as it was before that
+  // message was sent: the message itself and everything after it step aside until the
+  // edit is sent (new version) or cancelled (restored).
+  const editIndex = editing ? turns.findIndex((turn) => turn.id === editing.id) : -1;
+  const visibleTurns = useMemo(
+    () => (editIndex >= 0 ? turns.slice(0, editIndex) : turns),
+    [turns, editIndex],
+  );
+  const activeSwarmId = swarmHostId ?? currentConversation?.swarm_activity?.swarm_id ?? null;
+  const showPendingSend =
+    !!pendingSend &&
+    pendingSend.conversationId === currentConversation?.id &&
+    !editing &&
+    !turns.some((turn) => turn.id === pendingSend.turnId);
+  const planTurnInputs = useMemo<ConversationPlanTurnInput[]>(() => {
+    const list: ConversationPlanTurnInput[] = visibleTurns.map((turn) => {
+      const meta = turnSwarmMeta(turn);
+      const turnRunning = ACTIVE.has(turn.status);
+      const cached = turn.session ? getCachedPlan(turn.session.id) : undefined;
+      return {
+        id: turn.id,
+        sessionId: turn.session?.id ?? null,
+        contextReset: !!turn.context_reset,
+        plan: turn.assistant_output?.plan ?? cached ?? null,
+        carriedSessionPlan: turn.carried_session_plan ?? null,
+        active: turnRunning,
+        interrupted:
+          !turnRunning &&
+          (turn.status === 'failed' ||
+            turn.status === 'cancelled' ||
+            turn.status === 'unknown' ||
+            !!turn.error),
+        swarmId: meta?.swarm_id ?? null,
+        swarmPhase: meta?.phase ?? null,
+      };
+    });
+    if (showPendingSend && pendingSend) {
+      list.push({
+        id: pendingSend.turnId ?? pendingSend.key,
+        sessionId: null,
+        contextReset: !!pendingSend.contextReset,
+        active: true,
+      });
+    }
+    return list;
+  }, [visibleTurns, showPendingSend, pendingSend]);
+  const initialSessionPlanSeed = visibleTurns[0]?.carried_session_plan ?? null;
+  const turnSeedPlans = useMemo(
+    () => computeTurnSeedPlans(planTurnInputs, initialSessionPlanSeed),
+    [planTurnInputs, initialSessionPlanSeed],
+  );
+  const resolvedDockPlan = useMemo(() => {
+    if (editing || !planTurnInputs.length) return null;
+    return resolveConversationPlan(planTurnInputs, {
+      active: active || showPendingSend,
+      swarmLive: planLive && !active,
+      activeSwarmId,
+      liveOverlay: dockedPlan,
+      initialSeedPlan: initialSessionPlanSeed,
+    });
+  }, [editing, planTurnInputs, active, showPendingSend, planLive, activeSwarmId, dockedPlan, initialSessionPlanSeed]);
+  const effectivePlanOpen =
+    planOpenPref && (!planOpenPref.whileLive || !!resolvedDockPlan?.live)
+      ? planOpenPref.open
+      : null;
+  const handlePlanOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextPref: PlanOpenPref = { open: nextOpen, whileLive: !!resolvedDockPlan?.live };
+      setPlanOpenPref(conversationId, nextPref);
+      setPlanOpenPrefState({ convId: conversationId, pref: nextPref });
+    },
+    [conversationId, resolvedDockPlan?.live],
+  );
   if (!currentConversation)
     return placeholder(
       conversation.error ? (
@@ -3625,11 +3698,6 @@ export function ConversationDetail({
       [],
     );
   };
-  // While a message is being edited the log shows the conversation as it was before that
-  // message was sent: the message itself and everything after it step aside until the
-  // edit is sent (new version) or cancelled (restored).
-  const editIndex = editing ? turns.findIndex((turn) => turn.id === editing.id) : -1;
-  const visibleTurns = editIndex >= 0 ? turns.slice(0, editIndex) : turns;
   const latestVisibleTurn = visibleTurns.at(-1);
   const turnProvider = (turn: ConversationTurn) => turn.session?.provider ?? c.agent_profile?.provider;
   const turnSettling = (turn: ConversationTurn) =>
@@ -3847,71 +3915,6 @@ export function ConversationDetail({
       footer: nativeMenuHint(),
     }, { origin: log });
   };
-  const activeSwarmId = swarmHostId ?? c.swarm_activity?.swarm_id ?? null;
-  const showPendingSend =
-    !!pendingSend &&
-    pendingSend.conversationId === c.id &&
-    !editing &&
-    !turns.some((turn) => turn.id === pendingSend.turnId);
-  const planTurnInputs = useMemo<ConversationPlanTurnInput[]>(() => {
-    const list: ConversationPlanTurnInput[] = visibleTurns.map((turn) => {
-      const meta = turnSwarmMeta(turn);
-      const turnRunning = ACTIVE.has(turn.status);
-      const cached = turn.session ? getCachedPlan(turn.session.id) : undefined;
-      return {
-        id: turn.id,
-        sessionId: turn.session?.id ?? null,
-        contextReset: !!turn.context_reset,
-        plan: turn.assistant_output?.plan ?? cached ?? null,
-        carriedSessionPlan: turn.carried_session_plan ?? null,
-        active: turnRunning,
-        interrupted:
-          !turnRunning &&
-          (turn.status === 'failed' ||
-            turn.status === 'cancelled' ||
-            turn.status === 'unknown' ||
-            !!turn.error),
-        swarmId: meta?.swarm_id ?? null,
-        swarmPhase: meta?.phase ?? null,
-      };
-    });
-    if (showPendingSend && pendingSend) {
-      list.push({
-        id: pendingSend.turnId ?? pendingSend.key,
-        sessionId: null,
-        contextReset: !!pendingSend.contextReset,
-        active: true,
-      });
-    }
-    return list;
-  }, [visibleTurns, showPendingSend, pendingSend]);
-  const initialSessionPlanSeed = visibleTurns[0]?.carried_session_plan ?? null;
-  const turnSeedPlans = useMemo(
-    () => computeTurnSeedPlans(planTurnInputs, initialSessionPlanSeed),
-    [planTurnInputs, initialSessionPlanSeed],
-  );
-  const resolvedDockPlan = useMemo(() => {
-    if (editing || !planTurnInputs.length) return null;
-    return resolveConversationPlan(planTurnInputs, {
-      active: active || showPendingSend,
-      swarmLive: planLive && !active,
-      activeSwarmId,
-      liveOverlay: dockedPlan,
-      initialSeedPlan: initialSessionPlanSeed,
-    });
-  }, [editing, planTurnInputs, active, showPendingSend, planLive, activeSwarmId, dockedPlan, initialSessionPlanSeed]);
-  const effectivePlanOpen =
-    planOpenPref && (!planOpenPref.whileLive || !!resolvedDockPlan?.live)
-      ? planOpenPref.open
-      : null;
-  const handlePlanOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      const nextPref: PlanOpenPref = { open: nextOpen, whileLive: !!resolvedDockPlan?.live };
-      setPlanOpenPref(conversationId, nextPref);
-      setPlanOpenPrefState({ convId: conversationId, pref: nextPref });
-    },
-    [conversationId, resolvedDockPlan?.live],
-  );
   const activeSwarmPlanSessionId =
     planLive && !active ? (resolvedDockPlan?.sessionId ?? null) : null;
   const visiblePendingSwarmSends = editing

@@ -42,14 +42,14 @@ export { invalidateModelCatalogs, handleModelCatalogEvent };
 
 /** Strip synthetic `'default'` stops and sort reasoning efforts ascending (handles stale cached catalogs too). */
 function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
-  if (!catalog) return null;
+  if (!catalog || !Array.isArray(catalog.models)) return catalog;
   const needsUpdate =
     catalog.current_reasoning_effort?.toLowerCase() === 'default' ||
     catalog.models.some(
       (m) =>
         m.default_reasoning_effort?.toLowerCase() === 'default' ||
-        m.reasoning_efforts.some((e) => e.id.toLowerCase() === 'default') ||
-        !isEffortListSorted(m.reasoning_efforts),
+        (m.reasoning_efforts ?? []).some((e) => e.id.toLowerCase() === 'default') ||
+        !isEffortListSorted(m.reasoning_efforts ?? []),
     );
   if (!needsUpdate) return catalog;
   const pickDefault = (
@@ -67,12 +67,13 @@ function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
     );
   };
   const models = catalog.models.map((m) => {
-    const filtered = m.reasoning_efforts.filter((e) => e.id.toLowerCase() !== 'default');
+    const rawEfforts = m.reasoning_efforts ?? [];
+    const filtered = rawEfforts.filter((e) => e.id.toLowerCase() !== 'default');
     const efforts = sortEffortList(filtered);
     const nextDefault = pickDefault(efforts, m.default_reasoning_effort);
     const sameOrder =
-      efforts.length === m.reasoning_efforts.length &&
-      efforts.every((e, i) => e.id === m.reasoning_efforts[i]?.id);
+      efforts.length === rawEfforts.length &&
+      efforts.every((e, i) => e.id === rawEfforts[i]?.id);
     if (sameOrder && nextDefault === m.default_reasoning_effort) {
       return m;
     }

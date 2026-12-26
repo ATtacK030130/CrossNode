@@ -119,7 +119,13 @@ async function publish(result: Awaited<ReturnType<typeof build>>) {
       });
     }
   }
-  await publishWorkbench(result, outputDir, await fs.readFile(htmlSource), { extraFiles });
+  // Keep enough recent hashed chunk generations in local dist/workbench so open windows
+  // do not 404 on lazy routes (e.g. Settings) when parallel sessions land builds.
+  // Release packaging via copyWorkbenchBuild still copies only the current manifest.
+  await publishWorkbench(result, outputDir, await fs.readFile(htmlSource), {
+    extraFiles,
+    maxRetained: 10,
+  });
 }
 
 if (watch) {

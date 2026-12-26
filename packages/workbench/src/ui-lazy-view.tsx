@@ -10,6 +10,9 @@ class ViewLoadBoundary extends Component<
   static getDerivedStateFromError() {
     return { failed: true };
   }
+  componentDidCatch(error: unknown) {
+    console.error('[ViewLoadBoundary]', error);
+  }
   render() {
     if (!this.state.failed) return this.props.children;
     return (
@@ -49,6 +52,10 @@ export function lazyView<P extends object>(
   const track = () => load().then((module) => {
     resolved = module.default;
     return module;
+  }, (error) => {
+    // Do not leave future mounts pinned to a rejected React.lazy wrapper.
+    shared = create();
+    throw error;
   });
   const create = () => lazy(track) as unknown as ComponentType<P>;
   let shared = create();

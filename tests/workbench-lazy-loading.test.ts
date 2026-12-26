@@ -159,3 +159,88 @@ for (const loader of ['lazyView', 'startupView']) test(
     assert.equal(await page.getByRole('button', { name: 'Count 1' }).count(), 1);
   },
 );
+
+test(
+  'lazyView recovers on unmount and remount after a failed chunk load without sticking on a rejected promise',
+  { timeout: 30000 },
+  async (t) => {
+    const bundle = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        loader: 'tsx',
+        contents: `
+          import { useState } from 'react';
+          import { createRoot } from 'react-dom/client';
+          import { lazyView } from './packages/workbench/src/ui-lazy-view.tsx';
+          const Feature = lazyView(() => import('fixture-remount'), { label: () => 'Loading feature' });
+          function Fixture() {
+            const [open, setOpen] = useState(false);
+            return (
+              <>
+                <button onClick={() => setOpen((v) => !v)}>{open ? 'Close' : 'Open'}</button>
+                {open ? <Feature label="Remounted OK" /> : <p>Home</p>}
+              </>
+            );
+          }
+          createRoot(document.getElementById('root')).render(<Fixture />);
+        `,
+      },
+      bundle: true,
+      write: false,
+      outdir: 'memory',
+      splitting: true,
+      format: 'esm',
+      jsx: 'automatic',
+      plugins: [
+        {
+          name: 'isolated-remount',
+          setup(builder) {
+            builder.onResolve({ filter: /^fixture-remount$/ }, () => ({
+              path: 'fixture-remount',
+              namespace: 'fixture',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+              contents: 'export default function Feature({ label }) { return <p>{label}</p>; }',
+              loader: 'tsx',
+              resolveDir: process.cwd(),
+            }));
+          },
+        },
+      ],
+    });
+    let requests = 0;
+    const server = createServer((req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const file = bundle.outputFiles.find((file) => '/' + path.basename(file.path) === req.url);
+      if (file) {
+        if (req.url!.startsWith('/fixture-remount-') && ++requests === 1) {
+          res.writeHead(503, { 'Content-Type': 'text/plain' });
+          res.end('temporary chunk failure');
+          return;
+        }
+        res.setHeader('Content-Type', 'text/javascript');
+        res.end(file.contents);
+      } else {
+        res.end('<html><div id="root"></div><script type="module" src="/stdin.js"></script></html>');
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const browser = await testBrowser(t);
+    if (!browser) return;
+    const page = await browser.newPage();
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+    await page.goto(`http://127.0.0.1:${address.port}`);
+    await page.getByRole('button', { name: 'Open' }).click();
+    await page.getByRole('alert').waitFor();
+    assert.equal(requests, 1);
+    // Navigate away without clicking Retry, then return: lazyView must retry cleanly.
+    await page.getByRole('button', { name: 'Close' }).click();
+    await page.getByText('Home').waitFor();
+    await page.getByRole('button', { name: 'Open' }).click();
+    await page.getByText('Remounted OK').waitFor();
+    assert.equal(requests, 2);
+    assert.equal(await page.getByRole('alert').count(), 0);
+  },
+);
