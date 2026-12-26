@@ -3,6 +3,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { resolveAgentExecutableUpdate } from './agent-executable-update.ts';
 import { randomUUID } from 'node:crypto';
 import { NativeLineBuffer } from './native-line-buffer.ts';
+import { isClaudeChecklistTool } from '../../contracts/src/plan.ts';
 import { assertClaudeExecutionPermission, claudeLaunchSpec, claudePermissionMode, claudeUsesNativeControls, type ClaudeNativePermissionMode } from './claude.ts';
 import { claudeArgsDisableUserSettings, mergeClaudeSettingsSafeEnvFromDisk, restrictedClaudeEnvironment } from './claude-settings-env.ts';
 import type { NativeControls } from './native-controls.ts';
@@ -270,11 +271,12 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
   const launchEnvironment = { ...effectiveEnvironment, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: effectiveEnvironment.CLAUDE_CODE_STARTUP_FAILURE_RESULTS ?? '1',
     // Both stream-json and SDK prewarm can expose the native background-loop boundary.
     CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: effectiveEnvironment.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS ?? '1',
-    // Print mode hides the checklist tools by default (verified on CLI 2.1.311). TodoWrite sends
-    // the whole list on every update, which the workbench shows as the agent's plan; the Task*
-    // tools that replace it when tasks are enabled only send increments.
+    // Print mode hides the checklist tools by default (verified on CLI 2.1.311 & 2.1.347).
+    // Enable the native structured TaskCreate/TaskUpdate/TaskList/TaskGet suite so tasks persist
+    // across --resume turns and support explicit deletion; explicit user overrides (e.g.
+    // CLAUDE_CODE_ENABLE_TASKS=0 for legacy TodoWrite) remain respected.
     CLAUDE_CODE_ENABLE_TODO_TOOLS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TODO_TOOLS ?? '1',
-    CLAUDE_CODE_ENABLE_TASKS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TASKS ?? '0',
+    CLAUDE_CODE_ENABLE_TASKS: effectiveEnvironment.CLAUDE_CODE_ENABLE_TASKS ?? '1',
     // Align direct CLI sessions with @anthropic-ai/claude-agent-sdk (which defaults
     // CLAUDE_CODE_ENTRYPOINT to "sdk-ts"): leaving it unset causes `claude -p` to fall back
     // to "sdk-cli" and suppress automatic ai-title generation (verified on CLI 2.1.328).
@@ -1026,8 +1028,8 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
       if (
         request?.subtype === 'can_use_tool' &&
         ((options.swarm?.unattended === true &&
-          (toolName.startsWith('mcp__crossnode__') || toolName === 'TodoWrite' || toolName === 'ToolSearch')) ||
-          (!claudeUsesNativeControls(native) && toolName === 'ToolSearch'))
+          (toolName.startsWith('mcp__crossnode__') || isClaudeChecklistTool(toolName) || toolName === 'ToolSearch')) ||
+          (!claudeUsesNativeControls(native) && (toolName === 'ToolSearch' || isClaudeChecklistTool(toolName))))
       ) {
         // Crossnode's P0 Host & Swarm MCP server strictly enforce the worker's grant,
         // permission_ceiling, and workspace_jailed_writes; never block Crossnode MCP tools
@@ -1075,7 +1077,7 @@ export async function createClaudeRuntime(options: ClaudeRuntimeOptions, transpo
         toolName.length > 0 &&
         !toolName.startsWith('mcp__') &&
         toolName !== 'AskUserQuestion' &&
-        toolName !== 'TodoWrite' &&
+        !isClaudeChecklistTool(toolName) &&
         toolName !== 'ToolSearch';
       let response: { behavior: 'allow'; updatedInput?: unknown } | { behavior: 'deny'; message: string } = {
         behavior: 'deny',

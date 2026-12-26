@@ -78,7 +78,7 @@ test('Claude TodoWrite materializes before any visible assistant text, updates p
   assert.deepEqual(withoutText.plan, fallbackWithLegacy.plan);
   assert.equal(
     db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('c-plan')?.cache_version,
-    11,
+    13,
   );
 
   // 2. Subagent TodoWrite with parent_tool_use_id is ignored.
@@ -156,7 +156,7 @@ test('Codex turn/plan/updated materializes status mapping and explanation', (t) 
   });
   assert.equal(
     db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('codex-plan')?.cache_version,
-    11,
+    13,
   );
 
   emit('codex-plan', 'native.event', {
@@ -184,7 +184,7 @@ test('Codex turn/plan/updated materializes status mapping and explanation', (t) 
   });
 });
 
-test('Antigravity session/update plan materializes entries and bumps cache version to 11', (t) => {
+test('Antigravity session/update plan materializes entries and bumps cache version to 13', (t) => {
   const { db, store, addSession, emit } = setupDb(t);
   addSession('agy-plan', 'antigravity');
 
@@ -223,12 +223,12 @@ test('Antigravity session/update plan materializes entries and bumps cache versi
   });
   assert.equal(
     db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('agy-plan')?.cache_version,
-    11,
+    13,
   );
   assert.deepEqual(new AssistantOutputStore(db).read('agy-plan', 'running', '').plan, output.plan);
 });
 
-test('DSH keeps cache_version 9 with no plan, while stale version 10 Claude cache rebuilds to 11 with plan', (t) => {
+test('DSH keeps cache_version 9 with no plan, while stale version 10 Claude cache rebuilds to 13 with plan', (t) => {
   const { db, store, addSession, emit } = setupDb(t);
 
   // DSH keeps cache_version = 9 and plan = undefined.
@@ -300,7 +300,7 @@ test('DSH keeps cache_version 9 with no plan, while stale version 10 Claude cach
   assert.equal(rebuilt.messages[0]?.text, 'Working on step two.');
   assert.equal(
     db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('c-stale')?.cache_version,
-    11,
+    13,
   );
   assert.deepEqual(
     db.prepare('SELECT * FROM session_events WHERE session_id=? ORDER BY seq').all('c-stale'),

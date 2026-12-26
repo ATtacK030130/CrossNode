@@ -225,12 +225,20 @@ Crossnode 的 Owner 控制接口通过原常驻 Claude 的 `mcp_status` 查询�
 
 本轮第一阶段补齐了完整生产控制服务、SSH、持久运行器、gate、临时 Host／Backend 和真实 WorkbenchServer 浏览器的隔离交互验收，包括答案保存后回执丢失及原问题续接。第二阶段已在真实 Linux/dev、CLI **2.1.311** 验证故障 MCP 服务由 failed 定向恢复为 connected，CLI 和原生 ID 保持不变。最终构建还通过服务实际进入初始化时切断 SSH TCP 的验收：补回原结果，成功服务仅启动一次，没有新增模型请求或工具重放。**189** 项联合回归通过，云端不可变组件已发布并独立校验；本机 Host 是否已加载见 [总报告](../.scratch/claude-mcp-recovery-20261110/REPAIR_REPORT.md)。原始范围见 [第一阶段报告](../.scratch/claude-mcp-recovery-20261110/SERVER_PHASE1_REPORT.md) 和 [第二阶段报告](../.scratch/claude-mcp-recovery-20261110/SERVER_PHASE2_REPORT.md)。此前 elicitation 报告仍是此前隔离 relay 的证据，不追溯扩大其验证范围。
 
-### 执行计划清单 TodoWrite（2026-11-18）
+### 执行计划清单 Task* 与 TodoWrite（2026-11-18，2026-12-26 升级）
 
-- 实测（Linux/dev，CLI **2.1.311**，`-p --output-format stream-json`，只读 init 帧）：默认不提供任何清单工具；`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 时提供 `TaskCreate`/`TaskGet`/`TaskList`/`TaskUpdate`；再加 `CLAUDE_CODE_ENABLE_TASKS=0` 时改为提供 `TodoWrite`，受限 `--tools` 列表中也会保留。`CLAUDE_CODE_ENABLE_TASKS=1` 单独设置时不提供清单工具。
-- Crossnode 在 `claude-runtime.ts` 的启动环境中默认设置这两项（用户环境已设置时保留原值），受限模式的 `--tools`／`--allowedTools` 加入 `TodoWrite`；原生审批直接放行 `TodoWrite`，因为它只记录清单，不涉及文件、命令或网络。选择 `TodoWrite` 而不是 Task 系列，是因为它每次都携带完整清单，Task 系列只发送增量。
-- 类型依据：锁定 SDK **0.3.312** `sdk-tools.d.ts` 的 `TodoWriteInput {todos: {content, status: pending|in_progress|completed, activeForm}[]}`。前端 `lib-plan.ts` 只读主线程的 `tool_use`（忽略带 `parent_tool_use_id` 的子 Agent 清单），并与 Codex `turn/plan/updated` 合并为同一张计划卡片；`TodoWrite` 不再计入操作步骤。
-- 尚未验证：真实模型回合的 `TodoWrite` 调用，以及原生模式下 CLI 是否会为其发出 `can_use_tool`。目前只有单元测试和 init 帧证据。
+- **2026-11-18 初始实测**（Linux/dev，CLI **2.1.311**，`-p --output-format stream-json`，只读 init 帧）：默认不提供任何清单工具；`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 时提供 `TaskCreate`/`TaskGet`/`TaskList`/`TaskUpdate`；再加 `CLAUDE_CODE_ENABLE_TASKS=0` 时改为提供 `TodoWrite`，受限 `--tools` 列表中也会保留。`CLAUDE_CODE_ENABLE_TASKS=1` 单独设置时不提供清单工具。
+- **2026-12-26 本机实测**（Windows，CLI **2.1.347**，`-p --output-format stream-json --verbose --permission-mode bypassPermissions`，含真实模型回合与 `--resume` 跨轮验证）：
+  - `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` + `CLAUDE_CODE_ENABLE_TASKS=1` 下 init 帧通告 `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`（不含 `TodoWrite`）；
+  - `TaskCreate` 在 `assistant.tool_use` 携带 `{ subject, description, activeForm? }`，在对应 `user` 帧携带 `tool_use_result.task: { id, subject, description }`；
+  - `TaskUpdate` 支持 `{ taskId, subject?, activeForm?, status?: 'pending'|'in_progress'|'completed'|'deleted', addBlockedBy? }`，在 `user` 帧返回 `tool_use_result: { success, taskId, updatedFields, statusChange }`；
+  - `TaskList` 在 `user` 帧返回 `tool_use_result.tasks: [{ id, subject, status, blockedBy }]`，且经 `--resume` 跨轮完整持久化任务状态与删除结果；
+  - `TaskGet` 在 `user` 帧返回 `tool_use_result.task`。
+- **Crossnode 适配**（2026-12-26）：
+  - `claude-runtime.ts` 默认设置 `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 与 `CLAUDE_CODE_ENABLE_TASKS=1`（用户环境显式设为 `0` 时仍保留原值并兼容旧版 `TodoWrite`）；
+  - `CLAUDE_CHECKLIST_TOOLS`（`TodoWrite`、`TaskCreate`、`TaskUpdate`、`TaskList`、`TaskGet`）在受限模式 `--tools`/`--allowedTools`、Swarm unattended、`native-approval.ts`、以及 `session-recovery.ts` 只读白名单统一放行，并从折叠操作步骤与实况活动图标排除；
+  - `packages/contracts/src/plan.ts` 新增纯增量归约器 `reducePlanEvent` + `foldSessionPlan` + `resolveConversationPlan`，按 `taskId` 跨轮归约 `Task*` 状态（含 `blockedBy`、`activeForm` 保留、`deleted` 清理、错误回滚与 `context_reset` 重置），`conversations.ts` 在分页读取时同步折叠；主会话统一展示在输入框上方会话级托盘。
+- 尚未单独验证：原生非 bypass 权限模式下 CLI 是否对 `TaskCreate`/`TaskUpdate` 发出 `can_use_tool`（已预先在 `native-approval.ts` 放行并有单测覆盖）。
 
 ### 原生自动记忆默认关闭（2026-12-21）
 

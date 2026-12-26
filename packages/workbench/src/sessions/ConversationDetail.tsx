@@ -22,7 +22,21 @@ import { replyTimelineParts, mergeInterjectionReceipts, renderedCallBatchIds, re
 import { InterleavedReply } from '../ui-interleaved-reply.tsx';
 import { animateInsertion } from '../lib-transcript-motion.ts';
 import { PlanCard } from '../ui-plan.tsx';
-import { getCachedPlan, samePlan, type Plan } from '../lib-plan.ts';
+import {
+  computeTurnSeedPlans,
+  getCachedPlan,
+  getPlanDismissedKey,
+  getPlanOpenPref,
+  planSignature,
+  resolveConversationPlan,
+  samePlan,
+  seedSessionPlanBeforeTurn,
+  setPlanDismissedKey,
+  setPlanOpenPref,
+  type ConversationPlanTurnInput,
+  type Plan,
+  type PlanOpenPref,
+} from '../lib-plan.ts';
 import { sessionExtensionChanges, type TurnExtensionChanges } from '../lib-extension-changes.ts';
 import { lazyOptional } from '../ui-lazy-optional.tsx';
 import { lazyView } from '../ui-lazy-view.tsx';
@@ -1304,6 +1318,7 @@ export function ConversationDetail({
     attachmentCount: number;
     at: string;
     turnId?: string;
+    contextReset?: boolean;
     /** Collaborator capsules written in this message, shown before their calls are listed. */
     calls?: CallSegmentSource[];
   } | null>(null);
@@ -1402,18 +1417,48 @@ export function ConversationDetail({
   const prevMessageScope = useRef(messageScope);
   const [jumpVisible, setJumpVisible] = useState(false);
   const [jumpFresh, setJumpFresh] = useState(false);
-  const [dockedPlan, setDockedPlan] = useState<{ sessionId: string; plan: Plan | null } | null>(null);
-  const handleLivePlanChange = useCallback((sessionId: string, plan: Plan | null) => {
-    setDockedPlan((previous) => {
-      if (!plan) {
-        if (previous && previous.sessionId !== sessionId) return previous;
-        if (previous?.sessionId === sessionId && previous.plan === null) return previous;
-        return { sessionId, plan: null };
-      }
-      if (previous && previous.sessionId === sessionId && samePlan(previous.plan, plan)) return previous;
-      return { sessionId, plan };
-    });
-  }, []);
+  const [dockedPlan, setDockedPlan] = useState<{
+    sessionId: string;
+    plan: Plan | null;
+    clearedSession?: boolean;
+  } | null>(null);
+  const [planOpenPrefState, setPlanOpenPrefState] = useState<{
+    convId: string;
+    pref: PlanOpenPref | null;
+  }>(() => ({ convId: conversationId, pref: getPlanOpenPref(conversationId) }));
+  const [planDismissedKeyState, setPlanDismissedKeyState] = useState<{
+    convId: string;
+    key: string | null;
+  }>(() => ({ convId: conversationId, key: getPlanDismissedKey(conversationId) }));
+  const planOpenPref =
+    planOpenPrefState.convId === conversationId
+      ? planOpenPrefState.pref
+      : getPlanOpenPref(conversationId);
+  const planDismissedKey =
+    planDismissedKeyState.convId === conversationId
+      ? planDismissedKeyState.key
+      : getPlanDismissedKey(conversationId);
+  const handleLivePlanChange = useCallback(
+    (sessionId: string, plan: Plan | null, meta?: { clearedSession?: boolean }) => {
+      const clearedSession = meta?.clearedSession === true;
+      setDockedPlan((previous) => {
+        if (!plan && !clearedSession) {
+          if (!previous || previous.sessionId !== sessionId) return previous;
+          return null;
+        }
+        if (
+          previous &&
+          previous.sessionId === sessionId &&
+          previous.clearedSession === clearedSession &&
+          samePlan(previous.plan, plan)
+        ) {
+          return previous;
+        }
+        return { sessionId, plan, ...(clearedSession ? { clearedSession: true } : {}) };
+      });
+    },
+    [],
+  );
 
   const lastTurnCount = useRef(0);
   const restoreScroll = useRef<{ height: number; top: number } | null>(null);
@@ -3389,7 +3434,7 @@ export function ConversationDetail({
   /** Shows a message at once; `turnId` is the turn it will become. */
   const showPendingMessage = (
     targetId: string,
-    turn: { turnId: string; calls?: CallSegmentSource[] },
+    turn: { turnId: string; calls?: CallSegmentSource[]; contextReset?: boolean },
     text: string,
     attachmentCount: number,
     sentAttachments?: ChatAttachment[],
@@ -3433,7 +3478,7 @@ export function ConversationDetail({
     if (submittedAt !== undefined) markSendClick(id,submittedAt);
     sentHere.current = id;
     const baselineTurnIds = [...latestTurnIdsRef.current];
-    const pendingKey = showPendingMessage(target.id, { turnId: id, calls: named?.calls }, text, attachmentIds.length, sentAttachments);
+    const pendingKey = showPendingMessage(target.id, { turnId: id, calls: named?.calls, contextReset: newContext }, text, attachmentIds.length, sentAttachments);
     // The Host resolves the turn's extensions itself: changes apply from this turn on, and one
     // that is not ready yet is skipped rather than blocking the message.
     const sent = await action.run('send', async () => {
@@ -3534,7 +3579,26 @@ export function ConversationDetail({
         const overflow=previous.rows.slice(0,previous.rows.length-PAGE+1);
         setOlder(old=>[...old,...overflow.filter(turn=>!old.some(x=>x.id===turn.id))]);
       }
-      messagesLast.current={scope:messageScope,rows:[...previous.rows,sent.turn].slice(-PAGE)};
+      const combinedRows = [...previous.rows, sent.turn];
+      let nextRows = combinedRows.slice(-PAGE);
+      const droppedCount = combinedRows.length - nextRows.length;
+      if (droppedCount > 0 && nextRows.length > 0 && !nextRows[0]!.context_reset) {
+        const carried = seedSessionPlanBeforeTurn(
+          combinedRows.map((row) => ({
+            id: row.id,
+            sessionId: row.session?.id ?? null,
+            contextReset: !!row.context_reset,
+            plan: row.assistant_output?.plan ?? null,
+            carriedSessionPlan: row.carried_session_plan ?? null,
+          })),
+          droppedCount,
+          combinedRows[0]?.carried_session_plan ?? null,
+        );
+        if (carried) {
+          nextRows = [{ ...nextRows[0]!, carried_session_plan: carried }, ...nextRows.slice(1)];
+        }
+      }
+      messagesLast.current={scope:messageScope,rows:nextRows};
       submittedTail.current={scope:messageScope,id};
       reloadMessagesTail(true);
       refreshAfterDispatch();
@@ -3783,35 +3847,73 @@ export function ConversationDetail({
       footer: nativeMenuHint(),
     }, { origin: log });
   };
-  // A report may arrive while the dispatch plan is still running. Never
-  // revive a historical plan from an unrelated turn or another Swarm.
-  const dockedPlanTurn = (() => {
-    if (!planLive || editing || !latestVisibleTurn) return null;
-    if (active) return ACTIVE.has(latestVisibleTurn.status) ? latestVisibleTurn : null;
-    const swarmId = swarmHostId ?? c.swarm_activity?.swarm_id;
-    if (!swarmId) return null;
-    for (let i = visibleTurns.length - 1; i >= 0; i--) {
-      const turn = visibleTurns[i]!;
-      const meta = turnSwarmMeta(turn);
-      if (!meta || meta.swarm_id !== swarmId) break;
-      if (
-        turn.session &&
-        (turn.assistant_output?.plan ||
-          getCachedPlan(turn.session.id) ||
-          (dockedPlan?.sessionId === turn.session.id && dockedPlan.plan))
-      ) {
-        return turn;
-      }
-      if (meta.phase === 'dispatch') break;
-    }
-    return null;
-  })();
-  const dockedPlanSessionId = dockedPlanTurn?.session?.id ?? null;
+  const activeSwarmId = swarmHostId ?? c.swarm_activity?.swarm_id ?? null;
   const showPendingSend =
     !!pendingSend &&
     pendingSend.conversationId === c.id &&
     !editing &&
     !turns.some((turn) => turn.id === pendingSend.turnId);
+  const planTurnInputs = useMemo<ConversationPlanTurnInput[]>(() => {
+    const list: ConversationPlanTurnInput[] = visibleTurns.map((turn) => {
+      const meta = turnSwarmMeta(turn);
+      const turnRunning = ACTIVE.has(turn.status);
+      const cached = turn.session ? getCachedPlan(turn.session.id) : undefined;
+      return {
+        id: turn.id,
+        sessionId: turn.session?.id ?? null,
+        contextReset: !!turn.context_reset,
+        plan: turn.assistant_output?.plan ?? cached ?? null,
+        carriedSessionPlan: turn.carried_session_plan ?? null,
+        active: turnRunning,
+        interrupted:
+          !turnRunning &&
+          (turn.status === 'failed' ||
+            turn.status === 'cancelled' ||
+            turn.status === 'unknown' ||
+            !!turn.error),
+        swarmId: meta?.swarm_id ?? null,
+        swarmPhase: meta?.phase ?? null,
+      };
+    });
+    if (showPendingSend && pendingSend) {
+      list.push({
+        id: pendingSend.turnId ?? pendingSend.key,
+        sessionId: null,
+        contextReset: !!pendingSend.contextReset,
+        active: true,
+      });
+    }
+    return list;
+  }, [visibleTurns, showPendingSend, pendingSend]);
+  const initialSessionPlanSeed = visibleTurns[0]?.carried_session_plan ?? null;
+  const turnSeedPlans = useMemo(
+    () => computeTurnSeedPlans(planTurnInputs, initialSessionPlanSeed),
+    [planTurnInputs, initialSessionPlanSeed],
+  );
+  const resolvedDockPlan = useMemo(() => {
+    if (editing || !planTurnInputs.length) return null;
+    return resolveConversationPlan(planTurnInputs, {
+      active: active || showPendingSend,
+      swarmLive: planLive && !active,
+      activeSwarmId,
+      liveOverlay: dockedPlan,
+      initialSeedPlan: initialSessionPlanSeed,
+    });
+  }, [editing, planTurnInputs, active, showPendingSend, planLive, activeSwarmId, dockedPlan, initialSessionPlanSeed]);
+  const effectivePlanOpen =
+    planOpenPref && (!planOpenPref.whileLive || !!resolvedDockPlan?.live)
+      ? planOpenPref.open
+      : null;
+  const handlePlanOpenChange = useCallback(
+    (nextOpen: boolean) => {
+      const nextPref: PlanOpenPref = { open: nextOpen, whileLive: !!resolvedDockPlan?.live };
+      setPlanOpenPref(conversationId, nextPref);
+      setPlanOpenPrefState({ convId: conversationId, pref: nextPref });
+    },
+    [conversationId, resolvedDockPlan?.live],
+  );
+  const activeSwarmPlanSessionId =
+    planLive && !active ? (resolvedDockPlan?.sessionId ?? null) : null;
   const visiblePendingSwarmSends = editing
     ? []
     : pendingSwarmSends.filter((item) => item.conversationId === c.id);
@@ -4614,9 +4716,14 @@ export function ConversationDetail({
                             !!turn.error),
                         startedAt: turn.timing?.accepted_at ?? turn.timing?.started_at ?? turn.created_at,
                         activity: { phase: activity.phase, label: spinnerActivityLabel, stage: activity.stage, transport: activity.transport },
-                        dockPlan: !!turn.session && turn.session.id === dockedPlanSessionId,
+                        dockPlan: true,
                         initialPlan: turn.assistant_output?.plan ?? null,
-                        onPlanChange: handleLivePlanChange,
+                        seedPlan: turnSeedPlans[index] ?? null,
+                        onPlanChange:
+                          (running && index === visibleTurns.length - 1) ||
+                          turn.session.id === activeSwarmPlanSessionId
+                            ? handleLivePlanChange
+                            : undefined,
                         refreshing: messagesReadFor !== messageScope && !messages.error,
                       } : undefined}
                       renderInput={item => renderInterjections([item])}
@@ -4883,16 +4990,30 @@ export function ConversationDetail({
       <div ref={chatFoot} className="chat-foot">
         <div className="chat-column stack">
           {(() => {
-            if (!dockedPlanSessionId) return null;
-            const cached = getCachedPlan(dockedPlanSessionId);
-            const resolvedPlan =
-              dockedPlan?.sessionId === dockedPlanSessionId
-                ? dockedPlan.plan
-                : (dockedPlanTurn?.assistant_output?.plan ?? cached ?? null);
-            if (!resolvedPlan) return null;
+            if (!resolvedDockPlan) return null;
+            const sig = planSignature(resolvedDockPlan.sessionId, resolvedDockPlan.plan);
+            if (!resolvedDockPlan.live && planDismissedKey === sig) return null;
             return (
               <div className="chat-plan-dock">
-                <PlanCard key={dockedPlanSessionId} plan={resolvedPlan} live={planLive} docked />
+                <PlanCard
+                  key={conversationId}
+                  plan={resolvedDockPlan.plan}
+                  live={resolvedDockPlan.live}
+                  interrupted={resolvedDockPlan.interrupted}
+                  docked
+                  open={effectivePlanOpen}
+                  onOpenChange={handlePlanOpenChange}
+                  onDismiss={
+                    !resolvedDockPlan.live
+                      ? () => {
+                          setPlanDismissedKey(conversationId, sig);
+                          setPlanDismissedKeyState({ convId: conversationId, key: sig });
+                          setPlanOpenPref(conversationId, null);
+                          setPlanOpenPrefState({ convId: conversationId, pref: null });
+                        }
+                      : undefined
+                  }
+                />
               </div>
             );
           })()}

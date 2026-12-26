@@ -1,6 +1,7 @@
 /*
- * The agent's checklist (TodoWrite / Codex plan). Quiet like the steps around it: the only
- * colour is the accent on the item being worked on and on finished ticks.
+ * The agent's task checklist (Claude Task* / TodoWrite, Antigravity update_steps, Codex plan).
+ * Quiet like the steps around it: the only colour marks active work, finished ticks,
+ * interrupted pauses, and failed steps.
  */
 .turn-plan {
   min-width: 0;
@@ -8,7 +9,7 @@
   border-radius: var(--r-m, 10px);
   background: var(--paper);
 }
-/* CCD-style live plan tray docked directly above the composer so the reader can follow progress at all times. */
+/* Live & session task tray docked directly above the composer so the reader can follow progress at all times. */
 .chat-plan-dock {
   min-width: 0;
   margin-bottom: -4px;
@@ -31,6 +32,11 @@
   scrollbar-width: thin;
   padding-right: 2px;
 }
+.turn-plan-head-row {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
 .turn-plan-head-mark {
   display: inline-flex;
   align-items: center;
@@ -45,6 +51,8 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  flex: 1;
+  min-width: 0;
   width: 100%;
   padding: 9px 12px 9px 10px;
   border: 0;
@@ -61,6 +69,29 @@
 .turn-plan-head:focus-visible {
   outline: 2px solid var(--persimmon);
   outline-offset: 2px;
+}
+.turn-plan-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-inline-end: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.turn-plan-dismiss:hover {
+  background: var(--paper-2);
+  color: var(--ink);
+}
+.turn-plan-dismiss:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: 1px;
 }
 .turn-plan-chev {
   flex: none;
@@ -91,12 +122,19 @@
   background: var(--saffron-tint);
   color: var(--saffron-ink);
 }
+.turn-plan-state[data-tone='failed'] {
+  background: color-mix(in srgb, var(--brick, #d0393e) 14%, transparent);
+  color: var(--brick, #d0393e);
+}
 .turn-plan-state[data-tone='incomplete'] {
   background: var(--paper-2);
   color: var(--ink-3);
 }
 .turn-plan[data-state='interrupted'] {
   border-color: color-mix(in srgb, var(--saffron) 28%, var(--line));
+}
+.turn-plan[data-state='failed'] {
+  border-color: color-mix(in srgb, var(--brick, #d0393e) 30%, var(--line));
 }
 .turn-plan-body {
   padding: 0 12px 10px 12px;
@@ -131,9 +169,19 @@
 .turn-plan-item[data-status='pending'] .turn-plan-text {
   color: var(--ink-2);
 }
+.turn-plan-item[data-blocked='1'] .turn-plan-text {
+  color: var(--ink-3);
+}
 .turn-plan-item[data-status='completed'] .turn-plan-text {
   color: var(--ink-3);
   text-decoration-color: currentColor;
+}
+.turn-plan-item[data-status='skipped'] .turn-plan-text {
+  color: var(--ink-3);
+  text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
+}
+.turn-plan-item[data-status='failed'] .turn-plan-text {
+  color: var(--ink);
 }
 .turn-plan-item[data-status='interrupted'] .turn-plan-text {
   color: var(--ink-2);
@@ -148,7 +196,17 @@
   font-size: 11px;
   font-weight: 500;
   line-height: 1.6;
+  text-decoration: none;
   vertical-align: 1px;
+}
+.turn-plan-item-tag[data-tone='skipped'],
+.turn-plan-item-tag[data-tone='blocked'] {
+  background: var(--paper-2);
+  color: var(--ink-3);
+}
+.turn-plan-item-tag[data-tone='failed'] {
+  background: color-mix(in srgb, var(--brick, #d0393e) 14%, transparent);
+  color: var(--brick, #d0393e);
 }
 
 /* The mark sits on the first text line. */
@@ -181,6 +239,20 @@
   stroke-linecap: round;
   opacity: 0;
 }
+.turn-plan-skip {
+  fill: none;
+  stroke: var(--ink-3);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.turn-plan-fail {
+  fill: none;
+  stroke: var(--brick, #d0393e);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  opacity: 0;
+}
 .turn-plan-item[data-status='in_progress'] .turn-plan-ring,
 .turn-plan-head-mark[data-status='in_progress'] .turn-plan-ring {
   stroke: var(--persimmon);
@@ -196,6 +268,28 @@
 }
 .turn-plan-item[data-status='interrupted'] .turn-plan-pause,
 .turn-plan-head-mark[data-status='interrupted'] .turn-plan-pause {
+  opacity: 1;
+}
+.turn-plan-item[data-status='skipped'] .turn-plan-ring,
+.turn-plan-head-mark[data-status='skipped'] .turn-plan-ring {
+  fill: var(--paper-2);
+  stroke: var(--line-2, var(--line-strong, var(--ink-3)));
+  stroke-width: 1.25;
+  stroke-dasharray: none;
+}
+.turn-plan-item[data-status='skipped'] .turn-plan-skip,
+.turn-plan-head-mark[data-status='skipped'] .turn-plan-skip {
+  opacity: 1;
+}
+.turn-plan-item[data-status='failed'] .turn-plan-ring,
+.turn-plan-head-mark[data-status='failed'] .turn-plan-ring {
+  fill: color-mix(in srgb, var(--brick, #d0393e) 12%, transparent);
+  stroke: var(--brick, #d0393e);
+  stroke-width: 1.35;
+  stroke-dasharray: none;
+}
+.turn-plan-item[data-status='failed'] .turn-plan-fail,
+.turn-plan-head-mark[data-status='failed'] .turn-plan-fail {
   opacity: 1;
 }
 .turn-plan-item[data-status='completed'] .turn-plan-ring,

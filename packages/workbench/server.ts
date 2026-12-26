@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { z } from 'zod';
 import { CrossnodeError, fail, publicError } from '../contracts/src/index.ts';
+import { seedSessionPlanBeforeTurn } from '../contracts/src/plan.ts';
 import { markRequestRejected } from '../contracts/src/request-outcome.ts';
 import { canonical, hash } from '../p0-host/src/hash.ts';
 import { attachmentTransportLimits } from '../agent-host/src/image-input.ts';
@@ -105,7 +106,23 @@ function initialTurns(
     remaining -= length;
     first--;
   }
-  const tail = rows.slice(first);
+  let tail = rows.slice(first);
+  if (first > 0 && tail.length > 0 && !tail[0]!.context_reset) {
+    const carried = seedSessionPlanBeforeTurn(
+      rows.map((row) => ({
+        id: row.id,
+        sessionId: row.session?.id ?? null,
+        contextReset: !!row.context_reset,
+        plan: row.assistant_output?.plan ?? null,
+        carriedSessionPlan: row.carried_session_plan ?? null,
+      })),
+      first,
+      rows[0]?.carried_session_plan ?? null,
+    );
+    if (carried) {
+      tail = [{ ...tail[0]!, carried_session_plan: carried }, ...tail.slice(1)];
+    }
+  }
   if (open && total === tail.length) return { messages: tail };
   const latest = rows.at(-1);
   const excerpt = !tail.length && latest && !latest.goal && !latest.swarm

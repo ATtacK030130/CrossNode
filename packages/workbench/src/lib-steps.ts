@@ -1,4 +1,5 @@
 import { createTwoFilesPatch, parsePatch } from 'diff';
+import { isAntigravityChecklistTool, isClaudeChecklistTool } from '../../contracts/src/plan.ts';
 // Operation rows read in English regardless of the app language; see `opT`.
 import { opT as tr, inLocale, useLocale } from './lib-i18n.ts';
 import { codexContextUnreadable } from '../../agent-host/src/codex-native-error.ts';
@@ -1045,6 +1046,8 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const name = rawName.replace(/^(?:mcp_crossnode_|mcp__crossnode__|crossnode_)/, '');
         // ask_question is surfaced through Crossnode's interactive UserQuestionCard, not as an opaque step.
         if (name === 'ask_question' || name === 'Run ask_question') continue;
+        // Antigravity update_steps drives the execution plan tray (lib-plan.ts).
+        if (provider === 'antigravity' && isAntigravityChecklistTool(name)) continue;
         const input = wrapped ? wrapped.input : isRec(merged.rawInput) && isRec(merged.args)
           ? { ...merged.args, ...merged.rawInput } : merged.rawInput ?? merged.args;
         const step = addTool(callId, name, input);
@@ -1156,9 +1159,9 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const messageId = str(native.message?.id);
         content.forEach((block: unknown, index: number) => {
           if (!isRec(block)) return;
-          // TodoWrite is shown as the agent's plan (lib-plan.ts); AskUserQuestion is surfaced
-          // through Crossnode's interactive UserQuestionCard rather than as a raw JSON tool step.
-          if (block.type === 'tool_use' && block.name !== 'TodoWrite' && block.name !== 'AskUserQuestion')
+          // Checklist tools (TaskCreate/TaskUpdate/TaskList/TaskGet and TodoWrite) drive the plan tray (lib-plan.ts);
+          // AskUserQuestion is surfaced through Crossnode's interactive UserQuestionCard rather than as a raw JSON tool step.
+          if (block.type === 'tool_use' && !isClaudeChecklistTool(block.name) && block.name !== 'AskUserQuestion')
             addTool(str(block.id) || id + '-' + index, str(block.name), block.input);
           if (block.type === 'thinking' && str(block.thinking).trim()) {
             const text = clip(str(block.thinking).trim());

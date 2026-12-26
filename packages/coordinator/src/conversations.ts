@@ -31,6 +31,7 @@ import type { ConversationTiming } from './conversation-timing.ts';
 import { Artifacts } from './artifacts.ts';
 import { AssistantOutputStore } from './assistant-output-store.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
+import { foldSessionPlan, type Plan } from '../../contracts/src/plan.ts';
 import { ConversationBranches } from './conversation-branches.ts';
 import { ConversationForks, forkTitle, type MaterializedFork } from './conversation-forks.ts';
 import { interruptedFork } from './session-fork.ts';
@@ -189,6 +190,8 @@ export interface ConversationTurn {
   assistant_text: string;
   input_anchors: Array<{ id: string; offset: number; text?: string }>;
   assistant_output?: AssistantOutput;
+  /** Unfinished session-scoped task list carried across a pagination boundary into the first visible turn. */
+  carried_session_plan?: Plan;
   status: string;
   created_at: string;
   updated_at: string;
@@ -651,7 +654,7 @@ export class Conversations {
   private pathRows(id: string, summary = false): Row[] {
     const select = summary
       ? `SELECT t.id,t.conversation_id,t.sequence,t.status,t.context_reset,t.created_at,t.updated_at,t.dsh_control_state_json,
-          s.id AS session_id,s.status AS session_status,s.updated_at AS session_updated_at
+          s.id AS session_id,s.provider AS session_provider,s.status AS session_status,s.updated_at AS session_updated_at
         FROM conversation_turns t LEFT JOIN agent_sessions s ON s.id=t.id`
       : 'SELECT t.* FROM conversation_turns t';
     const rows = this.selectPathRows(id, select);
@@ -3218,10 +3221,73 @@ export class Conversations {
         return { ...turn, changes_summary: summary };
       });
     };
+    const attachSessionPlans = (
+      turns: ConversationTurn[],
+      visiblePath: Row[],
+      sliceStart: number,
+    ): ConversationTurn[] => {
+      if (!turns.length) return turns;
+      const sliceEnd = Math.min(visiblePath.length, sliceStart + turns.length);
+      let resetIndex = 0;
+      for (let i = sliceStart; i >= 0; i--) {
+        if (visiblePath[i]?.context_reset) {
+          resetIndex = i;
+          break;
+        }
+      }
+      const hasClaude =
+        visiblePath.slice(resetIndex, sliceEnd).some((row) => String(row.session_provider ?? '') === 'claude') ||
+        turns.some((turn) => turn.session?.provider === 'claude' || turn.assistant_output?.plan?.scope === 'session');
+      if (!hasClaude) return turns;
+
+      let sessionPlan: Plan | null = null;
+      for (let i = resetIndex; i < sliceStart; i++) {
+        const row = visiblePath[i]!;
+        if (row.context_reset) sessionPlan = null;
+        const raw = this.assistantOutputs.readPlan(
+          String(row.id),
+          String(row.session_status ?? row.status),
+        );
+        if (!raw) continue;
+        sessionPlan = raw.scope === 'session' ? foldSessionPlan(sessionPlan, raw) : null;
+      }
+
+      const carriedSeed = sessionPlan && !turns[0]!.context_reset ? sessionPlan : null;
+      return turns.map((turn, index) => {
+        if (turn.context_reset) sessionPlan = null;
+        let nextTurn = turn;
+        const raw = turn.assistant_output?.plan;
+        if (raw) {
+          if (raw.scope === 'session') {
+            sessionPlan = foldSessionPlan(sessionPlan, raw);
+            const resolvedPlan: Plan = sessionPlan
+              ? { ...sessionPlan, sequence: raw.sequence }
+              : { id: raw.id, sequence: raw.sequence, items: [], scope: 'session', mutations: [{ op: 'sync', items: [] }] };
+            nextTurn = {
+              ...nextTurn,
+              assistant_output: {
+                ...turn.assistant_output!,
+                plan: resolvedPlan,
+              },
+            };
+          } else {
+            sessionPlan = null;
+          }
+        }
+        if (index === 0 && carriedSeed) {
+          nextTurn = { ...nextTurn, carried_session_plan: carriedSeed };
+        }
+        return nextTurn;
+      });
+    };
     if (turn_id) {
       const owned = this.db.prepare('SELECT id FROM conversation_turns WHERE id=? AND conversation_id=?')
         .get(turn_id, conversation_id);
-      return owned ? attachChanges([this.getTurn(turn_id)]) : [];
+      if (!owned) return [];
+      const path = this.pathRows(conversation_id, true);
+      const turnIndex = path.findIndex((row) => String(row.id) === turn_id);
+      const turns = attachChanges([this.getTurn(turn_id)], path);
+      return turnIndex >= 0 ? attachSessionPlans(turns, path, turnIndex) : turns;
     }
     const path = this.pathRows(conversation_id, true);
     let cursor = path.length;
@@ -3230,9 +3296,10 @@ export class Conversations {
       if (cursor < 0)
         fail('SCOPE_DENIED', 'Message cursor does not belong to this conversation version.');
     }
-    return attachChanges(
+    const sliceStart = Math.max(0, cursor - limit);
+    const turns = attachChanges(
       path
-        .slice(Math.max(0, cursor - limit), cursor)
+        .slice(sliceStart, cursor)
         .map((row) => {
           const turnId = String(row.id);
           const effectiveStatus = String(row.session_status ?? row.status);
@@ -3244,6 +3311,7 @@ export class Conversations {
         }),
       path,
     );
+    return attachSessionPlans(turns, path, sliceStart);
   }
   isBusy(projectId?: string) {
     return (

@@ -5,8 +5,13 @@ import type {
   AsyncUserInputQuestion,
   ReplyImageSnapshot,
 } from '../../contracts/src/assistant-output.ts';
-import type { Plan } from '../../contracts/src/plan.ts';
-import { applyPlanUpdate, extractPlanUpdate, sanitizePlan } from '../../contracts/src/plan.ts';
+import type { Plan, PlanReducerState } from '../../contracts/src/plan.ts';
+import {
+  hasPlanPayload,
+  reducePlanEvent,
+  sanitizePlan,
+  sanitizePlanReducerState,
+} from '../../contracts/src/plan.ts';
 import { z } from 'zod';
 import {nativeAgentSourceSchema} from '../../contracts/src/native-subagents.ts';
 import {codexNativeGoalStateSchema,codexNativeGoalResultSchema} from '../../contracts/src/codex-native-goal.ts';
@@ -161,6 +166,7 @@ export interface AssistantOutputProjection extends AssistantOutput {
   terminated: boolean;
   image_terminal_status?: ImageTerminalStatus;
   plan?: Plan;
+  plan_reducer?: PlanReducerState;
   retired_ids: string[];
   claude_session_id?: string;
   claude_retracted_uuids?: string[];
@@ -237,8 +243,17 @@ function initial(provider: Provider, current: unknown): AssistantOutputProjectio
   if (images.length) state.images = images;
   const replyImages = validatedReplyImages(old.reply_images);
   if (replyImages.length) state.reply_images = replyImages;
-  const plan = sanitizePlan(old.plan);
-  if (plan) state.plan = plan;
+  const planReducer = sanitizePlanReducerState(old.plan_reducer);
+  if (planReducer) {
+    state.plan_reducer = planReducer;
+    if (planReducer.plan) state.plan = planReducer.plan;
+  } else {
+    const plan = sanitizePlan(old.plan);
+    if (plan) {
+      state.plan = plan;
+      state.plan_reducer = { plan };
+    }
+  }
   const terminalStatus = imageTerminalStatus(old.image_terminal_status);
   if (terminalStatus) {
     state.image_terminal_status = terminalStatus;
@@ -1599,14 +1614,15 @@ export function projectAssistantOutput(
     recoveredClaudeOutput(state, payload);
   } else if (!state.terminated) {
     if (record(payload.native)) {
-      const planUpdate = extractPlanUpdate(provider, payload.native);
-      if (planUpdate) {
-        state.plan = applyPlanUpdate(
-          state.plan,
-          integer(payload.event_seq) ? payload.event_seq : 0,
-          planUpdate,
-        );
-      }
+      const nextPlanState = reducePlanEvent(
+        state.plan_reducer ?? (state.plan ? { plan: state.plan } : undefined),
+        provider,
+        integer(payload.event_seq) ? payload.event_seq : 0,
+        payload.native,
+      );
+      state.plan_reducer = nextPlanState;
+      if (nextPlanState.plan) state.plan = nextPlanState.plan;
+      else delete state.plan;
       if (payload.native.method === 'crossnode/interjectionProgress' &&
         payload.native.params?.state === 'started')
         anchorInput(state, payload.native.params.native_message_id ?? payload.native.params.id);
@@ -1662,6 +1678,6 @@ export function assistantOutputView(current: AssistantOutputProjection): Assista
     } : {}),
     ...(images.length ? { images } : {}),
     ...(replyImages.length ? { reply_images: replyImages } : {}),
-    ...(plan?.items.length ? { plan } : {}),
+    ...(hasPlanPayload(plan) ? { plan } : {}),
   };
 }

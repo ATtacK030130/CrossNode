@@ -1,6 +1,7 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
+import { hasPlanPayload, sanitizePlan, type Plan } from '../../contracts/src/plan.ts';
 import { assistantOutputView, projectAssistantOutput } from './assistant-output.ts';
 import type { AssistantOutputProjection } from './assistant-output.ts';
 
@@ -11,10 +12,12 @@ type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode'
 // Claude 10 preserves text when a later per-block snapshot carries only non-text blocks.
 // Version 11 (Claude, Codex, Antigravity) materializes execution plans in assistant_output.plan;
 // Version 12 (Codex) preserves async delivery and structured questions on `request_user_input_async` items;
+// Version 13 (Claude, Codex, Antigravity, Grok) adds incremental Claude TaskCreate/TaskUpdate/TaskList/TaskGet
+// session plans, Antigravity update_steps + 5 statuses (done/skipped/failed), and ACP replay filtering;
 // DSH has no checklist plans and stays on version 9 to avoid unnecessary cache invalidation.
 const DSH_CACHE_VERSION = 9;
-const PLAN_CACHE_VERSION = 11;
-const CODEX_CACHE_VERSION = 12;
+const PLAN_CACHE_VERSION = 13;
+const CODEX_CACHE_VERSION = 13;
 const PAGE_SIZE = 4096;
 const LEGACY_CHARACTERS = 200_000;
 const active = new Set(['accepted', 'preparing', 'running', 'starting', 'queued', 'cancelling']);
@@ -53,6 +56,13 @@ export function legacyAssistantOutput(text: string, status: string, truncated = 
 }
 
 const MEM_CACHE_MAX = 64;
+const PLAN_MEM_CACHE_MAX = 2048;
+interface PlanMemCacheEntry {
+  provider: Provider;
+  cacheVersion: number;
+  cursor: number;
+  plan: Plan | null;
+}
 interface MemCacheEntry {
   provider: Provider;
   cacheVersion: number;
@@ -70,8 +80,12 @@ interface MemCacheEntry {
 export class AssistantOutputStore {
   private readonly db: DatabaseSync;
   private readonly memCache = new Map<string, MemCacheEntry>();
+  private readonly planCache = new Map<string, PlanMemCacheEntry>();
   private provider?: StatementSync;
   private cachedView?: StatementSync;
+  private cachedPlanMeta?: StatementSync;
+  private cachedPlanJson?: StatementSync;
+  private hasNewerEvent?: StatementSync;
   private eventsAfter?: StatementSync;
   private saveView?: StatementSync;
   constructor(db: DatabaseSync) {
@@ -89,6 +103,87 @@ export class AssistantOutputStore {
       if (oldest !== undefined) this.memCache.delete(oldest);
     }
     this.memCache.set(sessionId, entry);
+    const sanitized = sanitizePlan(entry.projection.plan);
+    this.cachePlan(sessionId, {
+      provider: entry.provider,
+      cacheVersion: entry.cacheVersion,
+      cursor: entry.cursor,
+      plan: hasPlanPayload(sanitized) ? sanitized : null,
+    });
+  }
+
+  private cachePlan(sessionId: string, entry: PlanMemCacheEntry) {
+    if (this.planCache.has(sessionId)) this.planCache.delete(sessionId);
+    else if (this.planCache.size >= PLAN_MEM_CACHE_MAX) {
+      const oldest = this.planCache.keys().next().value;
+      if (oldest !== undefined) this.planCache.delete(oldest);
+    }
+    this.planCache.set(sessionId, entry);
+  }
+
+  /**
+   * Lightweight plan-only read used for cross-turn session plan folding.
+   * Reads only metadata / `$.plan` JSON without deserializing full reply text or thrashing `memCache`.
+   */
+  readPlan(sessionId: string, status: string): Plan | null {
+    const provider = (this.provider ??= this.db.prepare('SELECT provider FROM agent_sessions WHERE id=?')).get(sessionId)?.provider;
+    if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity' && provider !== 'grok')
+      return null;
+    const cacheVersion = provider === 'codex' ? CODEX_CACHE_VERSION : PLAN_CACHE_VERSION;
+    const meta = (this.cachedPlanMeta ??= this.db.prepare(
+      'SELECT provider,cache_version,event_cursor,incomplete FROM assistant_output_views WHERE session_id=?',
+    )).get(sessionId);
+
+    if (
+      meta &&
+      meta.provider === provider &&
+      meta.cache_version === cacheVersion &&
+      Number(meta.incomplete) === 0
+    ) {
+      const dbCursor = Number(meta.event_cursor);
+      const newer = (this.hasNewerEvent ??= this.db.prepare(
+        'SELECT 1 FROM session_events WHERE session_id=? AND seq>? LIMIT 1',
+      )).get(sessionId, dbCursor);
+      if (!newer) {
+        const hit = this.planCache.get(sessionId);
+        if (
+          hit &&
+          hit.provider === provider &&
+          hit.cacheVersion === cacheVersion &&
+          hit.cursor === dbCursor
+        ) {
+          return hit.plan;
+        }
+        const row = (this.cachedPlanJson ??= this.db.prepare(
+          "SELECT json_extract(projection_json, '$.plan') AS plan_json FROM assistant_output_views WHERE session_id=?",
+        )).get(sessionId);
+        let plan: Plan | null = null;
+        if (typeof row?.plan_json === 'string') {
+          try {
+            const parsed = sanitizePlan(JSON.parse(row.plan_json));
+            plan = hasPlanPayload(parsed) ? parsed : null;
+          } catch {
+            plan = null;
+          }
+        }
+        this.cachePlan(sessionId, { provider, cacheVersion, cursor: dbCursor, plan });
+        return plan;
+      }
+    } else if (!meta && !active.has(status)) {
+      const hasAny = (this.hasNewerEvent ??= this.db.prepare(
+        'SELECT 1 FROM session_events WHERE session_id=? AND seq>? LIMIT 1',
+      )).get(sessionId, 0);
+      if (!hasAny) {
+        const hit = this.planCache.get(sessionId);
+        if (hit && hit.provider === provider && hit.cacheVersion === cacheVersion && hit.cursor === 0) {
+          return hit.plan;
+        }
+        this.cachePlan(sessionId, { provider, cacheVersion, cursor: 0, plan: null });
+        return null;
+      }
+    }
+    const full = this.read(sessionId, status, '', false);
+    return full.plan ?? null;
   }
 
   read(sessionId: string, status: string, legacyText: string, truncated = false): AssistantOutput {

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { contextPolicy } from '../../contracts/src/context-policy.ts';
 import { fail } from '../../contracts/src/index.ts';
+import { CLAUDE_CHECKLIST_TOOLS } from '../../contracts/src/plan.ts';
 import {
   normalizeUsageLimitResetIso,
   parseClaudeLimitLine,
@@ -59,7 +60,7 @@ export function claudeLaunchSpec(options: {
     : [
         ...(options.swarm?.unattended ? [] : ['AskUserQuestion']),
         ...(options.webSearch === 'disabled' ? [] : ['WebSearch', 'WebFetch']),
-        'TodoWrite',
+        ...CLAUDE_CHECKLIST_TOOLS,
         // Without ToolSearch in a restricted --tools list the CLI loads every MCP schema up
         // front instead of deferring them (verified on CLI 2.1.340: 120 MCP tools cost ~36.8k
         // context tokens eagerly vs ~0 deferred). It only loads tool schemas; it runs nothing.
@@ -87,7 +88,7 @@ export function claudeLaunchSpec(options: {
     '--strict-mcp-config',
     '--mcp-config',
     options.mcpConfig,
-    // TodoWrite only records the agent's own checklist (shown as its plan); it touches no files.
+    // Checklist tools (TaskCreate/TaskUpdate/TaskList/TaskGet and legacy TodoWrite) only record the agent's own task list; they touch no project files.
     ...(native
       ? [
           ...(options.swarm ? ['--allowedTools', 'mcp__crossnode__*'] : []),
@@ -97,7 +98,7 @@ export function claudeLaunchSpec(options: {
     restrictedTools,
     '--allowedTools',
     options.connectionTest ? '' : 'mcp__crossnode__*',
-    ...(options.connectionTest ? [] : ['TodoWrite', 'ToolSearch']),
+    ...(options.connectionTest ? [] : [...CLAUDE_CHECKLIST_TOOLS, 'ToolSearch']),
     ...(options.connectionTest || options.webSearch === 'disabled'
       ? []
       : ['WebSearch', 'WebFetch']),

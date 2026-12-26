@@ -223,3 +223,14 @@ PreToolUse 仍是执行前的权限边界。仅在 `unverified_newer` 的活动�
 - **适配实现**。按 [ACP 会话配置选项](https://agentclientprotocol.com/protocol/v1/session-config-options) 展开一层模型和推理档位分组。计划模式的能力判断和发送共用模式选择逻辑。仅提供 `configOptions` 时使用实际通告的 `configId` 和字符串 `value`。双通告时，已验证版本沿用 `session/set_mode`，新版本优先使用模式选择器。未通告所选模式或切换回包显示其他模式时，不发送本轮消息。
 - **隔离单测**。`tests/antigravity-runtime.test.ts` 和 `tests/antigravity-model-catalog.test.ts` 覆盖版本后缀、插话阈值、账号、目录、计划模式往返与拒绝路径。`tests/acp-config-options.test.ts` 覆盖 Antigravity、Grok、MiniMax 共用的分组解析。
 - **真实 CLI**。Windows agy 1.5.27 隔离初始化通过。带预发布或构建后缀的新版本、仅通告模式选择器及分组目录的真实服务端均未实测。
+
+### 2026-12-26 补充 · 原生步骤清单 `update_steps` 实测与五态对齐
+
+- **本机实测**（Windows，`agy 1.5.32`，`agy acp` 真实模型回合）：
+  - Antigravity 调用内置 `update_steps` 时，ACP `session/update` 发送的是 `sessionUpdate: "tool_call"` 与 `sessionUpdate: "tool_call_update"`（`name: "update_steps"`，`title: "Run update_steps"`，`args.steps` / `rawInput.steps` 为 `[{ title, status }]`），而**不会**发出 `sessionUpdate: "plan"`；
+  - 实测状态值覆盖 `pending`、`in_progress`、`done`、`skipped`、`failed` 五态（并允许并行多条 `in_progress`）。
+- **Crossnode 适配**：
+  - `packages/contracts/src/plan.ts` 同时解析 Antigravity `update_steps` 工具帧与 ACP `sessionUpdate: "plan"`，过滤 `crossnode.replay === true` 的历史重放帧，并将 `PlanStatus` 扩展为 `pending | in_progress | completed | skipped | failed`（`done` 映射为 `completed`，`skipped` 计入已终结状态）；
+  - `lib-steps.ts`、`session-live-work.ts` 与 `session-recovery.ts` 同步隐藏 `update_steps` 步骤行并将其纳入无副作用只读白名单；
+  - 主会话中 `update_steps` 按当前请求生命周期展示在输入框上方托盘：运行中展开，结束后折叠为单行，新一轮发送时自动退场。
+

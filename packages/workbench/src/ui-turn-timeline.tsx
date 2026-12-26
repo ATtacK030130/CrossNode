@@ -1,6 +1,6 @@
 import { Fragment, cloneElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { SpinnerActivityLike } from './lib-agent-activity.ts';
-import { buildPlan, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
+import { buildPlanState, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
 import { compactions } from './lib-compaction.ts';
 import { buildSteps } from './lib-steps.ts';
 import { partsThrough, timelineSegments, type TimelineSegment } from './lib-turn-timeline.ts';
@@ -29,10 +29,12 @@ export type TurnExecution = {
   interrupted?: boolean;
   startedAt?: string | null;
   activity?: SpinnerActivityLike | null;
-  /** When true, lift the live plan card into the composer dock instead of rendering it inline. */
+  /** When true, lift the plan card into the composer dock instead of rendering it inline. */
   dockPlan?: boolean;
   initialPlan?: Plan | null;
-  onPlanChange?: (sessionId: string, plan: Plan | null) => void;
+  /** Prior session-scoped task list carried into this turn for incremental Claude Task* updates. */
+  seedPlan?: Plan | null;
+  onPlanChange?: (sessionId: string, plan: Plan | null, meta?: { clearedSession?: boolean }) => void;
   /** The reply text is what was remembered from the last visit; a fresh read is on its way. */
   refreshing?: boolean;
   /** Hide the live spinner's elapsed time when a surrounding header already shows it. */
@@ -55,7 +57,7 @@ const EMPTY_WORK: TimelineSegment = { kind: 'steps', id: 'live', steps: [] };
 /** A turn being opened waits this long for its operations, then shows the text it has. */
 const OPENING_LIMIT_MS = 3000;
 
-export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, starting = false, interrupted, startedAt, activity, dockPlan, initialPlan, onPlanChange, refreshing = false, hideElapsed },
+export const TurnTimeline = memo(function TurnTimeline({ element, parts, projectId, execution: { provider, sessionId, live, starting = false, interrupted, startedAt, activity, dockPlan, initialPlan, seedPlan, onPlanChange, refreshing = false, hideElapsed },
   renderInput, onQuestionChanged, onAsyncQuestionReply, memberName, renderCall }: {
   element: ReplyElement;
   parts: ReplyTimelinePart[];
@@ -92,19 +94,25 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const compacted = useMemo(() => compactions(provider, shownEvents ?? []), [provider, shownEvents]);
   const cachedPlan = getCachedPlan(sessionId);
   const fallbackPlan = initialPlan ?? cachedPlan ?? null;
-  const eventsPlan = useMemo(() => (events ? buildPlan(provider, events) : null), [events, provider]);
-  const plan =
-    eventsPlan ??
-    (!historyLoaded || truncated || (fallbackPlan !== null && lastSequence < fallbackPlan.sequence)
-      ? fallbackPlan
-      : null);
+  const eventsPlanState = useMemo(
+    () => (events ? buildPlanState(provider, events, seedPlan) : { plan: null, clearedSession: false }),
+    [events, provider, seedPlan],
+  );
+  const eventsPlan = eventsPlanState.plan;
+  const clearedSession = eventsPlanState.clearedSession;
+  const plan = clearedSession
+    ? null
+    : (eventsPlan ??
+      (!historyLoaded || truncated || (fallbackPlan !== null && lastSequence < fallbackPlan.sequence)
+        ? fallbackPlan
+        : null));
   useEffect(() => {
     if (plan) {
       setCachedPlan(sessionId, plan);
-    } else if (historyLoaded && !truncated && !initialPlan) {
+    } else if (clearedSession || (historyLoaded && !truncated && !initialPlan)) {
       setCachedPlan(sessionId, null);
     }
-  }, [sessionId, plan, historyLoaded, truncated, initialPlan]);
+  }, [sessionId, plan, clearedSession, historyLoaded, truncated, initialPlan]);
   // Do not splice the plan between tool steps or thinking blocks: keep contiguous operations
   // intact, dock the live plan above the composer when supported, and place non-docked plans
   // right before the final answer (or at the bottom of the turn's work).
@@ -116,9 +124,9 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   }, [parts, steps, compacted, live, before]);
   useEffect(() => {
     if (!dockPlan || !onPlanChange) return;
-    if (!plan && !historyLoaded) return;
-    onPlanChange(sessionId, plan);
-  }, [dockPlan, onPlanChange, sessionId, plan, historyLoaded]);
+    if (!plan && !clearedSession && !historyLoaded) return;
+    onPlanChange(sessionId, plan, clearedSession ? { clearedSession: true } : undefined);
+  }, [dockPlan, onPlanChange, sessionId, plan, clearedSession, historyLoaded]);
   useEffect(() => {
     if (!dockPlan || !onPlanChange) return;
     return () => onPlanChange(sessionId, null);

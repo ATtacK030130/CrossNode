@@ -6,7 +6,7 @@ const record = (value: unknown): Rec => value && typeof value === 'object' && !A
 const text = (value: unknown) => typeof value === 'string' ? value : '';
 
 /** Shown elsewhere (the question card, the plan), so they are not work of their own. */
-const NOT_WORK = /^(?:Run )?(?:AskUserQuestion|ask_question|ask_user_question|request_user_input|TodoWrite)$/;
+const NOT_WORK = /^(?:Run )?(?:AskUserQuestion|ask_question|ask_user_question|request_user_input|TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet|update_steps)$/;
 const ACP_KIND: Record<string, SessionActivityPhase> = {
   read: 'reading', search: 'searching', edit: 'editing', delete: 'editing', move: 'editing', execute: 'running_command', fetch: 'browsing',
 };

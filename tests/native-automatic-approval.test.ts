@@ -37,10 +37,18 @@ test('information requests and explicit plan mode transitions are not answered a
 });
 
 test('the agent checklist is allowed without an execution-grant round trip',async()=>{
- const bridge={call:async()=>{assert.fail('TodoWrite has no execution effect to authorize');}} as unknown as BridgeClient;
- const input={todos:[{content:'Read the timeline',status:'in_progress',activeForm:'Reading the timeline'}]};
- assert.deepEqual(await nativeApprovalBroker(bridge,'claude','execution-node',new AbortController().signal)({request_id:'todo',tool_name:'TodoWrite',input}),
-  {behavior:'allow',updatedInput:input});
+ const bridge={call:async()=>{assert.fail('Checklist tools have no execution effect to authorize');}} as unknown as BridgeClient;
+ const decide=nativeApprovalBroker(bridge,'claude','execution-node',new AbortController().signal);
+ const cases:[string,Record<string,unknown>][]=[
+  ['TodoWrite',{todos:[{content:'Read the timeline',status:'in_progress',activeForm:'Reading the timeline'}]}],
+  ['TaskCreate',{subject:'Implement parser',description:'Parse TaskCreate',activeForm:'Implementing parser'}],
+  ['TaskUpdate',{taskId:'1',status:'completed'}],
+  ['TaskList',{}],
+  ['TaskGet',{taskId:'1'}],
+ ];
+ for(const [tool_name,input] of cases){
+  assert.deepEqual(await decide({request_id:'check-'+tool_name,tool_name,input}),{behavior:'allow',updatedInput:input});
+ }
 });
 
 test('native control choices need no second confirmation and preserve selected sandbox and work-mode semantics',()=>{
