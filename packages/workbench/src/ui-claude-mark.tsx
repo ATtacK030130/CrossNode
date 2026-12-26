@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import { MarkMotion, type MarkState } from './lib-claude-mark.ts';
-import { clamp, onFrame } from './lib-motion.ts';
+import { clamp, mix, onFrame } from './lib-motion.ts';
 
 const NS = 'http://www.w3.org/2000/svg';
 const f = (value: number) => value.toFixed(3);
@@ -16,11 +16,12 @@ function createPainter(svg: SVGSVGElement) {
   const ink = make('path', { 'stroke-width': '1.3', opacity: '0.65' });
   const waves = [0, 1].map(() => make('circle', { cx: '10', cy: '10' }));
   const ring = make('circle', { cx: '10', cy: '10' });
+  const tear = make('path', { 'stroke-width': '0.6', fill: 'currentColor' });
   const vane = make('path', { 'stroke-width': '0.5', fill: 'currentColor' });
   const shaft = make('path', { 'stroke-width': '1.5' });
   const necks = NECKS.map(() => make('line'));
   const lines = [0, 1, 2, 3].map(() => make('line'));
-  svg.replaceChildren(ink, ...waves, ring, vane, shaft, ...necks, ...lines);
+  svg.replaceChildren(ink, ...waves, ring, vane, shaft, ...necks, ...lines, tear);
   const show = (node: SVGElement, on: boolean) => { node.style.display = on ? '' : 'none'; };
   const line = (node: SVGLineElement, x1: number, y1: number, x2: number, y2: number, width: number) => {
     node.setAttribute('x1', f(x1));
@@ -39,7 +40,7 @@ function createPainter(svg: SVGSVGElement) {
       const dx = half * Math.cos(angle), dy = half * Math.sin(angle);
       line(lines[i]!, b.x - dx, b.y - dy, b.x + dx, b.y + dy, width);
       show(lines[i]!, width >= 0.02);
-      return { x: b.x, y: b.y, r: width / 2, half };
+      return { x: b.x, y: b.y, r: width / 2, half, dx, dy };
     });
     // Neighbouring drops stay joined by a thinning neck for a moment, like liquid.
     NECKS.forEach(([a, b], i) => {
@@ -48,6 +49,18 @@ function createPainter(svg: SVGSVGElement) {
       show(necks[i]!, on);
       if (on) line(necks[i]!, p.x, p.y, q.x, q.y, 2 * Math.min(p.r, q.r) * joined * 0.92);
     });
+    // A water drop: the sides of the last body run up to a point, or while it still hangs, to what it hangs from.
+    const wet = seen[3]!, point = motion.extra.tear, r = wet.r - 0.3, root = Math.max(0, motion.extra.root - 0.3), long = r + point;
+    const drop = point > 0.06 && r > 0.3 && long > Math.abs(r - root) + 0.05;
+    show(tear, drop);
+    if (drop) {
+      const upright = wet.half > 0 ? Math.abs(wet.dy) / wet.half : 1, x = wet.x - Math.sign(wet.dy) * wet.dx * upright, y = wet.y - Math.abs(wet.dy);
+      const c = (r - root) / long, s = Math.sqrt(1 - c * c), hollow = 1 - clamp(root / r);
+      const top = [root * s, y - long - root * c] as const, foot = [r * s + 0.8 * Math.abs(wet.dx) * (1 - upright), y - r * c] as const;
+      const a = [mix(mix(top[0], foot[0], 0.4), 0, hollow), mix(top[1], foot[1], 0.4)] as const, b = [mix(foot[0], top[0], 0.42), mix(foot[1], top[1], 0.42)] as const;
+      const at = ([dx, dy]: readonly [number, number], k: number) => f(x + k * dx) + ' ' + f(dy);
+      tear.setAttribute('d', `M${at(top, 1)}C${at(a, 1)} ${at(b, 1)} ${at(foot, 1)}L${f(x)} ${f(y)}L${at(foot, -1)}C${at(b, -1)} ${at(a, -1)} ${at(top, -1)}Z`);
+    }
     const { ring: radius, quill, lean, bend, curl } = motion.extra;
     show(ring, radius > 1.4);
     ring.setAttribute('r', f(Math.max(0, radius)));

@@ -86,6 +86,12 @@ export function useLiveWork(sessionId?: string | null): LiveState | undefined {
   return useSyncExternalStore(subscribe, get, get);
 }
 
+/** The same without asking the Host: for what stands beside an open transcript. */
+export function useOpenLiveWork(sessionId?: string | null): LiveState | undefined {
+  const get = () => sessionId ? shown.get(sessionId)?.state : undefined;
+  return useSyncExternalStore(subscribe, get, get);
+}
+
 /** The live row of a transcript says what it shows, for as long as it shows it. */
 export function useShownLiveWork(sessionId: string | undefined, state: LiveState | undefined): void {
   const owner = useRef({}).current;

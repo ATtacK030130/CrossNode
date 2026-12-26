@@ -24,6 +24,9 @@ type Pose = {
   pen?: boolean;
   /** Ripples as [radius, line width]. */
   waves?: Array<readonly [number, number] | null>;
+  /** How far the last body is drawn up into the point of a water drop, and the radius of what it still hangs from. */
+  tear?: number;
+  root?: number;
 };
 
 const body = (x: number, y: number, w: number, angle = 0, half = 0): Body =>
@@ -32,6 +35,10 @@ const four = (make: (index: number) => Body) => [0, 1, 2, 3].map(make);
 
 const LINES = [1, 0.66, 0.88, 0.5, 0.8];
 const ROWS = [4.4, 10, 15.6];
+
+/** Half the length of each line of the page that is packed. */
+const PAGE = [6.8, 4.9, 6.2, 3.6];
+const smooth = (x: number) => 0.5 - 0.5 * Math.cos(Math.PI * x);
 
 const POSES: Record<MarkState, (t: number) => Pose> = {
   /* The star blooms arm by arm, drifts, winds up and folds; every second time it opens as a four-point glint first. */
@@ -127,20 +134,40 @@ const POSES: Record<MarkState, (t: number) => Pose> = {
     return { b: four(() => body(10, 10, 4.6 + 2.6 * hit - 1.2 * bump(u, 0, 0.12))),
       ring: 7.4 + 0.9 * bump(u, 0.26, 0.5) + 0.6 * bump(u, 0.56, 0.8), waves: [wave(0.2, 1.5), wave(0.5, 1.2)] };
   },
+  /* Compacting the context. A page is drawn together at the top until one drop hangs from it; the drop falls, springs up again
+     with its point still on, rounds into a ball at the top of the leap, and the ball opens as the page. */
+  pack(t) {
+    const u = t % 3.8, drawn = seg(u, 0.05, 0.98), ball = seg(u, 0.55, 1.2, smooth), hang = seg(u, 0.98, 1.68, smooth), spent = seg(u, 1.05, 1.66, smooth);
+    const fall = clamp((u - 1.58) / 0.34) ** 2, splat = bump(u, 1.9, 2.16), leap = clamp((u - 2.08) / 0.54), up = 1 - (1 - leap) ** 2;
+    const v = Math.max(0, u - 2.56), jelly = 1.15 * Math.exp(-4.6 * v) * Math.sin(15 * v), round = seg(u, 2.3, 2.65);
+    const y3 = mix(4.3, 8.8, hang) + 6.7 * fall + 0.9 * splat - 8.3 * up + 2.8 * seg(u, 2.58, 3.1);
+    const half3 = 2.3 * splat + jelly, w3 = mix(4.9, 5.4, round) - 2 * splat - 0.45 * Math.abs(jelly), blob = 4.6 * (1 - spent);
+    return { b: four((i) => {
+      const late = i * 0.05, open = seg(u, 3.08 + late, 3.62 + late);
+      const side = 10 - (6.8 - PAGE[i]!), at = 3.1 + 4.6 * i;
+      let x = mix(side, 10, drawn), y = mix(mix(at, 3.2 + 1.2 * i, drawn), 4.3, ball), w = mix(mix(1.9, 2.4, drawn), 4.6, ball), half = mix(PAGE[i]!, 4.8, drawn) * (1 - ball);
+      if (i === 3 && u > 1.2) { y = y3; w = mix(4.6, w3, hang); half = half3; }
+      else if (i === 3) y += y3 - 4.3;
+      else if (u > 1.8) { x = 10; y = y3; w = u > 2.8 ? w3 : 0; half = u > 2.8 ? half3 : 0; }
+      else w *= 1 - spent;
+      return body(mix(x, side, open), mix(y, at, open), mix(w, 1.9, open), 0, mix(half, PAGE[i]!, open));
+    }), lag: 0, root: u > 0.98 && u < 1.7 ? blob / 2 : 0,
+      tear: u < 1.94 ? clamp(y3 - 4.3 - w3 / 2, 0, 2.8) * (1 - seg(u, 1.8, 1.92)) : 3.6 * seg(u, 2.07, 2.22, easeOut) * (1 - seg(u, 2.24, 2.66)) };
+  },
   gone: () => ({ b: four(() => body(10, 10, 0)) }),
 };
 
 const NEAR: Pose = { b: four(() => body(10, 10, 4)) }; // slightly swollen as everything lands in it
 const HOME: Pose = { b: four(() => body(10, 10, 3.1)) };
 /** Seconds into each state that show it plainly when motion is reduced. */
-const STILL: Record<MarkState, number> = { think: 1.3, read: 0.16, search: 1.05, edit: 1.3, run: 1.2, compose: 1.5, wait: 2.4, gone: 2 };
+const STILL: Record<MarkState, number> = { think: 1.3, read: 0.16, search: 1.05, edit: 1.3, run: 1.2, compose: 1.5, wait: 2.4, pack: 1.6, gone: 2 };
 /** Seconds everything takes to gather in the middle before a new state opens. */
 const GATHER = 0.14;
 const SUBSTEP = 1 / 240;
 const KEYS = ['x', 'y', 'w', 'qx', 'qy'] as const;
 
-type Extra = { ring: number; quill: number; lean: number; bend: number; curl: number };
-const noExtra = (): Extra => ({ ring: 0, quill: 0, lean: 0, bend: 0, curl: 0 });
+type Extra = { tear: number; root: number; ring: number; quill: number; lean: number; bend: number; curl: number };
+const noExtra = (): Extra => ({ tear: 0, root: 0, ring: 0, quill: 0, lean: 0, bend: 0, curl: 0 });
 
 export class MarkMotion {
   state: MarkState;
@@ -213,6 +240,8 @@ export class MarkMotion {
       this.pull[key] += (o * o * (goal - this.extra[key]) - 2 * d * o * this.pull[key]) * h;
       this.extra[key] += this.pull[key] * h;
     };
+    spring('tear', to.tear ?? 0, 42, 0.8);
+    spring('root', to.root ?? 0, 42, 0.8);
     spring('ring', to.ring ?? 0, inward ? 30 : 19, inward ? 1 : 0.5);
     spring('quill', to.quill ?? 0, inward ? 34 : 13, 1);
     // The two halves of the feather catch the air separately, so they open and ruffle when it swings.

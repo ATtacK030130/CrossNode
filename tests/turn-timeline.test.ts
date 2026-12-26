@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeClaudeEvent } from '../packages/agent-host/src/claude.ts';
 import { projectAssistantOutput, assistantOutputView } from '../packages/coordinator/src/assistant-output.ts';
+import { compactions } from '../packages/workbench/src/lib-compaction.ts';
 import { buildSteps, stepSequence, type Step } from '../packages/workbench/src/lib-steps.ts';
 import { timelineSegments, type TimelineSegment } from '../packages/workbench/src/lib-turn-timeline.ts';
 import type { AssistantOutput, AssistantOutputMessage } from '../packages/contracts/src/assistant-output.ts';
@@ -37,6 +38,7 @@ const order = (segments: TimelineSegment[]) => segments.map(segment => {
     case 'message': return 'text:' + segment.message.id;
     case 'text': return segment.text;
     case 'plan': return segment.id;
+    case 'compaction': return segment.id;
     default: return segment.kind + ':' + segment.item.id;
   }
 });
@@ -80,4 +82,23 @@ test('thoughts and the operations between two texts form one work block instead 
     step('t3', 6, 'thinking'), step('r2', 7),
   ]);
   assert.deepEqual(order(segments), ['text:intro', 'steps:t1,r1,t2,s1,t3,r2', 'text:final']);
+});
+
+test('a compaction stands between the work before it and the work after it, with the sizes the agent reported', () => {
+  const boundary = (sequence: number, compact_metadata?: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+    ({ sequence, kind: 'native.event', payload: { native: { type: 'system', subtype: 'compact_boundary', compact_metadata, ...more } } });
+  const found = compactions('claude', [
+    { sequence: 4, kind: 'native.event', payload: { native: { type: 'system', subtype: 'status', status: 'compacting' } } },
+    boundary(5, { trigger: 'auto', pre_tokens: 367807, post_tokens: 22333, duration_ms: 51904 }),
+    boundary(8, { trigger: 'auto', pre_tokens: 368000 }),
+    boundary(9, { trigger: 'auto', pre_tokens: 5, post_tokens: 1 }, { parent_tool_use_id: 'child' }),
+  ]);
+  assert.deepEqual(found, [
+    { id: 'compact:5', sequence: 5, before: 367807, after: 22333 },
+    { id: 'compact:8', sequence: 8, before: 368000, after: undefined },
+  ]);
+  assert.deepEqual(compactions('codex', [boundary(5)]), []);
+  const segments = timelineSegments([reply([text('a', 1), text('final', 20, 'answer')], 'final')],
+    [step('r1', 3), step('r2', 6), step('r3', 7)], null, found);
+  assert.deepEqual(order(segments), ['text:a', 'steps:r1', 'compact:5', 'steps:r2,r3', 'compact:8', 'text:final']);
 });

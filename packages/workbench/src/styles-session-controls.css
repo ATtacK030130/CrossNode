@@ -26,6 +26,7 @@
 .session-goal-limit { display:flex; align-items:center; gap:8px; font-size:13px; }
 .session-compact-event { display:flex; align-items:center; flex-wrap:wrap; gap:8px 14px; padding:10px 0; color:var(--ink-3); font-size:12px; }
 .session-compact-label { display:inline-flex; align-items:center; gap:7px; }
+.session-compact-label > .live-icon { display:grid; flex:none; place-items:center; min-width:20px; height:20px; }
 .session-compact-event::before, .session-compact-event::after { content:""; flex:1; min-width:16px; height:1px; background:var(--line); }
 .session-compact-event a { color:var(--ink-2); text-underline-offset:3px; }
 .session-compact-error { flex-basis:100%; color:var(--brick); overflow-wrap:anywhere; }

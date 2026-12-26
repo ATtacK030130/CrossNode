@@ -408,6 +408,14 @@
   stroke: var(--ink-2);
   stroke-linecap: round;
 }
+/* A compaction empties most of the window at once; the arc runs back instead of jumping. */
+@media (prefers-reduced-motion: no-preference) {
+  .dashboard-ring-value {
+    transition:
+      stroke-dasharray 700ms cubic-bezier(0.22, 1, 0.36, 1),
+      stroke 300ms ease;
+  }
+}
 /* Context ring: a fuller arc means less room left. Neutral, then saffron, then brick. */
 .dashboard-context-ring[data-level='high'] .dashboard-ring-value {
   stroke: var(--saffron);

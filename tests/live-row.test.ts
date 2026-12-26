@@ -37,6 +37,29 @@ test('with nothing running it falls back to the reported phase, or to one stable
   assert.equal(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'thinking' } }).verb, idle.verb);
 });
 
+test('compacting the context is a state of its own', () => {
+  const line = liveLine({ provider: 'claude', seed: 's', activity: { phase: 'compacting_context' } });
+  assert.deepEqual([line.state, line.verb], ['pack', 'Compacting context…']);
+});
+
+test('the mark packs a page into a ball without a jump, round after round', () => {
+  const motion = new MarkMotion('think'), step = 1 / 60;
+  motion.go('pack');
+  motion.advance(0.6);
+  let drops = 0;
+  for (let frame = 0; frame < 60 * 12; frame++) {
+    const before = motion.bodies.map(({ x, y, w }) => ({ x, y, w }));
+    motion.advance(step);
+    motion.bodies.forEach((body, i) => {
+      const was = before[i]!;
+      assert.ok([body.x, body.y, body.w, body.qx, body.qy, motion.extra.tear, motion.extra.root].every(Number.isFinite));
+      if (body.w > 0.5 && was.w > 0.5) assert.ok(Math.hypot(body.x - was.x, body.y - was.y) < 2.5, `frame ${frame} jumps`);
+    });
+    if (motion.extra.tear > 1.5) drops++;
+  }
+  assert.ok(drops > 20, 'the drop has its point');
+});
+
 test('waiting for the reader outranks the operation that is still open', () => {
   const [step] = claudeSteps([{ name: 'Bash', input: { command: 'npm test' }, done: false }]);
   assert.deepEqual(liveLine({ provider: 'claude', seed: 's', activity: { phase: 'waiting_approval' } }, step), { state: 'wait', verb: 'Waiting for your approval' });
@@ -180,7 +203,7 @@ test('the dots stay finite, in their row and never jump while they can be seen',
 });
 
 test('the mark stays finite and inside its row through every change of state', () => {
-  const states: MarkState[] = ['think', 'read', 'search', 'edit', 'run', 'compose', 'wait'];
+  const states: MarkState[] = ['think', 'read', 'search', 'edit', 'run', 'compose', 'wait', 'pack'];
   const motion = new MarkMotion('think');
   for (const from of states) for (const to of states) {
     motion.go(from);

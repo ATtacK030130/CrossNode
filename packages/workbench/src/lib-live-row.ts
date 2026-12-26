@@ -10,7 +10,7 @@ import { conciseStep, objectText } from './lib-step-presentation.ts';
 import type { Step, StepEvent } from './lib-steps.ts';
 
 /** What the agent is doing, as far as its glyph is concerned. */
-export type LiveState = 'think' | 'reply' | 'read' | 'search' | 'edit' | 'run' | 'compose' | 'wait';
+export type LiveState = 'think' | 'reply' | 'read' | 'search' | 'edit' | 'run' | 'compose' | 'wait' | 'pack';
 
 /** Everything the live row knows about the turn besides its steps. */
 export type LiveInfo = {
@@ -48,6 +48,7 @@ const PHASE_STATE: Record<string, LiveState> = {
   responding: 'reply',
   waiting_input: 'wait',
   waiting_approval: 'wait',
+  compacting_context: 'pack',
 };
 
 /** The state of a phase the Host reports. */

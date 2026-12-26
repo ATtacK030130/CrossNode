@@ -8,7 +8,7 @@ import type { LiveState } from './lib-live-row.ts';
  *
  * This file is motion only; ui-zcode-dots.tsx draws it. lib-zcode-mascot.ts carries its own dots the same way.
  */
-export type DotsState = LiveState | 'gone';
+export type DotsState = Exclude<LiveState, 'pack'> | 'gone';
 /** Centre, radius, opacity, and how far the colour has gone from the base tone to the bright one. */
 export type Dot = { x: number; y: number; r: number; a: number; lit: number };
 
@@ -70,7 +70,7 @@ const REST = 0.48;
 const SLASH = [0.576, -0.817] as const;
 const LANES = [{ at: -5.7, v: 23, from: 3 }, { at: -1.9, v: 29, from: 13 }, { at: 1.9, v: 26, from: 0 }, { at: 5.7, v: 21, from: 9 }];
 
-const POSES: Record<Exclude<LiveState, 'compose'> | 'gone', (t: number) => Dot[]> = {
+const POSES: Record<Exclude<DotsState, 'compose'>, (t: number) => Dot[]> = {
   /* A turning sphere. Every few seconds it gathers into the Z, a light writes through the letter, and it opens again. */
   think(t) {
     const u = t % 7.4, angle = TAU * t / 3.4, cos = Math.cos(angle), sin = Math.sin(angle);

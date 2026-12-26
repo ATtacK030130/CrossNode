@@ -7,7 +7,10 @@ import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { useEventCallback, useStore } from './lib-store.ts';
 import { featureFlag, useCapabilities } from './lib-caps.ts';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
+import { useShownLiveWork } from './lib-live-work.ts';
+import { CompactedTurnText } from './ui-compact-mark.tsx';
 import { Icon } from './ui-icons.tsx';
+import { AgentIcon } from './ui-live-row.tsx';
 import './styles-session-controls.css';
 import type { ComposerMention } from './lib-quote.ts';
 import type { SlashCommand } from './ui-conversation.tsx';
@@ -576,13 +579,18 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
 export function CompactTurn({ turn, projectId }: { turn: Data<'conversations.messages'>[number]; projectId: string }) {
   useChatLocale();
   const active = ['accepted', 'preparing', 'running', 'cancelling'].includes(turn.status);
+  useShownLiveWork(turn.session?.id, active ? 'pack' : undefined);
   const label = active ? (turn.status === 'cancelling' ? tr("正在停止压缩…", "Stopping compaction…") : tr("正在压缩上下文…", "Compacting context…"))
     : turn.status === 'succeeded' ? tr("上下文已压缩", "Context compacted")
       : turn.error?.code === 'SESSION_INTERRUPTED_RECOVERED' ? tr("压缩回执中断 · 原上下文已恢复", "Compaction receipt interrupted · Context restored")
       : turn.status === 'cancelled' ? tr("压缩已取消", "Compaction cancelled")
       : tr("压缩未完成", "Compaction incomplete");
   return <div className="session-compact-event" role="status" data-status={turn.status}>
-    <span className="session-compact-label"><Icon name="records" size={14} />{label}</span>
+    {turn.status === 'succeeded' && turn.session
+      ? <CompactedTurnText sessionId={turn.session.id} provider={turn.session.provider} />
+      : <span className="session-compact-label">
+        {active && turn.session ? <AgentIcon provider={turn.session.provider} state="pack" /> : <Icon name="records" size={14} />}{label}
+      </span>}
     {turn.session && <a href={href({ project: projectId, view: 'executions', item: turn.session.id })}>{tr("执行记录", "Execution records")}</a>}
     {turn.error && <span className="session-compact-error">{turn.error.message}</span>}
   </div>;

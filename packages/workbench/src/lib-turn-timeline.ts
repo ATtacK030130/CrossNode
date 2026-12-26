@@ -1,4 +1,5 @@
 import type { AssistantOutputMessage } from '../../contracts/src/assistant-output.ts';
+import type { Compaction } from './lib-compaction.ts';
 import type { ReplyTimelinePart } from './lib-interjection-transcript.ts';
 import { stepSequence, type Step } from './lib-steps.ts';
 
@@ -13,6 +14,8 @@ export type TimelineSegment =
   | { kind: 'steps'; id: string; steps: Step[] }
   /** The turn's plan, placed where it was first written; the card shows its latest state. */
   | { kind: 'plan'; id: string }
+  /** Where the agent compacted its context. */
+  | { kind: 'compaction'; id: string; compaction: Compaction }
   | Exclude<ReplyTimelinePart, { kind: 'reply' }>;
 
 /**
@@ -41,7 +44,7 @@ export function partsThrough(parts: ReplyTimelinePart[], through: number): Reply
 
 /** Preserve the text slices around user input, then merge in the operations on the same event clock. */
 export function timelineSegments(parts: ReplyTimelinePart[], steps: Step[],
-  plan?: { id: string; sequence: number } | null): TimelineSegment[] {
+  plan?: { id: string; sequence: number } | null, compactions: readonly Compaction[] = []): TimelineSegment[] {
   const firstPosition = new Map<string, number>();
   let finalMessageId: string | null = null;
   for (const part of parts) {
@@ -53,26 +56,28 @@ export function timelineSegments(parts: ReplyTimelinePart[], steps: Step[],
       }
     }
   }
-  const operations: Array<{ step?: Step; plan?: string; sequence: number }> = steps.map(step => {
+  const operations: Array<{ step?: Step; plan?: string; compaction?: Compaction; sequence: number }> = steps.map(step => {
     const sequence = stepSequence.get(step) ?? 0;
     const before = step.beforeMessageId && firstPosition.get(step.beforeMessageId);
     // Claude can deliver the thinking summary in a snapshot after streaming its associated text.
     return { step, sequence: typeof before === 'number' ? Math.min(sequence, before - 0.5) : sequence };
   });
   if (plan) operations.push({ plan: plan.id, sequence: plan.sequence });
+  for (const compaction of compactions) operations.push({ compaction, sequence: compaction.sequence });
   operations.sort((a, b) => a.sequence - b.sequence);
 
   const segments: TimelineSegment[] = [];
   let cursor = 0;
   const addOperations = (through: number, beforeText = false) => {
     while (cursor < operations.length) {
-      const { step, plan: planId, sequence } = operations[cursor];
+      const { step, plan: planId, compaction, sequence } = operations[cursor];
       if (sequence > through || beforeText && sequence === through) break;
       cursor++;
       if (planId !== undefined) {
         segments.push({ kind: 'plan', id: planId });
         continue;
       }
+      if (compaction) segments.push({ kind: 'compaction', id: compaction.id, compaction });
       if (!step) continue;
       if (step.kind === 'thinking' && !step.detail) continue;
       const last = segments.at(-1);

@@ -9,7 +9,7 @@ import type { LiveState } from './lib-live-row.ts';
  *
  * This file is shapes and motion only; ui-antigravity-crystal.tsx draws it.
  */
-export type CrystalState = LiveState | 'gone';
+export type CrystalState = Exclude<LiveState, 'pack'> | 'gone';
 export type Rgb = readonly [number, number, number];
 type Point = readonly [number, number];
 type Cell = { x: number; y: number; c: Rgb };

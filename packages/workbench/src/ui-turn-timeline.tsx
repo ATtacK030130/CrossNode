@@ -1,6 +1,7 @@
 import { Fragment, cloneElement, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { SpinnerActivityLike } from './lib-agent-activity.ts';
 import { buildPlan, getCachedPlan, setCachedPlan, type Plan } from './lib-plan.ts';
+import { compactions } from './lib-compaction.ts';
 import { buildSteps } from './lib-steps.ts';
 import { partsThrough, timelineSegments, type TimelineSegment } from './lib-turn-timeline.ts';
 import { t as tr, opT, useLocale } from './lib-i18n.ts';
@@ -10,6 +11,7 @@ import { AssistantMessagePart } from './ui-assistant-output.tsx';
 import { ReplyImageContext } from './ui-reply-image.tsx';
 import type { ReplyImageSnapshot } from '../../contracts/src/assistant-output.ts';
 import type { ChatMessage } from './ui-conversation.tsx';
+import { CompactMark } from './ui-compact-mark.tsx';
 import { ErrorNote } from './ui-kit.tsx';
 import { PlanCard } from './ui-plan.tsx';
 import { OpenRowsContext, useStepEvents } from './ui-steps.tsx';
@@ -87,6 +89,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
     void locale;
     return shownEvents ? buildSteps(provider, shownEvents, !live) : [];
   }, [shownEvents, live, provider, locale]);
+  const compacted = useMemo(() => compactions(provider, shownEvents ?? []), [provider, shownEvents]);
   const cachedPlan = getCachedPlan(sessionId);
   const fallbackPlan = initialPlan ?? cachedPlan ?? null;
   const eventsPlan = useMemo(() => (events ? buildPlan(provider, events) : null), [events, provider]);
@@ -108,9 +111,9 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   // A turn always ends in a block of work while it runs: that block is its one live row.
   const segments = useMemo(() => {
     const shown = !before ? parts : before.events ? partsThrough(parts, before.through) : [];
-    const list = timelineSegments(shown, steps, null);
+    const list = timelineSegments(shown, steps, null, compacted);
     return live && list.at(-1)?.kind !== 'steps' ? [...list, EMPTY_WORK] : list;
-  }, [parts, steps, live, before]);
+  }, [parts, steps, compacted, live, before]);
   useEffect(() => {
     if (!dockPlan || !onPlanChange) return;
     if (!plan && !historyLoaded) return;
@@ -140,7 +143,11 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const openRows = useRef(new Set<string>());
   // A turn sent from here has no history to wait for.
   const startedHere = useRef(starting);
-  useLiveInsertions(root, live, !waiting && (historyLoaded || startedHere.current));
+  const ready = !waiting && (historyLoaded || startedHere.current);
+  useLiveInsertions(root, live, ready);
+  // As there: what comes in with the history of the turn is not news.
+  const following = useRef(false);
+  useLayoutEffect(() => { following.current = live && ready; });
   const showInlinePlan = !!plan && !dockPlan;
   const answerIndex = showInlinePlan
     ? segments.findLastIndex(
@@ -165,6 +172,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
         case 'question': node = <UserQuestionEntries key={'question:' + segment.item.id}
           records={[segment.item]} onChanged={onQuestionChanged} memberName={memberName} />; break;
         case 'plan': node = plan ? <PlanCard key={segment.id} plan={plan} live={live} interrupted={interrupted} /> : null; break;
+        case 'compaction': node = <CompactMark key={segment.id} before={segment.compaction.before} after={segment.compaction.after} fresh={following.current} />; break;
         case 'steps': {
           const block = workIndex(index) - origin.current.at;
           const id = 'work:' + block;

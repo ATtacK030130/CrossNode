@@ -11,6 +11,7 @@ import { t as tr } from './lib-i18n.ts';
 import { formatCompactTokens } from './lib-dashboard-reading.ts';
 import { ContextBreakdownPanel } from './ui-context-breakdown.tsx';
 import { useActiveDashboardSnapshot } from './lib-dashboard-share.ts';
+import { useOpenLiveWork } from './lib-live-work.ts';
 import { finite, useDashboardDerived } from './ui-dashboard-sections.tsx';
 import { Icon } from './ui-icons.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
@@ -77,6 +78,8 @@ export function OverviewContextSection({
     unscoped: !host?.conversationId && !host?.teamConversationId,
   });
 
+  const packing = useOpenLiveWork(host?.active ? data?.session_id : null) === 'pack';
+
   const focusNonce = focusRequest?.section === 'context' ? focusRequest.nonce : 0;
   useEffect(() => {
     const node = root.current;
@@ -110,6 +113,7 @@ export function OverviewContextSection({
       windowTokens={windowTokens}
       compact={host?.compact ?? null}
       active={Boolean(host?.active)}
+      packing={packing}
     />
   );
 
@@ -117,6 +121,7 @@ export function OverviewContextSection({
     <section
       ref={root}
       className="overview-section overview-section-context"
+      data-packing={packing ? '1' : undefined}
       aria-label={tr('上下文', 'Context')}
     >
       <button
@@ -195,17 +200,20 @@ function ContextFooter({
   windowTokens,
   compact,
   active,
+  packing,
 }: {
   untilAutoCompact: number | null;
   windowTokens: number | null;
   compact: OverviewHostConfig['compact'];
   active: boolean;
+  /** The context is being compacted right now, so the room left is about to change. */
+  packing: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   if (untilAutoCompact === null && !compact) return null;
   const ratio = untilAutoCompact !== null && windowTokens ? untilAutoCompact / windowTokens : null;
   const level =
-    ratio === null ? undefined : ratio < 0.05 ? 'full' : ratio < 0.15 ? 'high' : undefined;
+    ratio === null || packing ? undefined : ratio < 0.05 ? 'full' : ratio < 0.15 ? 'high' : undefined;
   const disabled = !compact || compact.disabled || active || busy;
   const reason = active
     ? tr('回复进行中，完成后可以压缩', 'Available after the current reply finishes')
@@ -218,7 +226,7 @@ function ContextFooter({
   return (
     <div className="ctx-footer">
       <span className="ctx-footer-text" data-level={level}>
-        {untilAutoCompact !== null
+        {packing ? tr('正在压缩…', 'Compacting…') : untilAutoCompact !== null
           ? tr(
               `距自动压缩还剩 ${formatCompactTokens(untilAutoCompact)}`,
               `${formatCompactTokens(untilAutoCompact)} until auto-compact`,

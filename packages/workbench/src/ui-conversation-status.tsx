@@ -22,6 +22,7 @@ function workLabel(state?: LiveState): string {
     case 'edit': return t('正在修改文件', 'Editing files');
     case 'compose': return t('正在写文档', 'Writing a document');
     case 'run': return t('正在执行操作', 'Running an operation');
+    case 'pack': return t('正在压缩上下文', 'Compacting context');
     case 'wait': return t('等待确认', 'Waiting for confirmation');
     default: return t('正在工作', 'Working');
   }
