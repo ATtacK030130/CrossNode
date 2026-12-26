@@ -171,7 +171,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
     {error ? <ErrorNote error={error} onRetry={retry} /> : null}
     {segments.map((segment, index) => {
       const planBefore = showInlinePlan && index === inlinePlanBeforeIndex && plan
-        ? <PlanCard key={'plan:' + plan.id} plan={plan} live={live} interrupted={interrupted} />
+        ? <PlanCard key={'plan:' + plan.id} plan={plan} provider={provider} live={live} interrupted={interrupted} />
         : null;
       let node: ReactNode = null;
       switch (segment.kind) {
@@ -179,7 +179,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
         case 'call': node = <Fragment key={'call:' + segment.item.id}>{renderCall?.(segment.item.id)}</Fragment>; break;
         case 'question': node = <UserQuestionEntries key={'question:' + segment.item.id}
           records={[segment.item]} onChanged={onQuestionChanged} memberName={memberName} />; break;
-        case 'plan': node = plan ? <PlanCard key={segment.id} plan={plan} live={live} interrupted={interrupted} /> : null; break;
+        case 'plan': node = plan ? <PlanCard key={segment.id} plan={plan} provider={provider} live={live} interrupted={interrupted} /> : null; break;
         case 'compaction': node = <CompactMark key={segment.id} before={segment.compaction.before} after={segment.compaction.after} fresh={following.current} />; break;
         case 'steps': {
           const block = workIndex(index) - origin.current.at;
@@ -250,7 +250,7 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
       return planBefore ? <Fragment key={'plan-wrap:' + index}>{planBefore}{node}</Fragment> : node;
     })}
     {showInlinePlan && inlinePlanBeforeIndex === -1 && plan ? (
-      <PlanCard key={'plan:' + plan.id} plan={plan} live={live} interrupted={interrupted} />
+      <PlanCard key={'plan:' + plan.id} plan={plan} provider={provider} live={live} interrupted={interrupted} />
     ) : null}
     {cloneElement(element, {
       key: 'tail',

@@ -1,7 +1,8 @@
 /*
  * The agent's task checklist (Claude Task* / TodoWrite, Antigravity update_steps, Codex plan).
- * Quiet like the steps around it: the only colour marks active work, finished ticks,
- * interrupted pauses, and failed steps.
+ * Quiet like the steps around it: active work and finished ticks wear the agent's own colour
+ * (--agent-dot, styles-step-detail.css); interrupted pauses and failed steps keep the shared
+ * status colours.
  */
 .turn-plan {
   min-width: 0;
@@ -209,6 +210,28 @@
   color: var(--brick, #d0393e);
 }
 
+/* Antigravity's progress runs from the blue to the violet of its command words. */
+.turn-plan {
+  --plan-from: #3056d3;
+  --plan-to: #6d4ee0;
+}
+:root[data-theme='dark'] .turn-plan {
+  --plan-from: #8fb0ff;
+  --plan-to: #b49cff;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='auto'] .turn-plan {
+    --plan-from: #8fb0ff;
+    --plan-to: #b49cff;
+  }
+}
+.turn-plan-blend-from {
+  stop-color: var(--plan-from);
+}
+.turn-plan-blend-to {
+  stop-color: var(--plan-to);
+}
+
 /* The mark sits on the first text line. */
 .turn-plan-mark {
   width: 16px;
@@ -253,9 +276,13 @@
   stroke-linecap: round;
   opacity: 0;
 }
+/* A blend cannot fade in as a plain colour does, so the filling circle also fades by opacity. */
+.turn-plan-item:is([data-status='pending'], [data-status='in_progress']) .turn-plan-ring {
+  fill-opacity: 0;
+}
 .turn-plan-item[data-status='in_progress'] .turn-plan-ring,
 .turn-plan-head-mark[data-status='in_progress'] .turn-plan-ring {
-  stroke: var(--persimmon);
+  stroke: var(--plan-paint, var(--agent-dot, var(--ink-2)));
   stroke-width: 1.5;
   stroke-dasharray: 26 14;
 }
@@ -294,8 +321,8 @@
 }
 .turn-plan-item[data-status='completed'] .turn-plan-ring,
 .turn-plan-head-mark[data-status='completed'] .turn-plan-ring {
-  fill: var(--persimmon);
-  stroke: var(--persimmon);
+  fill: var(--plan-paint, var(--agent-dot, var(--ink-2)));
+  stroke: var(--plan-paint, var(--agent-dot, var(--ink-2)));
   stroke-dasharray: none;
 }
 .turn-plan-item[data-status='completed'] .turn-plan-check,
@@ -318,7 +345,7 @@
     transition: color 240ms var(--ease), text-decoration-color 240ms var(--ease);
   }
   .turn-plan-ring {
-    transition: fill 220ms var(--ease), stroke 220ms var(--ease);
+    transition: fill 220ms var(--ease), fill-opacity 220ms var(--ease), stroke 220ms var(--ease);
   }
   /* The tick draws itself after the circle fills. */
   .turn-plan-check {

@@ -137,6 +137,8 @@ A restrained monochromatic surface ladder keeps focus on transcripts, code, and 
 ### Named Rules
 **The Earned Accent Rule.** Chromatic accents denote state or active focus only — never use gradient text, rainbow chips, or decorative colored card strips.
 
+**The Agent Progress Rule.** Progress inside an agent's own work (running step dots, task checklist rings and ticks) wears that agent's colour (`--agent-dot`; Antigravity's checklist blends blue into violet). Failure, interruption, and skipped states keep the shared semantic colours for every agent, and Warm Persimmon there belongs to Claude.
+
 **The Single Selection Cue Rule.** Highlight active rail rows via tonal fill (`surface-selected`) and semibold text weight rather than colored `border-left` tabs.
 
 ## Typography

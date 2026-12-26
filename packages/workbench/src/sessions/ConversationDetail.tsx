@@ -4998,6 +4998,10 @@ export function ConversationDetail({
                 <PlanCard
                   key={conversationId}
                   plan={resolvedDockPlan.plan}
+                  provider={
+                    visibleTurns.find((turn) => turn.session?.id === resolvedDockPlan.sessionId)?.session?.provider
+                      ?? c.agent_profile?.provider
+                  }
                   live={resolvedDockPlan.live}
                   interrupted={resolvedDockPlan.interrupted}
                   docked

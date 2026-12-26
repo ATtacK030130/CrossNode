@@ -74,78 +74,78 @@
 
 /* Work status dot (as in Claude CLI): shown only while the work runs, breathing; finished work
    carries no dot. */
-/* Each agent's running dot wears that agent's colour; the warm orange belongs to Claude. */
-:is(.turn-timeline, .turn-steps)[data-provider='claude'] {
+/* Each agent's running dot and task progress wear that agent's colour; the warm orange belongs to Claude. */
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='claude'] {
   --agent-dot: var(--persimmon, #d97757);
 }
 /* Codex: OpenAI's teal green, cooler than a plain or "success" green. */
-:is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='codex'] {
   --agent-dot: #10a37f;
 }
-:is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='dsh'] {
   --agent-dot: #4d6bfe;
 }
 /* Antigravity: the violet of its command accent, apart from DeepSeek's blue. */
-:is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='antigravity'] {
   --agent-dot: #6d4ee0;
 }
 /* MiniMax: coral-magenta brand accent. */
-:is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='minimax'] {
   --agent-dot: #eb2c6b;
 }
 /* Grok: monochrome, obsidian by day and silver-white by night. */
-:is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='grok'] {
   --agent-dot: #0a0a0a;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='grok'] {
   --agent-dot: #e8e9ec;
 }
 /* Pi: the blue block of its three-colour mark. */
-:is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='pi'] {
   --agent-dot: #4d9abf;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='pi'] {
   --agent-dot: #7cc0e0;
 }
 /* ZCode: the black and white of its app. */
-:is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+:is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='zcode'] {
   --agent-dot: #0b0c0d;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='zcode'] {
   --agent-dot: #eceeee;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='codex'] {
   --agent-dot: #3fcf9f;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='dsh'] {
   --agent-dot: #7b93ff;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='antigravity'] {
   --agent-dot: #b49cff;
 }
-:root[data-theme='dark'] :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+:root[data-theme='dark'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='minimax'] {
   --agent-dot: #ff5c93;
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='codex'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='codex'] {
     --agent-dot: #3fcf9f;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='dsh'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='dsh'] {
     --agent-dot: #7b93ff;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='antigravity'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='antigravity'] {
     --agent-dot: #b49cff;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='minimax'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='minimax'] {
     --agent-dot: #ff5c93;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='grok'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='grok'] {
     --agent-dot: #e8e9ec;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='pi'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='pi'] {
     --agent-dot: #7cc0e0;
   }
-  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps)[data-provider='zcode'] {
+  :root[data-theme='auto'] :is(.turn-timeline, .turn-steps, .turn-plan)[data-provider='zcode'] {
     --agent-dot: #eceeee;
   }
 }

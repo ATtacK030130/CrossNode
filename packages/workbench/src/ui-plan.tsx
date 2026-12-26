@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import {
   isPlanFinished,
@@ -14,9 +14,23 @@ import './styles-plan.css';
 type PlanDisplayStatus = PlanStatus | 'interrupted';
 
 /** One circle per item: dashed while waiting, a turning arc while worked on, paused when stopped mid-step, slash when skipped, cross when failed, filled with a tick when done. */
-function Mark() {
+function Mark({ provider }: { provider?: string }) {
+  const id = 'plan-blend' + useId().replace(/[^a-zA-Z0-9]/g, '');
+  // Antigravity's progress runs from blue to violet; every other agent has one plain colour.
+  const blend = provider === 'antigravity';
   return (
-    <svg className="turn-plan-mark" viewBox="0 0 16 16" aria-hidden="true">
+    <svg
+      className="turn-plan-mark"
+      viewBox="0 0 16 16"
+      aria-hidden="true"
+      style={blend ? ({ '--plan-paint': `url(#${id}) var(--agent-dot)` } as CSSProperties) : undefined}
+    >
+      {blend ? (
+        <linearGradient id={id} gradientUnits="userSpaceOnUse" x1="2.5" y1="13.5" x2="13.5" y2="2.5">
+          <stop className="turn-plan-blend-from" offset="0.1" />
+          <stop className="turn-plan-blend-to" offset="0.9" />
+        </linearGradient>
+      ) : null}
       <circle className="turn-plan-ring" cx="8" cy="8" r="6.25" />
       <path className="turn-plan-check" d="M5.1 8.3 7.1 10.2 10.9 6" pathLength="1" />
       <path className="turn-plan-pause" d="M6.4 5.5v5M9.6 5.5v5" />
@@ -34,9 +48,11 @@ function Mark() {
  * preference and idle dismiss.
  * When rendered inline (`!docked`, e.g. standalone execution/worker drawers), it stays open
  * while unfinished and auto-folds once every item is settled.
+ * `provider` is the agent that wrote the list: progress wears its colour.
  */
 export function PlanCard({
   plan,
+  provider,
   live,
   docked = false,
   interrupted = false,
@@ -45,6 +61,7 @@ export function PlanCard({
   onDismiss,
 }: {
   plan: Plan;
+  provider?: string;
   live: boolean;
   docked?: boolean;
   interrupted?: boolean;
@@ -127,6 +144,7 @@ export function PlanCard({
   return (
     <section
       className="turn-plan"
+      data-provider={provider}
       data-live={live ? '1' : undefined}
       data-open={open ? '1' : '0'}
       data-docked={docked ? '1' : undefined}
@@ -143,7 +161,7 @@ export function PlanCard({
           <Icon name="chev" size={13} className="turn-plan-chev" />
           {!open && headStatus ? (
             <span className="turn-plan-head-mark" data-status={headStatus}>
-              <Mark />
+              <Mark provider={provider} />
             </span>
           ) : null}
           <span className="turn-plan-title" key={open || !current ? 'title' : current.key}>
@@ -222,7 +240,7 @@ export function PlanCard({
                     data-status={status}
                     data-blocked={blockers.length > 0 ? '1' : undefined}
                   >
-                    <Mark />
+                    <Mark provider={provider} />
                     <span className="turn-plan-text">
                       {status === 'in_progress' && live && item.activeText
                         ? item.activeText
