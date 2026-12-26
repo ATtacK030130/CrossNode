@@ -122,6 +122,7 @@
 | Git filter 或复制超限导致建树失败 | 硬拒绝 | 改为 warning（CC-8） | `docs/CHECKOUT_LEASE_QUEUE_HANDOFF_20261124.md` §5.1 |
 | 主目录有任何改动、开着 dev server 或工作树里有会话时，都不能合并 | 每种情况各加一道拦截 | 只拦会丢东西的情况（CC-11） | 2026-12-23，`tests/primary-parallel-worktree.test.ts` |
 | 同一档案不能同时开两个会话 | 档案级互斥 | 允许并发（CC-10） | `docs/RESTRICTIONS_REVIEW.md` |
+| Swarm 最多同时运行 6 个 worker，第 7 个排队 | `SWARM_DEFAULT_MAX_ACTIVE_WORKERS = 6` + `SWARM_WORKER_CAP` | 取消每 Swarm 并发 worker 上限，仅保留用户手动设置的全局上限、control-plane 预留位与节点 CPU 窗口 | 2026-12-27，`tests/execution-scheduler.test.ts` |
 
 ## 5. 现存疑点和已知缺口
 

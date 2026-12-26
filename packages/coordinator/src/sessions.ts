@@ -314,7 +314,6 @@ export const sessionSchema = z
     swarm_controls: swarmRuntimeControlsSchema.optional(),
     scheduling_priority: z.enum(['P0', 'P1', 'P2', 'P3']).optional(),
     swarm_id: id.optional(),
-    swarm_max_active_workers: z.number().int().min(1).max(64).optional(),
   })
   .strict();
 export type SessionInput = z.infer<typeof sessionSchema> & { request_thread_title?: true };
@@ -3414,9 +3413,6 @@ export class Sessions {
               : 'P0'),
           ...(args.swarm_id ? { swarm_id: args.swarm_id } : {}),
           ...(args.swarm_controls?.role === 'worker' ? { is_swarm_worker: true } : {}),
-          ...(args.swarm_max_active_workers !== undefined
-            ? { swarm_max_active_workers: args.swarm_max_active_workers }
-            : {}),
           ...(initialCheckoutRecord && exclusiveWrite && this.checkoutLeases
             ? {
                 checkout_physical_key: initialCheckoutRecord.physical_key,

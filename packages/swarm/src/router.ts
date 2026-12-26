@@ -877,7 +877,7 @@ export class SwarmBoardRouter {
     const standbyMembers = partitioned.standby;
     const killedCount = partitioned.retired.length;
     const enrolledWorkers = this.store.countEnrolledWorkers(swarmId);
-    const capacityLine = `    <capacity enrolled_workers="${enrolledWorkers}" max_concurrent_workers="${swarm.max_active_workers}" soft_roster_limit="${SWARM_SOFT_ROSTER_WORKER_LIMIT}" />`;
+    const capacityLine = `    <capacity enrolled_workers="${enrolledWorkers}" soft_roster_limit="${SWARM_SOFT_ROSTER_WORKER_LIMIT}" />`;
     const workspaceLine = options.workspace
       ? `    <workspace checkout_id="${escapeXmlAttr(options.workspace.checkout_id)}" is_git="${options.workspace.is_git ? 'true' : 'false'}" dirty="${options.workspace.dirty ? 'true' : 'false'}" worktree_available="${options.workspace.worktree_available ? 'true' : 'false'}"${options.workspace.worktree_setup ? ` worktree_setup="${escapeXmlAttr(options.workspace.worktree_setup)}"` : ''} />`
       : '';

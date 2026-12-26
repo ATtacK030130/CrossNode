@@ -539,7 +539,6 @@ test('Batch D Gate 3: P0-P3 strict priority ordering, max_active_tasks=2 Coordin
       priority: 'P3',
       swarm_id: 'sw_1',
       is_swarm_worker: true,
-      swarm_max_active_workers: 4,
     },
     new AbortController().signal,
   );
@@ -556,7 +555,6 @@ test('Batch D Gate 3: P0-P3 strict priority ordering, max_active_tasks=2 Coordin
         priority: 'P3',
         swarm_id: 'sw_1',
         is_swarm_worker: true,
-        swarm_max_active_workers: 4,
       },
       new AbortController().signal,
       (reason) => {

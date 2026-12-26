@@ -39,8 +39,7 @@ const stages = ['checking_previous_runtime', 'previous_runtime_checked', 'replac
   'components_uploaded', 'preparing_remote_runtime', 'starting_worker', 'waiting_worker_ready', 'worker_ready',
   'preparing_turn_files', 'turn_files_ready'];
 const reasons = ['GLOBAL_CAPACITY', 'NODE_CAPACITY', 'PROVIDER_CAPACITY', 'PROJECT_CAPACITY', 'AGENT_RUNTIME_BUSY',
-  'NODE_CPU_PRESSURE', 'WAITING_TURN', 'CHECKOUT_WRITE_LEASE_BUSY', 'CHECKOUT_LEASE_DRAINING', 'CHECKOUT_UNAVAILABLE',
-  'SWARM_WORKER_CAP'];
+  'NODE_CPU_PRESSURE', 'WAITING_TURN', 'CHECKOUT_WRITE_LEASE_BUSY', 'CHECKOUT_LEASE_DRAINING', 'CHECKOUT_UNAVAILABLE'];
 const blocker: QueueBlocker = {
   owner_kind: 'session', owner_id: 's', checkout_id: 'primary', lease_state: 'active', drain_reason: null,
   since: null, session_status: 'running', conversation_id: 'c',

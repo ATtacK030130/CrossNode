@@ -102,8 +102,7 @@ export type ConstraintSource =
   | 'checkout_preparing'
   | 'checkout_write_lease'
   | 'checkout_fenced'
-  | 'swarm_control_plane_reserved'
-  | 'swarm_worker_cap';
+  | 'swarm_control_plane_reserved';
 
 /** The admitted work (or durable lease owner) that currently prevents a queued ticket from starting. */
 export type SchedulingHolder = {
@@ -144,7 +143,6 @@ type Ticket = {
   priority: ExecutionPriority;
   swarm_id?: string;
   is_swarm_worker?: boolean;
-  swarm_max_active_workers?: number;
   checkout_physical_key?: string;
   checkout_access?: 'read' | 'write';
   tryClaimCheckoutLease?: () => CheckoutLeaseClaimResult;
@@ -171,7 +169,6 @@ type ActiveEntry = {
   priority: ExecutionPriority;
   swarm_id?: string;
   is_swarm_worker?: boolean;
-  swarm_max_active_workers?: number;
   checkout_physical_key?: string;
   checkout_access?: 'read' | 'write';
   lease_epoch?: number;
@@ -676,7 +673,6 @@ export class ExecutionScheduler {
     priority?: ExecutionPriority;
     swarm_id?: string;
     is_swarm_worker?: boolean;
-    swarm_max_active_workers?: number;
     checkout_physical_key?: string;
     checkout_access?: 'read' | 'write';
     lease_epoch?: number;
@@ -695,9 +691,6 @@ export class ExecutionScheduler {
         priority: input.priority ?? 'P0',
         ...(input.swarm_id ? { swarm_id: input.swarm_id } : {}),
         ...(input.is_swarm_worker !== undefined ? { is_swarm_worker: input.is_swarm_worker } : {}),
-        ...(input.swarm_max_active_workers !== undefined
-          ? { swarm_max_active_workers: input.swarm_max_active_workers }
-          : {}),
         ...(input.checkout_physical_key ? { checkout_physical_key: input.checkout_physical_key } : {}),
         ...(input.checkout_access ? { checkout_access: input.checkout_access } : {}),
         ...(input.lease_epoch !== undefined ? { lease_epoch: input.lease_epoch } : {}),
@@ -749,7 +742,6 @@ export class ExecutionScheduler {
       | 'checkout_access'
       | 'swarm_id'
       | 'is_swarm_worker'
-      | 'swarm_max_active_workers'
     >,
     policyState: ParsedPolicyState,
     active: ActiveEntry[],
@@ -766,17 +758,6 @@ export class ExecutionScheduler {
           return {
             reason: 'SWARM_CONTROL_PLANE_RESERVED',
             source: 'swarm_control_plane_reserved',
-          };
-        }
-      }
-      if (ticket.swarm_id && ticket.swarm_max_active_workers !== undefined) {
-        const activeInSwarm = active.filter(
-          (e) => e.is_swarm_worker === true && e.swarm_id === ticket.swarm_id,
-        ).length;
-        if (activeInSwarm >= ticket.swarm_max_active_workers) {
-          return {
-            reason: 'SWARM_WORKER_CAP',
-            source: 'swarm_worker_cap',
           };
         }
       }
@@ -850,7 +831,6 @@ export class ExecutionScheduler {
       | 'checkout_access'
       | 'swarm_id'
       | 'is_swarm_worker'
-      | 'swarm_max_active_workers'
     >,
   ) {
     const policyState = this.readPolicyState();
@@ -873,7 +853,6 @@ export class ExecutionScheduler {
       priority?: ExecutionPriority;
       swarm_id?: string;
       is_swarm_worker?: boolean;
-      swarm_max_active_workers?: number;
       checkout_physical_key?: string;
       checkout_access?: 'read' | 'write';
       tryClaimCheckoutLease?: () => CheckoutLeaseClaimResult;
@@ -1009,9 +988,6 @@ export class ExecutionScheduler {
         priority: next.priority,
         ...(next.swarm_id ? { swarm_id: next.swarm_id } : {}),
         ...(next.is_swarm_worker !== undefined ? { is_swarm_worker: next.is_swarm_worker } : {}),
-        ...(next.swarm_max_active_workers !== undefined
-          ? { swarm_max_active_workers: next.swarm_max_active_workers }
-          : {}),
         ...(next.checkout_physical_key ? { checkout_physical_key: next.checkout_physical_key } : {}),
         ...(next.checkout_access ? { checkout_access: next.checkout_access } : {}),
         ...(claimedLease?.lease_epoch !== undefined ? { lease_epoch: claimedLease.lease_epoch } : {}),

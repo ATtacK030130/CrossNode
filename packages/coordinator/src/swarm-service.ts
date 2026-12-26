@@ -2746,7 +2746,6 @@ export class SwarmService {
             permission_ceiling: snap.swarm.permission_ceiling,
             epoch: snap.swarm.epoch,
             board_head_seq: snap.swarm.board_head_seq,
-            max_active_workers: snap.swarm.max_active_workers,
           },
           overview: snap.swarm.overview,
           budget: snap.budget,
@@ -3839,7 +3838,6 @@ export class SwarmService {
             permission_ceiling: input.permission_ceiling,
             write_ceiling_confirmed: input.write_ceiling_confirmed,
             base_mode: input.base_mode,
-            max_active_workers: input.max_active_workers,
             idempotency_key: input.idempotency_key ?? 'swarm_start_' + swarmId,
             coordinator: {
               member_id: coordinatorMemberId,
@@ -5565,7 +5563,6 @@ export class SwarmService {
           swarm_controls: swarmControls,
           scheduling_priority: schedulingPriority,
           swarm_id: swarm.id,
-          swarm_max_active_workers: swarm.max_active_workers,
           idempotency_key: 'swarm_turn_' + sessionId,
         });
         try {

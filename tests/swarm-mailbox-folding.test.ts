@@ -128,7 +128,7 @@ test('buildWakeDeltaEnvelope filters killed members from <roster> and adds kille
 
   // No killed members yet -> plain <roster> tag with all 4 members and accurate <capacity>
   const beforeKill = router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, { from_seq: 1 });
-  assert.ok(beforeKill.xml.includes('    <capacity enrolled_workers="3" max_concurrent_workers="8" soft_roster_limit="16" />\n'));
+  assert.ok(beforeKill.xml.includes('    <capacity enrolled_workers="3" soft_roster_limit="16" />\n'));
   assert.ok(!beforeKill.xml.includes('<workspace '));
   assert.ok(beforeKill.xml.includes('    <roster>\n'));
   assert.ok(!beforeKill.xml.includes('killed_count='));
@@ -175,7 +175,7 @@ test('buildWakeDeltaEnvelope filters killed members from <roster> and adds kille
   });
 
   const afterKill = router.buildWakeDeltaEnvelope(swarmId, SWARM_COORDINATOR_NAME, { from_seq: 1 });
-  assert.ok(afterKill.xml.includes('    <capacity enrolled_workers="1" max_concurrent_workers="8" soft_roster_limit="16" />\n'));
+  assert.ok(afterKill.xml.includes('    <capacity enrolled_workers="1" soft_roster_limit="16" />\n'));
   assert.ok(afterKill.xml.includes('    <roster killed_count="2">\n'));
   assert.ok(afterKill.xml.includes('name="coordinator"'));
   assert.ok(afterKill.xml.includes('name="worker-c"'));

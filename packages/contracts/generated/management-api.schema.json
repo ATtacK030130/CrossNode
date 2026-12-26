@@ -6373,10 +6373,16 @@
           ]
         },
         "max_active_workers": {
-          "default": 6,
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 32
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "authorized_slots": {
           "default": [],
@@ -6481,7 +6487,6 @@
         "attachments",
         "permission_ceiling",
         "base_mode",
-        "max_active_workers",
         "authorized_slots"
       ],
       "additionalProperties": false
@@ -17366,11 +17371,6 @@
               "type": "string",
               "pattern": "^[a-zA-Z0-9_-]{1,100}$"
             },
-            "swarm_max_active_workers": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 64
-            },
             "agent_profile_id": {
               "type": "string",
               "pattern": "^[a-zA-Z0-9_-]{1,100}$"
@@ -18047,11 +18047,6 @@
             "swarm_id": {
               "type": "string",
               "pattern": "^[a-zA-Z0-9_-]{1,100}$"
-            },
-            "swarm_max_active_workers": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 64
             }
           },
           "required": [

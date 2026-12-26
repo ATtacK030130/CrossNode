@@ -27,7 +27,6 @@ export const SWARM_MAX_BODY_CHARS = SWARM_LIMIT_MAX_BODY_CHARS;
 export const SWARM_DELTA_MAX_CHARS = 16_000;
 export const SWARM_DELTA_MAX_POSTS = 20;
 export const SWARM_DELTA_KEEP_RECENT_POSTS = 5;
-export const SWARM_DEFAULT_MAX_ACTIVE_WORKERS = 6;
 export const SWARM_SOFT_ROSTER_WORKER_LIMIT = 16;
 export const SWARM_DEFAULT_PAIR_HARD_CAP = 28;
 export const SWARM_TEXT_ONLY_SOFT_WARN_HOP = 7;
@@ -308,7 +307,8 @@ export const swarmCreateInputSchema = z
     write_ceiling_confirmed: z.boolean().optional(),
     base_oid: z.string().trim().min(1).max(128).nullable().optional(),
     base_mode: swarmBaseModeSchema.default('head'),
-    max_active_workers: z.number().int().min(1).max(32).default(SWARM_DEFAULT_MAX_ACTIVE_WORKERS),
+    // Legacy input; Swarm no longer caps concurrent active workers.
+    max_active_workers: z.number().int().min(1).max(32).nullable().optional(),
     coordinator: swarmCoordinatorBootstrapSchema,
     authorized_slots: z.array(authorizedSlotInputSchema).max(16).default([]),
     idempotency_key: id.optional(),
@@ -497,7 +497,6 @@ export interface SwarmRecord {
   epoch: number;
   epoch_wake_count: number;
   epoch_wake_limit: number;
-  max_active_workers: number;
   overview: SwarmOverview;
   board_head_seq: number;
   created_at: string;
@@ -728,12 +727,8 @@ export const swarmOwnerProcedures = {
       permission_ceiling: swarmPermissionSchema,
       write_ceiling_confirmed: z.boolean().optional(),
       base_mode: swarmBaseModeSchema.default('head'),
-      max_active_workers: z
-        .number()
-        .int()
-        .min(1)
-        .max(32)
-        .default(SWARM_DEFAULT_MAX_ACTIVE_WORKERS),
+      // Legacy input; Swarm no longer caps concurrent active workers.
+      max_active_workers: z.number().int().min(1).max(32).nullable().optional(),
       authorized_slots: z.array(authorizedSlotInputSchema).max(16).default([]),
       idempotency_key: id.optional(),
     })
