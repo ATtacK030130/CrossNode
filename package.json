@@ -38,6 +38,8 @@
     "frontend:web": "node scripts/enable-claude-web.ts",
     "frontend:visual": "node scripts/enable-claude-visual.ts",
     "contracts": "node scripts/export-contracts.ts && node scripts/export-api.ts",
+    "plugins:index": "node scripts/build-plugin-index.ts",
+    "plugins:check": "node scripts/build-plugin-index.ts --check",
     "verify": "node scripts/verify.ts",
     "revoke": "node scripts/revoke.ts",
     "format": "prettier --write \"packages/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"tests/**/*.ts\"",

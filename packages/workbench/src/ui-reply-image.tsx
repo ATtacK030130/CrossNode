@@ -18,6 +18,8 @@ export interface ReplyImageContextValue {
   scopeKey?: string;
   /** Immutable per-turn snapshots of local Markdown images (`![alt](src)`). */
   snapshots?: ReadonlyArray<ReplyImageSnapshot>;
+  /** Optional same-origin URL resolver for non-chat Markdown documents (e.g. plugin marketplace PREVIEW.md). */
+  resolveUrl?: (src: string) => string | null;
 }
 export const ReplyImageContext = createContext<ReplyImageContextValue | null>(null);
 
@@ -49,15 +51,23 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
     () => (embedded ? null : findReplyImageSnapshotUrl(imageContext?.snapshots, src, path, assistantImageAssetUrl)),
     [embedded, imageContext?.snapshots, src, path],
   );
+  const resolvedUrl = useMemo(
+    () => (embedded || snapshotUrl ? null : imageContext?.resolveUrl?.(src) ?? null),
+    [embedded, snapshotUrl, imageContext, src],
+  );
   const [failedSnapshotUrl, setFailedSnapshotUrl] = useState<string | null>(null);
   const [failedEmbeddedUrl, setFailedEmbeddedUrl] = useState<string | null>(null);
+  const [failedResolvedUrl, setFailedResolvedUrl] = useState<string | null>(null);
   const activeEmbedded = embedded && failedEmbeddedUrl !== embedded ? embedded : null;
   const activeSnapshotUrl = !embedded && snapshotUrl && failedSnapshotUrl !== snapshotUrl ? snapshotUrl : null;
+  const activeResolvedUrl = !embedded && !activeSnapshotUrl && resolvedUrl && failedResolvedUrl !== resolvedUrl ? resolvedUrl : null;
   const direct = activeEmbedded
-    ? { url: activeEmbedded, downloadUrl: activeEmbedded, isSnapshot: false, isEmbedded: true }
+    ? { url: activeEmbedded, downloadUrl: activeEmbedded, isSnapshot: false, isEmbedded: true, isResolved: false }
     : activeSnapshotUrl
-      ? { url: activeSnapshotUrl, downloadUrl: activeSnapshotUrl + '&download=1', isSnapshot: true, isEmbedded: false }
-      : null;
+      ? { url: activeSnapshotUrl, downloadUrl: activeSnapshotUrl + '&download=1', isSnapshot: true, isEmbedded: false, isResolved: false }
+      : activeResolvedUrl
+        ? { url: activeResolvedUrl, downloadUrl: activeResolvedUrl, isSnapshot: false, isEmbedded: false, isResolved: true }
+        : null;
 
   const [state, setState] = useState<State>(() => (path && readPreview ? { status: 'loading' } : { status: 'failed' }));
   const [viewing, setViewing] = useState(false);
@@ -71,7 +81,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
       if (failedEmbeddedUrl === embedded) setState({ status: 'failed' });
       return;
     }
-    if (activeSnapshotUrl) return;
+    if (activeSnapshotUrl || activeResolvedUrl) return;
     if (!path || !readPreview) { setState({ status: 'failed' }); return; }
     const controller = new AbortController();
     setState({ status: 'loading' });
@@ -80,7 +90,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
         setState(preview.kind === 'image' ? { status: 'ready', url: preview.data_url } : { status: 'failed' });
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
-  }, [embedded, failedEmbeddedUrl, activeSnapshotUrl, path, readPreview, scopeKey]);
+  }, [embedded, failedEmbeddedUrl, activeSnapshotUrl, activeResolvedUrl, path, readPreview, scopeKey]);
 
   const name = path ? fileName(path) : embedded ? embeddedName(embedded) : alt || t('图片', 'Image');
   const label = alt || name;
@@ -98,6 +108,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
   const downloadUrl = direct ? direct.downloadUrl : url;
   const isSnapshot = direct?.isSnapshot ?? false;
   const isEmbedded = direct?.isEmbedded ?? false;
+  const isResolved = direct?.isResolved ?? false;
   const attach = actions?.attach;
   const openMenu = (event: ReactMouseEvent<HTMLElement>) => {
     menu.show(event, {
@@ -122,6 +133,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
           onError={() => {
             if (isSnapshot) setFailedSnapshotUrl(url);
             else if (isEmbedded) setFailedEmbeddedUrl(url);
+            else if (isResolved) setFailedResolvedUrl(url);
             else setState({ status: 'failed' });
           }} />
       </button>

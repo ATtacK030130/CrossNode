@@ -2909,6 +2909,7 @@ export class Backend {
             'plugins.reload',
             'plugins.update',
             'plugins.remove',
+            'plugins.market.source.set',
             'extensions.create',
             'skills.install',
             'skills.install_cancel',

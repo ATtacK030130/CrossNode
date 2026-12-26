@@ -105,7 +105,19 @@ import type { ExtensionRegistry } from '../../extensions/src/registry.ts';
 import type { ManagedExtensions } from '../../coordinator/src/extensions.ts';
 import type { SkillInstalls } from '../../coordinator/src/skill-installs.ts';
 import type { PluginInfo } from '../../coordinator/src/plugins.ts';
-export type { PluginInfo };
+import type {
+  PluginMarketEntry,
+  PluginMarketListResult,
+  PluginMarketPreviewResult,
+  PluginMarketSourceInfo,
+} from '../../coordinator/src/plugin-market.ts';
+export type {
+  PluginInfo,
+  PluginMarketEntry,
+  PluginMarketListResult,
+  PluginMarketPreviewResult,
+  PluginMarketSourceInfo,
+};
 import type { TeamService } from '../../coordinator/src/team-service.ts';
 import type { TeamStore } from '../../teams/src/store.ts';
 import type { AppearanceStore } from '../../teams/src/appearance.ts';
@@ -458,6 +470,10 @@ type KnownResults = {
   'plugins.update': PluginInfo;
   'plugins.remove': { id: string; removed: true };
   'plugins.call': unknown;
+  'plugins.market.source.get': PluginMarketSourceInfo;
+  'plugins.market.source.set': PluginMarketSourceInfo;
+  'plugins.market.list': PluginMarketListResult;
+  'plugins.market.preview': PluginMarketPreviewResult;
   'extensions.get': ReturnType<ExtensionRegistry['get']>;
   'extensions.list': ReturnType<ExtensionRegistry['list']>;
   'extensions.update': ReturnType<ExtensionRegistry['update']>;

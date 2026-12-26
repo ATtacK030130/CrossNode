@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "repository": "ATtacK030130/CrossNode",
+  "branch": "main",
+  "plugins_root": "plugins",
+  "plugins": []
+}

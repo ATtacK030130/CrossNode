@@ -24,7 +24,9 @@ my-plugin/
 
 ## 安装和调试
 
-点左下角“设置”，再选“插件”，填 Git 地址、GitHub 的 `owner/repo`（可加 `#分支或标签`），或本机文件夹的完整路径。
+点左下角“设置”，再选“插件”：
+- 在“插件市场”标签里可以直接浏览封面大图、阅读各插件的 `PREVIEW.md` 介绍并一键安装或更新，也支持切换自定义市场源。
+- 在“已安装”标签里可以填 Git 地址、GitHub 的 `owner/repo`（可带子目录如 `owner/repo/plugins/my-plugin`、`#分支或标签`，或直接粘贴 GitHub 文件夹链接），或本机文件夹的完整路径。
 
 本机文件夹是原地使用的：改完代码，在插件列表里点“重新加载”就生效，`host.mjs` 引用的插件文件夹里的其他文件也会重新读取。有三种情况要重启 Crossnode：改了 `package.json`，改了用 `require()` 加载的 ES 模块，或者改了插件文件夹以外的文件。
 
@@ -120,4 +122,6 @@ export default function (cn) {
 
 ## 发布
 
-把文件夹推到任意 Git 仓库，`plugin.json` 放在根目录，别人填仓库地址就能装。
+有两种发布方式：
+- **独立仓库**：把文件夹推到任意 Git 仓库，`plugin.json` 放在根目录，别人填仓库地址就能装。
+- **提交到 Crossnode 插件市场**：给 `ATtacK030130/CrossNode` 提 PR，把插件放到 `plugins/<id>/` 目录，并补充专门的市场介绍文件 `PREVIEW.md`、封面图（在 `plugin.json` 里填 `cover` / `screenshots` / `tags` / `icon`），然后运行 `npm run plugins:index` 更新索引即可。详见仓库里的 `plugins/README.md`。

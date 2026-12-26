@@ -717,6 +717,21 @@ export class WorkbenchServer {
           res.end(asset.bytes);
           return;
         }
+        if (url.pathname === '/plugin-market/asset' && req.method === 'GET') {
+          this.rpcGuard?.('plugins.market.list', {});
+          const id = url.searchParams.get('id')?.trim() ?? '';
+          const file = url.searchParams.get('file')?.trim() ?? '';
+          const source = url.searchParams.get('source')?.trim() || undefined;
+          if (!id || !file) fail('NOT_FOUND', 'Missing plugin marketplace asset parameters.');
+          const asset = await this.backend.plugins.market.readAsset({ id, file, source });
+          res.writeHead(200, {
+            'Content-Type': asset.contentType,
+            'Content-Length': asset.bytes.length,
+            'Cache-Control': 'private, max-age=300',
+          });
+          res.end(asset.bytes);
+          return;
+        }
         if (url.pathname.startsWith('/plugins/') && req.method === 'GET') {
           this.rpcGuard?.('plugins.list', {});
           // /plugins/<id>/<revision>/<path>: the revision only makes browsers read edited files again.

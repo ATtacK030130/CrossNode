@@ -12,6 +12,7 @@ import { CrossnodeError, fail } from '../../contracts/src/index.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Backend } from './backend.ts';
 import { pluginIdSchema } from './plugin-contracts.ts';
+import { PluginMarket } from './plugin-market.ts';
 import { importPlugin } from './plugin-modules.ts';
 import { pluginTemplate } from './plugin-template.ts';
 
@@ -144,21 +145,63 @@ function guardProcess() {
   });
 }
 
-/** `D:\x`, `/x` and `~/x` are folders; everything else is fetched with Git. */
+/** `D:\x`, `/x` and `~/x` are folders; everything else is fetched with Git (including repository subdirectories). */
 export function parsePluginSource(input: string):
   | { kind: 'folder'; path: string }
-  | { kind: 'git'; url: string; ref?: string } {
+  | { kind: 'git'; url: string; ref?: string; subpath?: string } {
   const source = input.trim().replace(/^"(.*)"$/, '$1');
   if (/^~[\\/]/.test(source)) return { kind: 'folder', path: path.join(os.homedir(), source.slice(2)) };
   if (path.isAbsolute(source)) return { kind: 'folder', path: path.normalize(source) };
-  const at = source.lastIndexOf('#');
-  const url = at > 0 ? source.slice(0, at) : source;
-  const ref = at > 0 ? source.slice(at + 1) : '';
+
+  const normalizeSubpath = (raw: string): string => {
+    const clean = raw.trim().replaceAll('\\', '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
+    const parts = clean.split('/');
+    if (!clean || parts.some((part) => !part || part === '.' || part === '..' || part.startsWith('-')))
+      fail('PLUGIN_SOURCE_INVALID', `无效的仓库子目录路径：${raw}`);
+    return parts.join('/');
+  };
+
+  // GitHub browser subdirectory URL: https://github.com/owner/repo/tree/<ref>/<subpath>
+  const ghTree = /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/tree\/([^/#?]+)\/([^#?]+?)\/?$/i.exec(source);
+  if (ghTree) {
+    const ref = decodeURIComponent(ghTree[3]!);
+    if (ref.startsWith('-')) fail('PLUGIN_SOURCE_INVALID', '分支或标签名不能以 - 开头。');
+    const subpath = normalizeSubpath(decodeURIComponent(ghTree[4]!));
+    return { kind: 'git', url: `https://github.com/${ghTree[1]}/${ghTree[2]}.git`, ref, subpath };
+  }
+
+  // Optional `::subpath` suffix for generic Git URLs (e.g. file:///repo#branch::plugins/foo)
+  const sep = source.indexOf('::');
+  const mainPart = sep > 0 ? source.slice(0, sep) : source;
+  const explicitSubpath = sep > 0 ? normalizeSubpath(source.slice(sep + 2)) : undefined;
+
+  const at = mainPart.lastIndexOf('#');
+  const url = at > 0 ? mainPart.slice(0, at) : mainPart;
+  const ref = at > 0 ? mainPart.slice(at + 1) : '';
   if (ref.startsWith('-')) fail('PLUGIN_SOURCE_INVALID', '分支或标签名不能以 - 开头。');
-  const target = /^[\w.-]+\/[\w.-]+$/.test(url) ? `https://github.com/${url.replace(/\.git$/, '')}.git` : url;
-  if (!/^(https?|ssh|git|file):\/\//.test(target) && !/^[\w.-]+@[\w.-]+:/.test(target))
-    fail('PLUGIN_SOURCE_INVALID', '请填写 Git 地址、GitHub 的 owner/repo，或本机文件夹的完整路径。');
-  return { kind: 'git', url: target, ...(ref ? { ref } : {}) };
+
+  // GitHub shorthand: owner/repo or owner/repo/<subpath>
+  if (!/^(https?|ssh|git|file):\/\//.test(url) && !/^[\w.-]+@[\w.-]+:/.test(url)) {
+    const ghShort = /^([\w.-]+)\/([\w.-]+?)(?:\/(.+?))?\/?$/.exec(url);
+    if (ghShort) {
+      const repo = ghShort[2]!.replace(/\.git$/, '');
+      const subpath = explicitSubpath ?? (ghShort[3] ? normalizeSubpath(ghShort[3]) : undefined);
+      return {
+        kind: 'git',
+        url: `https://github.com/${ghShort[1]}/${repo}.git`,
+        ...(ref ? { ref } : {}),
+        ...(subpath ? { subpath } : {}),
+      };
+    }
+    fail('PLUGIN_SOURCE_INVALID', '请填写 Git 地址、GitHub 的 owner/repo（可带子目录或 #分支），或本机文件夹的完整路径。');
+  }
+
+  return {
+    kind: 'git',
+    url,
+    ...(ref ? { ref } : {}),
+    ...(explicitSubpath ? { subpath: explicitSubpath } : {}),
+  };
 }
 
 /**
@@ -171,6 +214,7 @@ export class Plugins {
   readonly dataRoot: string;
   /** Set by CROSSNODE_DISABLE_PLUGINS=1 for a start in which no plugin code runs. */
   readonly disabled: boolean;
+  readonly market: PluginMarket;
   private readonly backend: Backend;
   private readonly records = new Map<string, PluginRecord>();
   private readonly runs = new Map<string, Run>();
@@ -184,6 +228,7 @@ export class Plugins {
   constructor(backend: Backend, stateDirectory: string, disabled = process.env.CROSSNODE_DISABLE_PLUGINS === '1') {
     this.backend = backend;
     this.disabled = disabled;
+    this.market = new PluginMarket(backend);
     this.root = path.join(stateDirectory, 'plugins');
     this.dataRoot = path.join(stateDirectory, 'plugin-data');
     backend.db.exec('CREATE TABLE IF NOT EXISTS plugins(id TEXT PRIMARY KEY, record_json TEXT NOT NULL)');
@@ -230,7 +275,7 @@ export class Plugins {
         this.assertNew(id);
         return this.add({ id, source, kind: 'folder', folder, enabled: true, installed_at: now, updated_at: now });
       }
-      const { dir, commit } = await this.clone(parsed.url, parsed.ref);
+      const { dir, commit } = await this.clone(parsed.url, parsed.ref, parsed.subpath);
       try {
         const { id } = await this.read(dir);
         this.assertNew(id);
@@ -288,7 +333,7 @@ export class Plugins {
       const record = this.record(id);
       const parsed = parsePluginSource(record.source);
       if (parsed.kind !== 'git') fail('PLUGIN_SOURCE_INVALID', '这个插件不是从 Git 安装的。');
-      const next = await this.clone(parsed.url, parsed.ref);
+      const next = await this.clone(parsed.url, parsed.ref, parsed.subpath);
       const current = this.directory(record);
       const previous = path.join(this.root, '.old-' + randomUUID());
       try {
@@ -473,15 +518,49 @@ export class Plugins {
       updated_at: record.updated_at,
     };
   }
-  private async clone(url: string, ref?: string): Promise<{ dir: string; commit: string }> {
+  private async clone(url: string, ref?: string, subpath?: string): Promise<{ dir: string; commit: string }> {
     await fs.mkdir(this.root, { recursive: true });
     const dir = path.join(this.root, '.new-' + randomUUID());
+    if (!subpath) {
+      try {
+        await this.git(['clone', '--depth', '1', ...(ref ? ['--branch', ref] : []), '--', url, dir], this.root);
+        return { dir, commit: (await this.git(['rev-parse', 'HEAD'], dir)).trim() };
+      } catch (error) {
+        await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
+    }
+    const repoDir = path.join(this.root, '.sparse-' + randomUUID());
     try {
-      await this.git(['clone', '--depth', '1', ...(ref ? ['--branch', ref] : []), '--', url, dir], this.root);
-      return { dir, commit: (await this.git(['rev-parse', 'HEAD'], dir)).trim() };
+      const baseArgs = ['clone', '--depth', '1', '--no-checkout', ...(ref ? ['--branch', ref] : [])];
+      if (/^(https?|ssh|git):\/\//i.test(url) || /^[\w.-]+@[\w.-]+:/.test(url)) {
+        try {
+          await this.git([...baseArgs, '--filter=blob:none', '--', url, repoDir], this.root);
+        } catch {
+          await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {});
+          await this.git([...baseArgs, '--', url, repoDir], this.root);
+        }
+      } else {
+        await this.git([...baseArgs, '--', url, repoDir], this.root);
+      }
+      await this.git(['sparse-checkout', 'init', '--cone'], repoDir);
+      await this.git(['sparse-checkout', 'set', '--', subpath], repoDir);
+      await this.git(['checkout'], repoDir);
+      const commit = (await this.git(['rev-parse', 'HEAD'], repoDir)).trim();
+      const target = path.resolve(repoDir, subpath);
+      const repoResolved = path.resolve(repoDir);
+      if (target !== repoResolved && !target.startsWith(repoResolved + path.sep))
+        fail('PLUGIN_SOURCE_INVALID', `无效的仓库子目录路径：${subpath}`);
+      const stat = await fs.stat(target).catch(() => null);
+      if (!stat?.isDirectory())
+        fail('PLUGIN_INVALID', `仓库中找不到插件子目录：${subpath}`);
+      await move(target, dir);
+      return { dir, commit };
     } catch (error) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
       throw error;
+    } finally {
+      await fs.rm(repoDir, { recursive: true, force: true }).catch(() => {});
     }
   }
   private git(args: string[], cwd: string): Promise<string> {

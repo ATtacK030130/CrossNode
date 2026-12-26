@@ -27,4 +27,24 @@ export const pluginProcedures = {
     method: z.string().min(1).max(200),
     params: z.unknown().optional(),
   }),
+  /** Reads the configured plugin marketplace source (or the built-in default). */
+  'plugins.market.source.get': z.object({}).strict(),
+  /** Sets a custom plugin marketplace source (null or empty resets to default). */
+  'plugins.market.source.set': z
+    .object({ source: z.string().trim().max(2000).nullable() })
+    .strict(),
+  /** Fetches the plugin marketplace catalog from the configured or overridden source. */
+  'plugins.market.list': z
+    .object({
+      source: z.string().trim().min(1).max(2000).optional(),
+      refresh: z.boolean().optional(),
+    })
+    .strict(),
+  /** Fetches a plugin's dedicated PREVIEW.md introduction from the marketplace. */
+  'plugins.market.preview': z
+    .object({
+      id: pluginIdSchema,
+      source: z.string().trim().min(1).max(2000).optional(),
+    })
+    .strict(),
 };

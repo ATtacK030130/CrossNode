@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import type { PluginMarketEntry } from '../../client/src/types.ts';
 import { mutate, read, type Data, type Procedure } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { useOnChange } from './lib-hooks2.ts';
@@ -7,7 +8,8 @@ import { pluginsPaused, resumePlugins } from './lib-plugin-safety.ts';
 import { PluginIcon, pluginErrors, pluginsVersion, syncPlugins } from './lib-plugins.tsx';
 import { useStore } from './lib-store.ts';
 import { hasUnsent } from './lib-unsent.ts';
-import { Button, Empty, ErrorNote, Field, Loading, Notice, Pill, useAction } from './ui-kit.tsx';
+import { Button, Empty, ErrorNote, Field, Loading, Notice, Pill, Tabs, useAction } from './ui-kit.tsx';
+import { PluginMarketPanel } from './ui-plugin-market.tsx';
 
 type Plugin = Data<'plugins.list'>[number];
 
@@ -21,6 +23,8 @@ export function PluginsView() {
   const version = useStore(pluginsVersion);
   const pageErrors = useStore(pluginErrors);
   useOnChange(() => plugins.reload(), [version]);
+  const [tab, setTab] = useState<'installed' | 'market'>('installed');
+  const [marketCount, setMarketCount] = useState<number | undefined>(undefined);
   const [source, setSource] = useState('');
   const [creating, setCreating] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -40,7 +44,14 @@ export function PluginsView() {
     return result;
   };
   const change = <M extends Extract<Procedure, `plugins.${string}`>>(method: M, plugin: Plugin, label: string, extra = {}) =>
-    void run(`${method}:${plugin.id}`, () => mutate(method, { id: plugin.id, ...extra } as never, label + plugin.name) as Promise<Plugin | { removed: true }>);
+    run(`${method}:${plugin.id}`, () => mutate(method, { id: plugin.id, ...extra } as never, label + plugin.name) as Promise<Plugin | { removed: true }>);
+  const installFromMarket = async (plugin: PluginMarketEntry) => {
+    await run(
+      `market-install:${plugin.id}`,
+      () => mutate('plugins.install', { source: plugin.install_source }, t('安装插件 ', 'Install plugin ') + plugin.name),
+      t('插件已安装', 'Plugin installed'),
+    );
+  };
   const toggle = async (plugin: Plugin) => {
     const enabled = !plugin.enabled;
     setSwitched({ id: plugin.id, on: enabled });
@@ -62,10 +73,19 @@ export function PluginsView() {
             'Plugins can add pages, panels and commands, or change anything in Crossnode. They can do everything Crossnode can, so install only ones you trust.',
           )}</p>
         </div>
-        <Button variant="quiet" icon="plus" aria-expanded={creating} onClick={() => setCreating((open) => !open)}>
+        <Button variant="quiet" icon="plus" aria-expanded={creating} onClick={() => { setTab('installed'); setCreating((open) => !open); }}>
           {t('新建插件', 'New plugin')}
         </Button>
       </header>
+      <Tabs
+        label={t('插件分区', 'Plugin sections')}
+        value={tab}
+        onChange={(next) => setTab(next === 'market' ? 'market' : 'installed')}
+        items={[
+          { id: 'installed', label: t('已安装', 'Installed'), count: plugins.data?.length },
+          { id: 'market', label: t('插件市场', 'Marketplace'), count: marketCount },
+        ]}
+      />
       <div className="stack">
         {pluginsPaused() ? <Notice tone="wait" title={t('插件的界面部分已暂停', 'Plugin interfaces are paused')}
           action={<Button small onClick={() => { resumePlugins(); location.reload(); }}>{t('恢复并刷新', 'Resume and reload')}</Button>}>
@@ -75,6 +95,18 @@ export function PluginsView() {
           {hasUnsent() ? t('你还有没提交的内容，例如填了一半的回答或没传完的附件，刷新后会丢失，所以没有自动刷新。',
             'Something you entered is not sent yet, such as a half-finished answer or an upload. Reloading would lose it, so the page did not reload by itself.') : null}
         </Notice> : null}
+        <ErrorNote error={action.error} onDismiss={action.clear} />
+        {tab === 'market' ? (
+          <PluginMarketPanel
+            installed={plugins.data ?? []}
+            busy={busy}
+            activeAction={action.busy}
+            onInstall={installFromMarket}
+            onUpdate={async (plugin) => { await change('plugins.update', plugin, t('更新插件 ', 'Update plugin ')); }}
+            onOpenInstalled={() => setTab('installed')}
+            onCountChange={setMarketCount}
+          />
+        ) : <>
         {creating ? <CreatePlugin busy={busy} onClose={() => setCreating(false)} onCreate={async (input) => {
           const created = await run('create', () => mutate('plugins.create', input, t('新建插件 ', 'Create plugin ') + input.id));
           if (created) setCreating(false);
@@ -86,11 +118,10 @@ export function PluginsView() {
         }}>
           <input className="input" value={source} onChange={(event) => setSource(event.target.value)} autoComplete="off" spellCheck={false}
             aria-label={t('插件地址', 'Plugin address')}
-            placeholder={t('Git 地址、GitHub 的 owner/repo，或本机文件夹的完整路径', 'Git address, GitHub owner/repo, or the full path of a local folder')} />
+            placeholder={t('Git 地址、GitHub 的 owner/repo（可带子目录），或本机文件夹的完整路径', 'Git address, GitHub owner/repo (with optional subdir), or the full path of a local folder')} />
           <Button type="submit" variant="primary" icon="download" busy={action.busy === 'install'} disabled={busy || !source.trim()}
             title={source.trim() ? undefined : t('先填写插件地址', 'Enter a plugin address first')}>{t('安装', 'Install')}</Button>
         </form>
-        <ErrorNote error={action.error} onDismiss={action.clear} />
         <ErrorNote error={plugins.error} onRetry={plugins.reload} />
         {!plugins.data ? plugins.error ? null : <Loading label={t('读取插件', 'Loading plugins')} />
           : !plugins.data.length ? <Empty title={t('还没有插件', 'No plugins yet')}>
@@ -141,6 +172,7 @@ export function PluginsView() {
               </li>;
             })}
           </ul>}
+        </>}
       </div>
     </div>
   );

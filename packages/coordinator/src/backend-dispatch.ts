@@ -425,6 +425,10 @@ export async function dispatchManagementProcedure(
   if (method === 'plugins.update') return backend.plugins.update(p.id);
   if (method === 'plugins.remove') return backend.plugins.remove(p.id);
   if (method === 'plugins.call') return backend.plugins.call(p.id, p.method, p.params);
+  if (method === 'plugins.market.source.get') return backend.plugins.market.getSource();
+  if (method === 'plugins.market.source.set') return backend.plugins.market.setSource(p.source);
+  if (method === 'plugins.market.list') return backend.plugins.market.list(p);
+  if (method === 'plugins.market.preview') return backend.plugins.market.preview(p);
   if (method === 'extensions.create') {
     backend.validateExtension(p);
     return backend.extensionRegistry.create(p);
