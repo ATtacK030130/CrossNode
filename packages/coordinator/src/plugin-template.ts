@@ -50,6 +50,7 @@ export default function (cn) {
 |---|---|---|
 | \`cn.addPage({ id, title, icon, render })\` | 整页，入口在左侧栏 | \`projectId\` |
 | \`cn.addPanel({ id, title, icon, render })\` | 会话右侧面板，入口在右上角图标条 | \`projectId, conversationId, workspaceId\` |
+| \`cn.addTitlebarItem({ id, title, icon, width, render })\` | 顶栏左侧的按钮，点开是浮层。\`width\` 是浮层宽度，默认 360 | \`projectId, close()\` |
 | \`cn.addComposerItem({ id, render })\` | 输入框下方的工具栏 | \`projectId, conversationId, getText(), setText(文字), insertText(文字), send()\` |
 | \`cn.addCommand({ name, description, argumentHint, run })\` | 输入框的 \`/\` 命令，执行 \`run(参数, 输入框)\` | \`run\` 的第二个参数和上一行的 props 相同 |
 | \`cn.addStyle(css)\` | 追加样式 | |
@@ -68,6 +69,7 @@ export default function (cn) {
 | \`cn.route()\`、\`cn.go({ project, view, item })\`、\`cn.openPage(id)\` | 读当前页面、跳转、打开自己的页面。打开会话用 \`view: 'sessions'\`，\`item\` 填会话 id；其他页面有 \`agents\`、\`nodes\`、\`connections\`、\`usage\`、\`extensions\`、\`plugins\`、\`projects\`、\`system\`、\`records\`、\`memories\` |
 | \`cn.toast(文字, 'ok' \\| 'bad' \\| 'info')\` | 弹出提示 |
 | \`cn.ui\`、\`cn.Icon\` | Crossnode 自己的界面组件：Button、Field、Notice、Dialog、Tabs 等 |
+| \`cn.ProviderMark\` | Agent 的官方图标，用法 \`h(cn.ProviderMark, { provider: 'claude', size: 16 })\` |
 | \`cn.url('图片.png')\` | 插件目录里文件的地址 |
 | \`fetch(...)\` | 可以直接访问外网，但对方要允许跨域；不允许时放到 \`host.mjs\` 里请求。外网图片要先 \`fetch\` 成 blob 再显示 |
 | \`cn.id\`、\`cn.locale()\`、\`cn.onDispose(函数)\` | 插件 id、界面语言、停用时执行 |

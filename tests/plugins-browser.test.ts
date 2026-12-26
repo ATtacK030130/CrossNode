@@ -28,6 +28,7 @@ const clientSource = (title: string, address: string) => `export default functio
   cn.addPage({ id: 'main', title: ${JSON.stringify(title)}, icon: '🧩', render: Page });
   cn.addPage({ id: 'broken', title: 'Broken page', render: () => { throw new Error('render exploded'); } });
   cn.addPanel({ title: 'Demo panel', icon: 'flag', mount: (el, props) => { el.textContent = 'panel for ' + props.conversationId; return () => { window.panelClosed = true; }; } });
+  cn.addTitlebarItem({ title: 'Demo popover', icon: 'usage', width: 300, render: ({ projectId, close }) => h('div', { id: 'demo-popover' }, h(cn.ProviderMark, { provider: 'claude' }), 'popover for ' + projectId, h(ui.Button, { onClick: close }, 'Close it')) });
   cn.addComposerItem({ render: (composer) => h(ui.Button, { small: true, variant: 'quiet', onClick: () => composer.insertText('from button') }, 'Demo item') });
   cn.addCommand({ name: 'demo-say', description: 'Demo command', argumentHint: '<text>', run: (argument, composer) => composer.setText('said ' + argument) });
   cn.addCommand({ name: 'demo-fail', description: 'Demo failure', run: () => { throw new Error('command exploded'); } });
@@ -128,6 +129,36 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   }), ['dashed', 'added']);
   await page.screenshot({ path: path.join(shots, 'page.png') });
 
+  // The titlebar button opens its popover below itself; Escape, a click elsewhere, the button and the plugin all close it.
+  const popoverButton = page.locator('.app-titlebar-left').getByRole('button', { name: 'Demo popover' });
+  const popover = page.getByRole('dialog', { name: 'Demo popover' });
+  await popoverButton.click();
+  await popover.getByText('popover for ' + project).waitFor();
+  assert.equal(await popover.locator('.provider-mark').count(), 1);
+  const [buttonBox, popoverBox] = [(await popoverButton.boundingBox())!, (await popover.boundingBox())!];
+  assert.equal(popoverBox.width, 300);
+  assert.ok(popoverBox.y >= buttonBox.y + buttonBox.height && popoverBox.x === Math.round(buttonBox.x), 'the popover hangs from its button');
+  await page.screenshot({ path: path.join(shots, 'titlebar.png') });
+  await popover.getByText('popover for').click();
+  assert.equal(await popover.count(), 1, 'a click inside keeps it open');
+  for (const dismiss of [
+    () => page.keyboard.press('Escape'),
+    () => page.locator('#demo-page h1').click(),
+    () => popoverButton.click(),
+    () => popover.getByRole('button', { name: 'Close it' }).click(),
+  ]) {
+    if (!(await popover.count())) await popoverButton.click();
+    await popover.waitFor();
+    await dismiss();
+    await popover.waitFor({ state: 'detached' });
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await popoverButton.click();
+  await popover.waitFor();
+  assert.ok(await popover.evaluate((element) => element.getBoundingClientRect().right <= innerWidth), 'a narrow window keeps the button and its popover');
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
+
   // One broken page keeps to itself.
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Broken page' }).click();
   await page.getByText('render exploded').waitFor();
@@ -167,6 +198,7 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   await row.getByRole('button', { name: '重新加载' }).click();
   await page.locator('.nav-manage-list').getByRole('link', { name: 'Edited page' }).waitFor();
   assert.equal(await page.locator('.nav-manage-list').getByRole('link', { name: 'Demo page' }).count(), 0);
+  assert.equal(await popoverButton.count(), 1, 'the reloaded plugin replaces its titlebar button');
   assert.deepEqual(await page.evaluate(() => [(window as any).demoStopped, (window as any).panelClosed]), [1, true]);
 
   // A client.js that cannot load is reported in the list.
@@ -205,6 +237,7 @@ test('a plugin adds pages, panels, composer items and commands to the real workb
   answer();
   await pluginPage.waitFor({ state: 'detached' });
   await isOn(row, false);
+  assert.equal(await popoverButton.count(), 0);
   assert.equal(await row.locator('b').evaluate((element) => getComputedStyle(element).textDecorationLine), 'line-through');
   await page.screenshot({ path: path.join(shots, 'off.png') });
   // A plugin that cannot be turned on puts the switch back and says why.

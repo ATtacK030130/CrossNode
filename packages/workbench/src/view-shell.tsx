@@ -87,6 +87,7 @@ import { HistorySearchDialog } from './ui-history-search.tsx';
 import { selectProjectRoute, useNavigationMemory, type ProjectLifecycle, type ProjectRestore } from './lib-navigation-memory.ts';
 import { CharacterProfilesProvider } from './ui-avatar.tsx';
 import { handlePluginEvent, PluginIcon, PluginPageView, syncPlugins, usePluginSlots } from './lib-plugins.tsx';
+import { PluginTitlebarItems } from './ui-plugin-titlebar.tsx';
 
 const RecordsView = lazyView(async () => ({ default: (await import('./view-records.tsx')).RecordsView }));
 const AgentsView = lazyView(async () => ({ default: (await import('./view-agents.tsx')).AgentsView }));
@@ -841,6 +842,7 @@ export function App() {
           railOpen={railOpen}
           onToggleRail={toggleRail}
           onBrandClick={() => go({ view: 'sessions', item: null })}
+          leftItems={<PluginTitlebarItems projectId={project?.id ?? null} />}
           rightStatus={<BackgroundTasksIndicator projectId={project?.id ?? null} placement="bottom" />}
         />
         <aside className="rail">

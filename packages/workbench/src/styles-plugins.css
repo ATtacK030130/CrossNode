@@ -25,6 +25,41 @@
   flex: none;
 }
 
+.plugin-titlebar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+/* Several plugins widen this zone instead of pushing the sidebar toggle out of it. */
+.app-titlebar-left:has(> .plugin-titlebar) {
+  min-width: max-content;
+}
+/* It borrows the sidebar toggle's look, but stays when a narrow window hides that toggle. */
+.plugin-titlebar .plugin-titlebar-button {
+  display: inline-flex;
+}
+.plugin-titlebar-button[aria-expanded='false'] {
+  color: var(--ink-3);
+}
+.plugin-titlebar-button[aria-expanded='true'] {
+  background: var(--hover);
+  color: var(--ink);
+}
+.plugin-popover {
+  position: fixed;
+  z-index: 1250;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: var(--shadow-lift);
+}
+
 .plugins-page {
   max-width: 960px;
 }

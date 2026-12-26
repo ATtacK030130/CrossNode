@@ -8,6 +8,7 @@ import { beginPlugins } from './lib-plugin-safety.ts';
 import { createStore, toast, useStore } from './lib-store.ts';
 import { Icon, isIconName } from './ui-icons.tsx';
 import * as ui from './ui-kit.tsx';
+import { ProviderMark } from './ui-provider-mark.tsx';
 import './styles-plugins.css';
 
 /**
@@ -20,6 +21,8 @@ export type PluginItem = {
   plugin: string;
   title: string;
   icon?: string;
+  /** Titlebar items only: how wide the popover is, in pixels. */
+  width?: number;
   /** One of the two: a React component, or a function that fills an element itself. */
   render?: ComponentType<Record<string, unknown>>;
   mount?: (element: HTMLElement, props: Record<string, unknown>) => unknown;
@@ -40,12 +43,12 @@ export type PluginCommand = {
   aliases?: string[];
   run: (argument: string, composer: PluginComposer) => unknown;
 };
-type Slots = { pages: PluginItem[]; panels: PluginItem[]; composer: PluginItem[]; commands: PluginCommand[] };
+type Slots = { pages: PluginItem[]; panels: PluginItem[]; titlebar: PluginItem[]; composer: PluginItem[]; commands: PluginCommand[] };
 type PageEvent = { source: 'system' | 'project'; project_id?: string; sequence: number; kind: string; payload: unknown };
 type Listener = (kind: string, event: PageEvent) => void;
 type Run = { info: PluginInfo; active: boolean; disposers: Array<() => unknown>; listeners: Set<Listener> };
 
-const slots = createStore<Slots>({ pages: [], panels: [], composer: [], commands: [] });
+const slots = createStore<Slots>({ pages: [], panels: [], titlebar: [], composer: [], commands: [] });
 export const usePluginSlots = () => useStore(slots);
 /** Errors from this page, by plugin. Host errors come with `plugins.list`. */
 export const pluginErrors = createStore<Record<string, string>>({});
@@ -147,7 +150,7 @@ function pageApi(run: Run) {
       ...current, [slot]: (current[slot] as Array<Slots[K][number]>).filter((other) => other !== item),
     })));
   };
-  const addItem = (slot: 'pages' | 'panels' | 'composer') => (item: Partial<PluginItem> & { id?: string }) => {
+  const addItem = (slot: 'pages' | 'panels' | 'titlebar' | 'composer') => (item: Partial<PluginItem> & { id?: string }) => {
     if (typeof item?.render !== 'function' && typeof item?.mount !== 'function')
       throw new Error(t('需要 render 或 mount。', 'render or mount is required.'));
     return add(slot, { ...item, key: `${info.id}:${item.id ?? 'main'}`, plugin: info.id, title: String(item.title ?? info.name) });
@@ -164,11 +167,13 @@ function pageApi(run: Run) {
     h: createElement,
     ui,
     Icon,
+    ProviderMark,
     client,
     rpc,
     host: (method: string, params?: unknown) => rpc('plugins.call', { id: info.id, method, params }),
     addPage: addItem('pages'),
     addPanel: addItem('panels'),
+    addTitlebarItem: addItem('titlebar'),
     addComposerItem: addItem('composer'),
     addCommand: (command: Omit<PluginCommand, 'plugin'>) => {
       if (!command?.name || typeof command.run !== 'function') throw new Error(t('命令需要 name 和 run。', 'A command needs name and run.'));

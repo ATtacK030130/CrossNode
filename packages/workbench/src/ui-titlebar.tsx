@@ -240,11 +240,13 @@ export interface AppTitlebarProps {
   railOpen: boolean;
   onToggleRail: () => void;
   onBrandClick?: () => void;
+  /** Optional buttons between the brand and the sidebar toggle. */
+  leftItems?: ReactNode;
   /** Optional global status pill rendered to the left of dock tools (0px when empty). */
   rightStatus?: ReactNode;
 }
 
-export function AppTitlebar({ railOpen, onToggleRail, onBrandClick, rightStatus }: AppTitlebarProps) {
+export function AppTitlebar({ railOpen, onToggleRail, onBrandClick, leftItems, rightStatus }: AppTitlebarProps) {
   useLocale();
   const slots = useTitlebarSlots();
   const windowControls = readWindowControls();
@@ -370,6 +372,7 @@ export function AppTitlebar({ railOpen, onToggleRail, onBrandClick, rightStatus 
             <span>Crossnode</span>
           </span>
         )}
+        {leftItems}
         <Tip label={railLabel} side="bottom">
           <button
             type="button"
