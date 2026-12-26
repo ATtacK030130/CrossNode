@@ -31,6 +31,7 @@ import {
   insertSegmentsAtRange,
   normalizeComposerSegments,
   normalizeQuoteText,
+  parseComposerMention,
   parseQuotedMessageSegments,
   quoteAtModelOffset,
   quoteHasMultiLineOrLongText,
@@ -711,6 +712,8 @@ export interface InlineQuoteInputProps {
   onMentionClick?: (quote: ComposerQuoteItem, element: HTMLElement) => void;
   /** Quote ID of the currently open inline `@Agent` pill menu, if any. */
   activeMentionId?: string | null;
+  /** Resets undo/redo history when the logical editing context changes (e.g. slash chip toggle or draft switch). */
+  historyScopeKey?: string;
 }
 
 /**
@@ -743,6 +746,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
       onTextEdited,
       onMentionClick,
       activeMentionId = null,
+      historyScopeKey,
     },
     ref,
   ) {
@@ -763,13 +767,21 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     const keepHistoryOnSyncRef = useRef(false);
     const isComposingRef = useRef(false);
     const compositionStartPlainRef = useRef<string | null>(null);
+    const compositionStartSnapshotRef = useRef<HistorySnapshot | null>(null);
+    const pendingExternalSegmentsRef = useRef<readonly ComposerSegment[] | null>(null);
+    const lastHistoryScopeKeyRef = useRef<string | undefined>(historyScopeKey);
     const undoStackRef = useRef<HistorySnapshot[]>([]);
     const redoStackRef = useRef<HistorySnapshot[]>([]);
     const lastTypingSnapshotAtRef = useRef(0);
     const lastEditKindRef = useRef<'insert' | 'delete' | null>(null);
     const observerRef = useRef<MutationObserver | null>(null);
     const syncFromDomInputRef = useRef<
-      ((allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => void) | null
+      ((
+        allowSentinelCleanup: boolean,
+        inserted: string | null,
+        previousPlainOverride?: string,
+        undoSnapshotOverride?: HistorySnapshot | null,
+      ) => void) | null
     >(null);
     const applyModelDeletionRef = useRef<
       ((
@@ -777,6 +789,9 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         unit: ComposerDeleteUnit,
         explicitRange?: ComposerSelectionRange | null,
       ) => boolean) | null
+    >(null);
+    const performHistoryStepRef = useRef<
+      ((kind: 'undo' | 'redo', explicitSelection?: ComposerSelectionRange | null) => void) | null
     >(null);
 
     const [openQuoteId, setOpenQuoteId] = useState<string | null>(null);
@@ -918,12 +933,47 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     // Sync external model updates into the imperative DOM without disturbing native typing/IME.
     useLayoutEffect(() => {
       const root = editorRef.current;
-      if (!root || isComposingRef.current) return;
+      if (!root) return;
+
+      const scopeChanged = lastHistoryScopeKeyRef.current !== historyScopeKey;
+      if (scopeChanged) {
+        lastHistoryScopeKeyRef.current = historyScopeKey;
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        lastTypingSnapshotAtRef.current = 0;
+        lastEditKindRef.current = null;
+      }
 
       const mentionInteractive = Boolean(onMentionClick);
       const sameAsDom =
         lastEmittedRef.current !== null && composerSegmentsEqual(lastEmittedRef.current, segments);
+      if (isComposingRef.current) {
+        if (!sameAsDom) {
+          pendingExternalSegmentsRef.current = segments;
+        }
+        return;
+      }
+      pendingExternalSegmentsRef.current = null;
+
       if (!sameAsDom) {
+        const prevEmitted = lastEmittedRef.current;
+        const prevSelection = lastSelectionRef.current;
+        const keepHistory = keepHistoryOnSyncRef.current;
+        keepHistoryOnSyncRef.current = false;
+
+        if (!scopeChanged && !keepHistory && prevEmitted !== null && segments.length > 0) {
+          const prevLen = composerSegmentsLength(prevEmitted);
+          pushUndo(
+            prevEmitted,
+            prevSelection
+              ? {
+                  start: Math.min(prevSelection.start, prevLen),
+                  end: Math.min(prevSelection.end, prevLen),
+                }
+              : { start: prevLen, end: prevLen },
+          );
+        }
+
         renderSegmentsToDom(
           root,
           segments,
@@ -935,10 +985,9 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         observerRef.current?.takeRecords();
         lastEmittedRef.current = segments;
         compositionStartPlainRef.current = null;
+        compositionStartSnapshotRef.current = null;
         lastTypingSnapshotAtRef.current = 0;
         lastEditKindRef.current = null;
-        const keepHistory = keepHistoryOnSyncRef.current;
-        keepHistoryOnSyncRef.current = false;
         if (!segments.length) {
           lastSelectionRef.current = null;
           root.scrollTop = 0;
@@ -1002,7 +1051,7 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           }
         }
       }
-    }, [segments, openQuoteId, activeMentionId, disabled, quoteTitle, onMentionClick]);
+    }, [segments, openQuoteId, activeMentionId, disabled, quoteTitle, onMentionClick, historyScopeKey, pushUndo]);
 
     // Track live selection inside the editor so Quote (Ctrl+L / click) inserts at the exact saved caret.
     useEffect(() => {
@@ -1103,9 +1152,17 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     }, [openQuote]);
 
     const syncFromDomInput = useCallback(
-      (allowSentinelCleanup: boolean, inserted: string | null, previousPlainOverride?: string) => {
+      (
+        allowSentinelCleanup: boolean,
+        inserted: string | null,
+        previousPlainOverride?: string,
+        undoSnapshotOverride?: HistorySnapshot | null,
+      ) => {
         const root = editorRef.current;
         if (!root) return;
+        // Once an external `segments` update arrives mid-composition, ignore further preedit
+        // `input` frames until `compositionend` / `blur` reconciles against the external state.
+        if (!allowSentinelCleanup && pendingExternalSegmentsRef.current !== null) return;
         const prevSelectionBeforeInput = lastSelectionRef.current;
         const preservedSelection = cleanStrayArrowCharsInDom(root);
         if (allowSentinelCleanup) {
@@ -1139,6 +1196,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         // (such as bare `<br>` placeholders synthesized after cancelling IME next to a quote token).
         if (allowSentinelCleanup) {
           if (nextSegments.length === 0) {
+            // Restore data-empty explicitly in case IME cancelled on an empty editor (no React re-render).
+            root.dataset.empty = '1';
             if (!(root.childNodes.length === 1 && isSentinelBr(root.firstChild))) {
               root.replaceChildren(createSentinelBr());
               if (document.activeElement === root) {
@@ -1175,31 +1234,40 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           scrollCaretIntoView(root, caret, nextLen);
         }
 
-        // Record periodic typing undo checkpoints so Ctrl+Z spans typing + quote edits cleanly.
+        // Record periodic typing undo checkpoints (and pre-composition IME snapshots) so Ctrl+Z
+        // cleanly undoes typing, CJK IME commits, and quote edits alike.
         const now = Date.now();
         const segmentsChanged = !composerSegmentsEqual(prevSegments, nextSegments);
-        if (allowSentinelCleanup && segmentsChanged) {
-          const editKind =
-            composerSegmentsLength(nextSegments) < composerSegmentsLength(prevSegments)
-              ? 'delete'
-              : 'insert';
-          if (
-            lastEditKindRef.current !== editKind ||
-            now - lastTypingSnapshotAtRef.current > 650
-          ) {
-            const prevLen = composerSegmentsLength(prevSegments);
-            pushUndo(
-              prevSegments,
-              prevSelectionBeforeInput
-                ? {
-                    start: Math.min(prevSelectionBeforeInput.start, prevLen),
-                    end: Math.min(prevSelectionBeforeInput.end, prevLen),
-                  }
-                : { start: prevLen, end: prevLen },
-            );
+        if (allowSentinelCleanup) {
+          if (undoSnapshotOverride) {
+            if (!composerSegmentsEqual(undoSnapshotOverride.segments, nextSegments)) {
+              pushUndo(undoSnapshotOverride.segments, undoSnapshotOverride.selection);
+              lastTypingSnapshotAtRef.current = 0;
+              lastEditKindRef.current = null;
+            }
+          } else if (segmentsChanged) {
+            const editKind =
+              composerSegmentsLength(nextSegments) < composerSegmentsLength(prevSegments)
+                ? 'delete'
+                : 'insert';
+            if (
+              lastEditKindRef.current !== editKind ||
+              now - lastTypingSnapshotAtRef.current > 650
+            ) {
+              const prevLen = composerSegmentsLength(prevSegments);
+              pushUndo(
+                prevSegments,
+                prevSelectionBeforeInput
+                  ? {
+                      start: Math.min(prevSelectionBeforeInput.start, prevLen),
+                      end: Math.min(prevSelectionBeforeInput.end, prevLen),
+                    }
+                  : { start: prevLen, end: prevLen },
+              );
+            }
+            lastTypingSnapshotAtRef.current = now;
+            lastEditKindRef.current = editKind;
           }
-          lastTypingSnapshotAtRef.current = now;
-          lastEditKindRef.current = editKind;
         }
 
         observerRef.current?.takeRecords();
@@ -1348,15 +1416,156 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
     );
     applyModelDeletionRef.current = applyModelDeletion;
 
-    // Intercept native `beforeinput` deletions (e.g. context-menu Delete/Cut, macOS Ctrl+H/D/K,
-    // touch keyboards) when atomic quote/mention tokens are present so Blink never mutates around
-    // `contenteditable="false"` spans.
+    const applyModelTextInsert = useCallback(
+      (text: string, range: ComposerSelectionRange) => {
+        const root = editorRef.current;
+        if (!root || disabled || !text) return;
+        const prevSegments = segmentsRef.current;
+        const prevPlain = composerSegmentsModelText(prevSegments);
+        const cleanText = text.replace(/\r\n?/g, '\n');
+        const result = insertSegmentsAtRange(
+          prevSegments,
+          [{ type: 'text', text: cleanText }],
+          range,
+          { maxLength, maxQuotes },
+        );
+        const nextSegments = result.segments;
+        const nextSelection: ComposerSelectionRange = {
+          start: result.caret,
+          end: result.caret,
+        };
+        const now = Date.now();
+        if (
+          lastEditKindRef.current !== 'insert' ||
+          now - lastTypingSnapshotAtRef.current > 650 ||
+          range.start !== range.end ||
+          cleanText.includes('\n')
+        ) {
+          pushUndo(prevSegments, range);
+        }
+        lastTypingSnapshotAtRef.current = cleanText.includes('\n') ? 0 : now;
+        lastEditKindRef.current = cleanText.includes('\n') ? null : 'insert';
+
+        renderSegmentsToDom(
+          root,
+          nextSegments,
+          openQuoteId,
+          quoteTitle,
+          Boolean(onMentionClick),
+          activeMentionId,
+        );
+        observerRef.current?.takeRecords();
+        segmentsRef.current = nextSegments;
+        lastEmittedRef.current = nextSegments;
+        lastSelectionRef.current = nextSelection;
+        pendingSelectionRef.current = null;
+        pendingFocusRef.current = false;
+        keepHistoryOnSyncRef.current = true;
+
+        const nextLen = composerSegmentsLength(nextSegments);
+        if (document.activeElement !== root) {
+          root.focus({ preventScroll: true });
+        }
+        applyDomSelection(root, result.caret, result.caret);
+        scrollCaretIntoView(root, result.caret, nextLen);
+
+        if (!composerSegmentsEqual(prevSegments, nextSegments)) {
+          onChangeRef.current(nextSegments, nextSelection);
+        }
+        onSelectionChangeRef.current?.(nextSelection);
+
+        if (onTextEdited) {
+          const nextPlain = composerSegmentsModelText(nextSegments);
+          if (nextPlain !== prevPlain) {
+            onTextEdited({
+              element: root,
+              previousPlain: prevPlain,
+              nextPlain,
+              inserted: text,
+              caret: result.caret,
+              hasQuotes: composerSegmentsQuotes(nextSegments).length > 0,
+            });
+          }
+        }
+      },
+      [
+        activeMentionId,
+        disabled,
+        maxLength,
+        maxQuotes,
+        onMentionClick,
+        onTextEdited,
+        openQuoteId,
+        pushUndo,
+        quoteTitle,
+      ],
+    );
+    const applyModelTextInsertRef = useRef(applyModelTextInsert);
+    applyModelTextInsertRef.current = applyModelTextInsert;
+
+    const performHistoryStep = useCallback(
+      (kind: 'undo' | 'redo', explicitSelection?: ComposerSelectionRange | null) => {
+        if (disabled) return;
+        const sourceStack = kind === 'undo' ? undoStackRef.current : redoStackRef.current;
+        const targetStack = kind === 'undo' ? redoStackRef.current : undoStackRef.current;
+        const snapshot = sourceStack.pop();
+        if (!snapshot) return;
+        const currentSel = explicitSelection ?? currentRangeOrEnd();
+        targetStack.push({
+          segments: normalizeComposerSegments(segmentsRef.current),
+          selection: { start: currentSel.start, end: currentSel.end },
+        });
+        lastTypingSnapshotAtRef.current = 0;
+        lastEditKindRef.current = null;
+        commitProgrammatic(snapshot.segments, snapshot.selection, {
+          focus: true,
+          recordUndo: false,
+        });
+      },
+      [commitProgrammatic, currentRangeOrEnd, disabled],
+    );
+    performHistoryStepRef.current = performHistoryStep;
+
+    // Intercept native `beforeinput` undo/redo and deletions (e.g. context-menu Delete/Cut/Undo,
+    // macOS Ctrl+H/D/K, touch keyboards) so browser native mutations never desync the DOM/history.
     useEffect(() => {
       const root = editorRef.current;
       if (!root || disabled) return;
       const handleBeforeInput = (event: InputEvent) => {
         if (isComposingRef.current || event.isComposing) return;
+        if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') {
+          if (event.cancelable) {
+            event.preventDefault();
+            performHistoryStepRef.current?.(event.inputType === 'historyUndo' ? 'undo' : 'redo');
+          }
+          return;
+        }
         if (composerSegmentsAtoms(segmentsRef.current).length === 0) return;
+
+        // Blink misplaces `insertText` typed at `\n|[token]` (dropping the char or pushing it past
+        // the `contenteditable="false"` token). Insert the first char cleanly in the model so
+        // subsequent characters flow natively inside the resulting text node before the token.
+        if (
+          event.inputType === 'insertText' &&
+          typeof event.data === 'string' &&
+          event.data.length > 0 &&
+          event.cancelable
+        ) {
+          const live = readDomSelectionRange(root);
+          if (live && live.start === live.end && live.start > 0) {
+            const modelText = composerSegmentsModelText(segmentsRef.current);
+            if (
+              modelText[live.start - 1] === '\n' &&
+              Boolean(quoteAtModelOffset(segmentsRef.current, live.start))
+            ) {
+              event.preventDefault();
+              applyModelTextInsertRef.current(event.data, { start: live.start, end: live.end });
+              return;
+            }
+          }
+          return;
+        }
+
         let plan: { direction: ComposerDeleteDirection; unit: ComposerDeleteUnit; rangeOnly?: boolean } | null = null;
         switch (event.inputType) {
           case 'deleteContentBackward':
@@ -1489,40 +1698,19 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
       const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
 
-      // Undo / Redo across mixed typing + quote edits
+      // Undo / Redo across mixed typing + quote edits (always preventDefault so an empty stack
+      // never falls back to Chromium's native contentEditable undo and resurrects stale DOM).
       if (mod && !event.altKey) {
         const lower = event.key.toLowerCase();
         if (lower === 'z' && !event.shiftKey) {
-          const snapshot = undoStackRef.current.pop();
-          if (snapshot) {
-            event.preventDefault();
-            redoStackRef.current.push({
-              segments: normalizeComposerSegments(segmentsRef.current),
-              selection: { start: selStart, end: selEnd },
-            });
-            lastTypingSnapshotAtRef.current = 0;
-            commitProgrammatic(snapshot.segments, snapshot.selection, {
-              focus: true,
-              recordUndo: false,
-            });
-            return;
-          }
+          event.preventDefault();
+          performHistoryStep('undo', { start: selStart, end: selEnd });
+          return;
         }
         if ((lower === 'z' && event.shiftKey) || (!isMac && lower === 'y' && !event.shiftKey)) {
-          const snapshot = redoStackRef.current.pop();
-          if (snapshot) {
-            event.preventDefault();
-            undoStackRef.current.push({
-              segments: normalizeComposerSegments(segmentsRef.current),
-              selection: { start: selStart, end: selEnd },
-            });
-            lastTypingSnapshotAtRef.current = 0;
-            commitProgrammatic(snapshot.segments, snapshot.selection, {
-              focus: true,
-              recordUndo: false,
-            });
-            return;
-          }
+          event.preventDefault();
+          performHistoryStep('redo', { start: selStart, end: selEnd });
+          return;
         }
       }
 
@@ -1577,7 +1765,8 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         }
       }
 
-      // Clean single-step ArrowLeft / ArrowRight traversal across atomic quote spans
+      // Clean single-step ArrowLeft / ArrowRight traversal, newline+token boundary stepping,
+      // and standard non-collapsed selection collapsing around atomic quote/mention spans.
       if (
         root &&
         (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
@@ -1586,32 +1775,52 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
         !event.altKey &&
         live
       ) {
-        if (event.key === 'ArrowLeft' && live.focus > 0) {
-          const leftQuote = quoteAtModelOffset(segmentsRef.current, live.focus - 1);
-          if (leftQuote) {
+        const hasAtoms = composerSegmentsAtoms(segmentsRef.current).length > 0;
+        if (hasAtoms) {
+          const applyArrowSelection = (nextAnchor: number, nextFocus: number) => {
             event.preventDefault();
-            const nextFocus = live.focus - 1;
-            const nextAnchor = event.shiftKey ? live.anchor : nextFocus;
             applyDomSelection(root, nextAnchor, nextFocus);
-            lastSelectionRef.current = {
+            const nextRange = {
               start: Math.min(nextAnchor, nextFocus),
               end: Math.max(nextAnchor, nextFocus),
             };
+            lastSelectionRef.current = nextRange;
+            onSelectionChangeRef.current?.(nextRange);
+            scrollCaretIntoView(root, nextFocus, docLen);
+          };
+
+          // Without Shift, collapse non-collapsed selection to its start/end edge.
+          if (!collapsed && !event.shiftKey) {
+            const target = event.key === 'ArrowLeft' ? live.start : live.end;
+            applyArrowSelection(target, target);
             return;
           }
-        }
-        if (event.key === 'ArrowRight' && live.focus < docLen) {
-          const rightQuote = quoteAtModelOffset(segmentsRef.current, live.focus);
-          if (rightQuote) {
-            event.preventDefault();
-            const nextFocus = live.focus + 1;
-            const nextAnchor = event.shiftKey ? live.anchor : nextFocus;
-            applyDomSelection(root, nextAnchor, nextFocus);
-            lastSelectionRef.current = {
-              start: Math.min(nextAnchor, nextFocus),
-              end: Math.max(nextAnchor, nextFocus),
-            };
-            return;
+
+          const modelText = composerSegmentsModelText(segmentsRef.current);
+          if (event.key === 'ArrowLeft' && live.focus > 0) {
+            const leftIsToken = Boolean(quoteAtModelOffset(segmentsRef.current, live.focus - 1));
+            const leftIsNewlineNextToToken =
+              modelText[live.focus - 1] === '\n' &&
+              (Boolean(quoteAtModelOffset(segmentsRef.current, live.focus)) ||
+                (live.focus >= 2 && Boolean(quoteAtModelOffset(segmentsRef.current, live.focus - 2))));
+            if (leftIsToken || leftIsNewlineNextToToken) {
+              const nextFocus = live.focus - 1;
+              const nextAnchor = event.shiftKey ? live.anchor : nextFocus;
+              applyArrowSelection(nextAnchor, nextFocus);
+              return;
+            }
+          }
+          if (event.key === 'ArrowRight' && live.focus < docLen) {
+            const rightIsToken = Boolean(quoteAtModelOffset(segmentsRef.current, live.focus));
+            const rightIsNewlineBeforeToken =
+              modelText[live.focus] === '\n' &&
+              Boolean(quoteAtModelOffset(segmentsRef.current, live.focus + 1));
+            if (rightIsToken || rightIsNewlineBeforeToken) {
+              const nextFocus = live.focus + 1;
+              const nextAnchor = event.shiftKey ? live.anchor : nextFocus;
+              applyArrowSelection(nextAnchor, nextFocus);
+              return;
+            }
           }
         }
       }
@@ -1651,7 +1860,11 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
 
       event.preventDefault();
       if (selectedHasAtom) {
-        event.clipboardData.setData('text/plain', formatComposerSegments(selected));
+        const plainClipboard =
+          composerSegmentsQuotes(selected).length > 0
+            ? formatComposerSegments(selected)
+            : composerSegmentsPlainText(selected);
+        event.clipboardData.setData('text/plain', plainClipboard);
         event.clipboardData.setData(COMPOSER_SEGMENTS_MIME, JSON.stringify(selected));
       } else {
         event.clipboardData.setData('text/plain', composerSegmentsPlainText(selected));
@@ -1681,7 +1894,12 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
               const typed = entry as {
                 type?: unknown;
                 text?: unknown;
-                quote?: { text?: unknown; sourceTurnId?: unknown; sourceRole?: unknown };
+                quote?: {
+                  text?: unknown;
+                  sourceTurnId?: unknown;
+                  sourceRole?: unknown;
+                  mention?: unknown;
+                };
               };
               if (typed.type === 'text' && typeof typed.text === 'string') {
                 incoming.push({ type: 'text', text: typed.text });
@@ -1690,12 +1908,19 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
                 typed.quote &&
                 typeof typed.quote.text === 'string'
               ) {
-                const quoteText = normalizeQuoteText(typed.quote.text);
+                const parsedMention =
+                  typed.quote.mention !== undefined
+                    ? parseComposerMention(typed.quote.mention)
+                    : null;
+                const quoteText = parsedMention
+                  ? '@' + parsedMention.name
+                  : normalizeQuoteText(typed.quote.text);
                 if (!quoteText) continue;
                 const fresh: ComposerQuoteItem = {
                   id: newId('quote'),
                   text: quoteText,
-                  ...(typeof typed.quote.sourceTurnId === 'string'
+                  ...(parsedMention ? { mention: parsedMention } : {}),
+                  ...(typeof typed.quote.sourceTurnId === 'string' && typed.quote.sourceTurnId
                     ? { sourceTurnId: typed.quote.sourceTurnId }
                     : {}),
                   ...(typed.quote.sourceRole === 'user' || typed.quote.sourceRole === 'assistant'
@@ -1834,19 +2059,158 @@ export const InlineQuoteInput = forwardRef<InlineQuoteInputHandle, InlineQuoteIn
           onCompositionStart={() => {
             isComposingRef.current = true;
             compositionStartPlainRef.current = composerSegmentsModelText(segmentsRef.current);
+            compositionStartSnapshotRef.current = {
+              segments: normalizeComposerSegments(segmentsRef.current),
+              selection: currentRangeOrEnd(),
+            };
             if (editorRef.current) editorRef.current.dataset.empty = '0';
             onCompositionStart?.();
           }}
           onCompositionEnd={(event) => {
             isComposingRef.current = false;
             const startPlain = compositionStartPlainRef.current;
+            const startSnapshot = compositionStartSnapshotRef.current;
+            const pendingExternal = pendingExternalSegmentsRef.current;
             compositionStartPlainRef.current = null;
+            compositionStartSnapshotRef.current = null;
+            pendingExternalSegmentsRef.current = null;
             onCompositionEnd?.();
-            syncFromDomInput(true, event.data, startPlain ?? undefined);
+
+            const root = editorRef.current;
+            if (pendingExternal !== null && root) {
+              // An external `segments` update arrived mid-composition (e.g. draft clear/switch or
+              // external quote insertion). Reconcile against `pendingExternal` instead of letting
+              // stale pre-composition DOM overwrite React state.
+              const pendingSel = pendingSelectionRef.current;
+              const shouldFocus = pendingFocusRef.current;
+              pendingSelectionRef.current = null;
+              pendingFocusRef.current = false;
+              const keepHistory = keepHistoryOnSyncRef.current;
+              keepHistoryOnSyncRef.current = false;
+
+              if (pendingExternal.length > 0 && pendingSel && event.data) {
+                const insertedText = event.data.replace(/\r\n?/g, '\n');
+                const result = insertSegmentsAtRange(
+                  pendingExternal,
+                  [{ type: 'text', text: insertedText }],
+                  pendingSel,
+                  { maxLength, maxQuotes },
+                );
+                const prevPlain = composerSegmentsModelText(pendingExternal);
+                renderSegmentsToDom(
+                  root,
+                  result.segments,
+                  openQuoteId,
+                  quoteTitle,
+                  Boolean(onMentionClick),
+                  activeMentionId,
+                );
+                observerRef.current?.takeRecords();
+                segmentsRef.current = result.segments;
+                lastEmittedRef.current = result.segments;
+                root.dataset.empty = composerSegmentsHasRawContent(result.segments) ? '0' : '1';
+                const nextSel = { start: result.caret, end: result.caret };
+                lastSelectionRef.current = nextSel;
+                if ((shouldFocus || document.activeElement === root) && !disabled) {
+                  if (shouldFocus) root.focus({ preventScroll: true });
+                  applyDomSelection(root, result.caret, result.caret);
+                  scrollCaretIntoView(root, result.caret, composerSegmentsLength(result.segments));
+                }
+                pushUndo(pendingExternal, pendingSel);
+                onChangeRef.current(result.segments, nextSel);
+                if (onTextEdited) {
+                  const nextPlain = composerSegmentsModelText(result.segments);
+                  if (nextPlain !== prevPlain) {
+                    onTextEdited({
+                      element: root,
+                      previousPlain: prevPlain,
+                      nextPlain,
+                      inserted: event.data,
+                      caret: result.caret,
+                      hasQuotes: composerSegmentsQuotes(result.segments).length > 0,
+                    });
+                  }
+                }
+              } else {
+                renderSegmentsToDom(
+                  root,
+                  pendingExternal,
+                  openQuoteId,
+                  quoteTitle,
+                  Boolean(onMentionClick),
+                  activeMentionId,
+                );
+                observerRef.current?.takeRecords();
+                segmentsRef.current = pendingExternal;
+                lastEmittedRef.current = pendingExternal;
+                root.dataset.empty = composerSegmentsHasRawContent(pendingExternal) ? '0' : '1';
+                lastTypingSnapshotAtRef.current = 0;
+                lastEditKindRef.current = null;
+                if (!pendingExternal.length) {
+                  lastSelectionRef.current = null;
+                  root.scrollTop = 0;
+                  if (!keepHistory) {
+                    undoStackRef.current = [];
+                    redoStackRef.current = [];
+                  }
+                }
+                const targetSel = pendingSel ?? lastSelectionRef.current;
+                if (shouldFocus && !disabled) {
+                  root.focus({ preventScroll: true });
+                }
+                if (targetSel && (shouldFocus || document.activeElement === root)) {
+                  const len = composerSegmentsLength(pendingExternal);
+                  const start = Math.max(0, Math.min(targetSel.start, len));
+                  const end = Math.max(start, Math.min(targetSel.end, len));
+                  applyDomSelection(root, start, end);
+                  scrollCaretIntoView(root, end, len);
+                  lastSelectionRef.current = { start, end };
+                }
+              }
+              return;
+            }
+
+            syncFromDomInput(true, event.data, startPlain ?? undefined, startSnapshot);
           }}
           onBlur={() => {
             isComposingRef.current = false;
             compositionStartPlainRef.current = null;
+            compositionStartSnapshotRef.current = null;
+            const pendingExternal = pendingExternalSegmentsRef.current;
+            pendingExternalSegmentsRef.current = null;
+            const root = editorRef.current;
+            if (root) {
+              if (pendingExternal !== null) {
+                const keepHistory = keepHistoryOnSyncRef.current;
+                keepHistoryOnSyncRef.current = false;
+                pendingSelectionRef.current = null;
+                pendingFocusRef.current = false;
+                renderSegmentsToDom(
+                  root,
+                  pendingExternal,
+                  openQuoteId,
+                  quoteTitle,
+                  Boolean(onMentionClick),
+                  activeMentionId,
+                );
+                observerRef.current?.takeRecords();
+                segmentsRef.current = pendingExternal;
+                lastEmittedRef.current = pendingExternal;
+                root.dataset.empty = composerSegmentsHasRawContent(pendingExternal) ? '0' : '1';
+                lastTypingSnapshotAtRef.current = 0;
+                lastEditKindRef.current = null;
+                if (!pendingExternal.length) {
+                  lastSelectionRef.current = null;
+                  root.scrollTop = 0;
+                  if (!keepHistory) {
+                    undoStackRef.current = [];
+                    redoStackRef.current = [];
+                  }
+                }
+              } else {
+                root.dataset.empty = composerSegmentsHasRawContent(segmentsRef.current) ? '0' : '1';
+              }
+            }
             onBlur?.();
           }}
         />

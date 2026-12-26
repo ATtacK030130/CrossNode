@@ -924,6 +924,32 @@ export function serializeComposerDoc(segments: readonly ComposerSegment[]): stri
   return JSON.stringify(normalized);
 }
 
+/** Validates and normalizes a serialized `ComposerMention` payload (from draft storage or clipboard). */
+export function parseComposerMention(raw: unknown): ComposerMention | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const m = raw as Record<string, unknown>;
+  if (
+    typeof m.profileId !== 'string' ||
+    !m.profileId ||
+    typeof m.provider !== 'string' ||
+    !m.provider ||
+    typeof m.name !== 'string' ||
+    !m.name
+  ) {
+    return null;
+  }
+  return {
+    profileId: m.profileId,
+    provider: m.provider,
+    name: m.name,
+    ...(typeof m.model === 'string' || m.model === null ? { model: m.model } : {}),
+    ...(typeof m.modelProvider === 'string' || m.modelProvider === null
+      ? { modelProvider: m.modelProvider }
+      : {}),
+    ...(typeof m.effort === 'string' || m.effort === null ? { effort: m.effort } : {}),
+  };
+}
+
 /** Parses and validates a persisted composer document; returns `null` if missing or malformed. */
 export function parseComposerDoc(raw: string | null | undefined): ComposerSegment[] | null {
   if (!raw) return null;
@@ -955,28 +981,9 @@ export function parseComposerDoc(raw: string | null | undefined): ComposerSegmen
             : {}),
         };
         if (qObj.mention !== undefined) {
-          if (!qObj.mention || typeof qObj.mention !== 'object') return null;
-          const m = qObj.mention as Record<string, unknown>;
-          if (
-            typeof m.profileId !== 'string' ||
-            !m.profileId ||
-            typeof m.provider !== 'string' ||
-            !m.provider ||
-            typeof m.name !== 'string' ||
-            !m.name
-          ) {
-            return null;
-          }
-          quote.mention = {
-            profileId: m.profileId,
-            provider: m.provider,
-            name: m.name,
-            ...(typeof m.model === 'string' || m.model === null ? { model: m.model } : {}),
-            ...(typeof m.modelProvider === 'string' || m.modelProvider === null
-              ? { modelProvider: m.modelProvider }
-              : {}),
-            ...(typeof m.effort === 'string' || m.effort === null ? { effort: m.effort } : {}),
-          };
+          const mention = parseComposerMention(qObj.mention);
+          if (!mention) return null;
+          quote.mention = mention;
         }
         out.push({ type: 'quote', quote });
         continue;

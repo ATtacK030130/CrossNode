@@ -2389,6 +2389,7 @@ export function ChatComposer({
               ariaControls={slashOpen ? slashId : undefined}
               ariaActivedescendant={slashOpen && selected ? slashId + '-' + selected.name : undefined}
               segments={activeInlineSegments}
+              historyScopeKey={`${inlineQuoteKey ?? ''}:${slashChipActive && slashChipCommand ? slashChipRawName : ''}`}
               placeholder={
                 slashChipActive && slashChipCommand
                   ? (slashChipCommand.argumentHint || slashChipCommand.description || placeholder)
