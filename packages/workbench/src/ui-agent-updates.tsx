@@ -179,9 +179,10 @@ function jobItemStatusLabel(status: JobItem['status']): { label: string; tone: T
 function updateAction(rawItem: AgentUpdateInstallationItem) {
   const item = asExtended(rawItem);
   const status = installationStatus(rawItem);
-  if (status === 'broken' && item.can_reinstall) return 'reinstall';
-  if (item.capability !== 'auto_update' || (status !== 'ok' && status !== 'unchecked')) return 'check';
   if (item.check_mode === 'git_source' && item.source_dirty === true) return 'check';
+  if (status === 'broken' && item.can_reinstall) return 'reinstall';
+  if (item.check_mode === 'git_source' && item.can_reinstall && item.capability === 'auto_update' && status !== 'offline') return 'reinstall';
+  if (item.capability !== 'auto_update' || (status !== 'ok' && status !== 'unchecked')) return 'check';
   if (item.update_available === false) return 'check';
   if (item.check_mode === 'update_only') return 'onDemand';
   return status === 'ok' && item.update_available === true ? 'update' : 'check';
@@ -203,6 +204,9 @@ function statusBadge(rawItem: AgentUpdateInstallationItem) {
   }
   if (item.check_mode === 'git_source' && item.source_dirty === true) {
     return <Pill tone="wait">{t('有未提交改动', 'Uncommitted changes')}</Pill>;
+  }
+  if (item.check_mode === 'git_source' && item.can_reinstall && item.last_update_result?.status === 'failed') {
+    return <Pill tone="bad">{t('上次构建失败', 'Last build failed')}</Pill>;
   }
   if (item.update_available === true) return <Pill tone="wait">{t('可更新', 'Update available')}</Pill>;
   if (item.update_available === false) return <Pill tone="ended">{t('已是最新', 'Up to date')}</Pill>;
@@ -589,17 +593,17 @@ function InstallationRow({ item: rawItem, busyLabel }: { item: AgentUpdateInstal
   const checkLabel = status === 'uncertain' ? t('复测版本', 'Recheck version')
     : status === 'unchecked' ? t('检查', 'Check')
       : item.capability === 'managed_externally' ? t('重新扫描', 'Rescan') : t('重新检查', 'Check again');
+  const isGitSource = item.check_mode === 'git_source';
   const labels = {
     check: checkLabel,
     update: t('更新', 'Update'),
     onDemand: t('检查并更新', 'Check & update'),
-    reinstall: t('重新安装', 'Reinstall'),
+    reinstall: isGitSource ? t('重新构建', 'Rebuild') : t('重新安装', 'Reinstall'),
   };
   const { channels, supportsVersionPin } = resolveChannelCapabilities(item);
   const showChannelMenu = item.capability === 'auto_update'
     && status !== 'offline'
     && (channels.length > 0 || supportsVersionPin);
-  const isGitSource = item.check_mode === 'git_source';
   const isDirtyGit = isGitSource && item.source_dirty === true;
   const localCommit = isGitSource ? shortCommit(item.source_commit) : null;
   const remoteCommit = isGitSource ? shortCommit(item.source_remote_commit) : null;

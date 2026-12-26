@@ -1045,3 +1045,170 @@ test('AgentUpdates end-to-end: Antigravity release check, Grok GROK_HOME dual-ch
     await fs.rm(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test('classifyLocalInstallation prevents unrelated parent .git from hijacking global npm or standalone DSH', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-classify-'));
+  try {
+    // Parent directory has an unrelated .git repo (e.g., user dotfiles).
+    await fs.mkdir(path.join(tmpRoot, '.git'), { recursive: true });
+    await fs.writeFile(path.join(tmpRoot, 'package.json'), JSON.stringify({ name: 'user-home-dotfiles' }));
+
+    // 1. Global npm shim for DSH under parent .git must classify as npm_global, NOT source_checkout.
+    const npmDir = path.join(tmpRoot, 'AppData', 'Roaming', 'npm');
+    const pkgDir = path.join(npmDir, 'node_modules', '@deepseek-ai', 'dsh');
+    await fs.mkdir(pkgDir, { recursive: true });
+    await fs.writeFile(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version: '0.4.0' }));
+    const npmShim = path.join(npmDir, 'dsh.cmd');
+    await fs.writeFile(npmShim, '@echo off\n');
+    const npmClassified = await classifyLocalInstallation({
+      provider: 'dsh',
+      executable: npmShim,
+      executableArgs: [],
+      resolvedPath: npmShim,
+      platform: 'win32',
+    });
+    assert.equal(npmClassified.owner, 'npm_global');
+    assert.equal(npmClassified.package_name, '@deepseek-ai/dsh');
+    assert.equal(npmClassified.check_mode, 'npm_registry');
+
+    // 2. Standalone DSH binary inside an unrelated git repo must NOT classify as managed source_checkout.
+    const binDir = path.join(tmpRoot, 'bin');
+    await fs.mkdir(binDir, { recursive: true });
+    const standalone = path.join(binDir, 'dsh.exe');
+    await fs.writeFile(standalone, 'stub');
+    const unrelatedClassified = await classifyLocalInstallation({
+      provider: 'dsh',
+      executable: standalone,
+      executableArgs: [],
+      resolvedPath: standalone,
+      platform: 'win32',
+    });
+    assert.notEqual(unrelatedClassified.owner, 'source_checkout');
+
+    // 3. Real DSH source checkout with apps/cli classifies as managed source_checkout.
+    const dshRepo = path.join(tmpRoot, 'deepseek-harness');
+    await fs.mkdir(path.join(dshRepo, '.git'), { recursive: true });
+    await fs.mkdir(path.join(dshRepo, 'apps', 'cli', 'lib'), { recursive: true });
+    const dshEntry = path.join(dshRepo, 'apps', 'cli', 'lib', 'bin.js');
+    await fs.writeFile(dshEntry, 'console.log("0.4.0-alpha.2");\n');
+    const repoClassified = await classifyLocalInstallation({
+      provider: 'dsh',
+      executable: process.execPath,
+      executableArgs: [dshEntry],
+      resolvedPath: process.execPath,
+      platform: 'win32',
+    });
+    assert.equal(repoClassified.owner, 'source_checkout');
+    assert.equal(repoClassified.capability, 'auto_update');
+    assert.equal(repoClassified.install_dir, dshRepo);
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('DSH source_checkout remains rebuildable after pull-succeeded build-failed or broken probe and persists dirty state', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-rebuild-'));
+  const db = new DatabaseSync(':memory:');
+  try {
+    const dshDir = path.join(tmpRoot, 'deepseek-harness');
+    await fs.mkdir(path.join(dshDir, '.git'), { recursive: true });
+    await fs.mkdir(path.join(dshDir, 'apps', 'cli', 'lib'), { recursive: true });
+    const dshBin = path.join(dshDir, 'apps', 'cli', 'lib', 'bin.js');
+    await fs.writeFile(dshBin, 'console.log("0.4.0-alpha.2");\n');
+
+    let localSha = '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const remoteSha = '2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    let dirty = false;
+    let failBuild = true;
+    let probeBroken = false;
+    let version = '0.3.0';
+
+    const updates = new AgentUpdates(db, fakeNodes(db), {
+      listProfiles: () => [
+        fakeProfile({ id: 'p-dsh', name: 'DSH', provider: 'dsh', executable: process.execPath, executable_args: [dshBin] }),
+      ],
+      assertAppUpdateAvailable: () => {},
+      listActiveBlockers: () => [],
+      invalidateCachesAfterUpdate: async () => {},
+      scanExternalProcesses: async () => [],
+      probeVersion: async () => (probeBroken
+        ? { available: false, version: null, reason: 'EXECUTABLE_CHECK_FAILED' }
+        : { available: true, version, reason: null }),
+      runCommand: async (opts) => {
+        if (opts.executable === 'dotnet') return { exitCode: 0, stdout: '10.0.100 [C:\\dotnet\\sdk]\n', stderr: '' };
+        if (/git(?:\.exe)?$/i.test(path.basename(opts.executable))) {
+          if (opts.args[0] === 'rev-parse' && opts.args[1] === 'HEAD') return { exitCode: 0, stdout: `${localSha}\n`, stderr: '' };
+          if (opts.args[0] === 'rev-parse' && opts.args.includes('@{u}')) return { exitCode: 0, stdout: 'origin/master\n', stderr: '' };
+          if (opts.args[0] === 'rev-parse' && opts.args[1] === '--abbrev-ref') return { exitCode: 0, stdout: 'master\n', stderr: '' };
+          if (opts.args[0] === 'status') return { exitCode: 0, stdout: dirty ? ' M README.md\n' : '', stderr: '' };
+          if (opts.args[0] === 'ls-remote') return { exitCode: 0, stdout: `${remoteSha}\trefs/heads/master\n`, stderr: '' };
+          if (opts.args[0] === 'pull') {
+            localSha = remoteSha;
+            return { exitCode: 0, stdout: 'Fast-forward\n', stderr: '' };
+          }
+        }
+        if (/pnpm(?:\.cmd)?$/i.test(path.basename(opts.executable)) && opts.args.includes('build:artifacts')) {
+          if (failBuild) {
+            return { exitCode: 1, stdout: 'run-gates: 7 passed, 2 failed, 0 skipped.\n', stderr: '' };
+          }
+          probeBroken = false;
+          version = '0.4.0-alpha.2';
+          return { exitCode: 0, stdout: 'built\n', stderr: '' };
+        }
+        return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+      },
+    });
+
+    await updates.check({ force: true });
+    const initial = (await updates.inventory()).installations[0]!;
+    assert.equal(initial.update_available, true);
+    assert.equal(initial.can_reinstall, false);
+
+    // 1. Update pulls HEAD to remoteSha, then build fails -> HEAD now matches remoteSha!
+    const failedJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [initial.installation_key], skip_busy: false })).id,
+    );
+    assert.equal(failedJob.state, 'failed');
+    assert.equal(failedJob.items[0]?.status, 'failed');
+
+    // Re-checking sees localSha === remoteSha (update_available = false), yet can_reinstall stays true!
+    await updates.check({ force: true });
+    const afterFailedCheck = (await updates.inventory()).installations[0]!;
+    assert.equal(afterFailedCheck.update_available, false);
+    assert.equal(afterFailedCheck.last_update_result?.status, 'failed');
+    assert.equal(afterFailedCheck.can_reinstall, true);
+
+    // 2. If repo becomes dirty before rebuild, blockedDirty persists source_dirty = true immediately.
+    dirty = true;
+    const blockedJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [initial.installation_key], skip_busy: false, reinstall: true })).id,
+    );
+    assert.equal(blockedJob.items[0]?.status, 'blocked');
+    assert.equal(blockedJob.items[0]?.blockers[0]?.code, 'SOURCE_DIRTY');
+    assert.equal((await updates.inventory()).installations[0]?.source_dirty, true);
+
+    // 3. Even if --version probe is broken, clean rebuild (reinstall: true) recovers and clears can_reinstall.
+    dirty = false;
+    failBuild = false;
+    probeBroken = true;
+    const rebuildJob = await waitForJob(
+      updates,
+      (await updates.start({ installation_keys: [initial.installation_key], skip_busy: false, reinstall: true })).id,
+    );
+    assert.equal(rebuildJob.state, 'completed');
+    assert.equal(rebuildJob.items[0]?.status, 'updated');
+    assert.equal(rebuildJob.items[0]?.to_version, '0.4.0-alpha.2');
+
+    const recovered = (await updates.inventory()).installations[0]!;
+    assert.equal(recovered.can_reinstall, false);
+    assert.equal(recovered.health, 'ok');
+    assert.equal(recovered.last_update_result?.status, 'updated');
+
+    await updates.close();
+  } finally {
+    db.close();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  }
+});

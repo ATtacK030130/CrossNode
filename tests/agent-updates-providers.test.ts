@@ -703,6 +703,25 @@ test('inspectGitSourceRepo compares full commit hashes, displays 7-char hashes, 
   assert.equal(noUpstream.localCommit, 'abcdef1');
   assert.equal(noUpstream.updateAvailable, null);
   assert.ok(noUpstream.error);
+
+  // git status failure must surface an error rather than silently claiming clean.
+  const statusFailed = await inspectGitSourceRepo({
+    installDir: '/repo/dsh',
+    runCommand: async (opts) => {
+      const cmd = opts.args.join(' ');
+      if (cmd === 'rev-parse HEAD') return { exitCode: 0, stdout: `${localHash}\n`, stderr: '' };
+      if (cmd === 'rev-parse --abbrev-ref HEAD') return { exitCode: 0, stdout: 'main\n', stderr: '' };
+      if (cmd === 'rev-parse --abbrev-ref --symbolic-full-name @{u}') {
+        return { exitCode: 0, stdout: 'origin/main\n', stderr: '' };
+      }
+      if (cmd === 'status --porcelain') {
+        return { exitCode: 128, stdout: '', stderr: 'fatal: index file corrupt' };
+      }
+      return { exitCode: 1, stdout: '', stderr: '' };
+    },
+  });
+  assert.equal(statusFailed.updateAvailable, null);
+  assert.match(statusFailed.error ?? '', /工作区状态|corrupt/i);
 });
 
 test('updateGitSourceRepo blocks dirty repos and runs ff-only pull + provider build commands', async () => {
@@ -733,15 +752,19 @@ test('updateGitSourceRepo blocks dirty repos and runs ff-only pull + provider bu
   );
   assert.deepEqual(dirtyCommands, ['git rev-parse HEAD', 'git status --porcelain']);
 
-  // 2. dsh happy path on win32 uses pnpm.cmd + build:artifacts with 10 min timeout.
+  // 2. dsh happy path on win32 with .NET SDK installed uses pnpm.cmd + build:artifacts without skipping CUA.
   let pulled = false;
-  const dshCommands: Array<{ exe: string; args: string[]; timeoutMs: number }> = [];
+  const dshCommands: Array<{ exe: string; args: string[]; timeoutMs: number; env?: NodeJS.ProcessEnv }> = [];
   const dshRes = await updateGitSourceRepo({
     provider: 'dsh',
     installDir: 'D:\\repos\\deepseek-harness',
     platform: 'win32',
+    baseEnv: { PATH: 'C:\\Windows\\System32' },
     runCommand: async (opts) => {
-      dshCommands.push({ exe: opts.executable, args: opts.args, timeoutMs: opts.timeoutMs });
+      dshCommands.push({ exe: opts.executable, args: opts.args, timeoutMs: opts.timeoutMs, env: opts.env });
+      if (opts.executable === 'dotnet' && opts.args.join(' ') === '--list-sdks') {
+        return { exitCode: 0, stdout: '10.0.100 [C:\\Program Files\\dotnet\\sdk]\n', stderr: '' };
+      }
       if (opts.args.join(' ') === 'rev-parse HEAD') {
         return {
           exitCode: 0,
@@ -760,6 +783,8 @@ test('updateGitSourceRepo blocks dirty repos and runs ff-only pull + provider bu
     },
   });
   assert.equal(dshRes.ok, true);
+  assert.equal(dshRes.skippedCuaHelper, false);
+  assert.equal(dshRes.note, null);
   assert.equal(dshRes.beforeCommit, '1111111');
   assert.equal(dshRes.afterCommit, '2222222');
   assert.deepEqual(
@@ -769,12 +794,170 @@ test('updateGitSourceRepo blocks dirty repos and runs ff-only pull + provider bu
       'git status --porcelain',
       'git pull --ff-only',
       'pnpm.cmd install',
+      'dotnet --list-sdks',
       'pnpm.cmd run build:artifacts',
       'git rev-parse HEAD',
     ],
   );
   assert.equal(dshCommands[3]!.timeoutMs, 10 * 60 * 1000);
-  assert.equal(dshCommands[4]!.timeoutMs, 10 * 60 * 1000);
+  assert.equal(dshCommands[5]!.timeoutMs, 10 * 60 * 1000);
+  assert.equal(dshCommands[5]!.env?.DSH_SKIP_CUA_HELPER_BUILD, undefined);
+
+  // 2b. dsh on win32 without .NET SDK skips native CUA helper while preserving baseEnv.
+  let noSdkBuildEnv: NodeJS.ProcessEnv | undefined;
+  let noSdkLog = '';
+  const noSdkRes = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: 'D:\\repos\\deepseek-harness',
+    platform: 'win32',
+    baseEnv: { PATH: 'C:\\tools;C:\\Windows\\System32' },
+    onLog: (chunk) => {
+      noSdkLog += chunk;
+    },
+    runCommand: async (opts) => {
+      if (opts.executable === 'dotnet' && opts.args.join(' ') === '--list-sdks') {
+        return { exitCode: 0, stdout: '', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'rev-parse HEAD') {
+        return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      if (opts.args.join(' ') === 'run build:artifacts') {
+        noSdkBuildEnv = opts.env;
+        return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(noSdkRes.ok, true);
+  assert.equal(noSdkRes.skippedCuaHelper, true);
+  assert.match(noSdkRes.note ?? '', /Computer Use helper/);
+  assert.equal(noSdkBuildEnv?.DSH_SKIP_CUA_HELPER_BUILD, '1');
+  assert.equal(noSdkBuildEnv?.PATH, 'C:\\tools;C:\\Windows\\System32');
+  assert.match(noSdkLog, /DSH_SKIP_CUA_HELPER_BUILD=1/);
+
+  // 2c. dsh on win32 with incompatible .NET SDK (only CUA helper gate fails) retries once with skip flag.
+  let cuaOnlyAttempts = 0;
+  const cuaRetryRes = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: 'D:\\repos\\deepseek-harness',
+    platform: 'win32',
+    baseEnv: { PATH: 'C:\\Windows\\System32' },
+    runCommand: async (opts) => {
+      if (opts.executable === 'dotnet' && opts.args.join(' ') === '--list-sdks') {
+        return { exitCode: 0, stdout: '8.0.400 [C:\\Program Files\\dotnet\\sdk]\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'rev-parse HEAD') {
+        return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      if (opts.args.join(' ') === 'run build:artifacts') {
+        cuaOnlyAttempts += 1;
+        if (cuaOnlyAttempts === 1) {
+          assert.equal(opts.env?.DSH_SKIP_CUA_HELPER_BUILD, undefined);
+          return {
+            exitCode: 1,
+            stdout: 'run-gates: unsuccessful gates:\n  - FAILED Computer Use helper (6.56s, exit 1)\n    pnpm run build:native-cua\nrun-gates: 8 passed, 1 failed, 0 skipped in 160.48s.\n',
+            stderr: '',
+          };
+        }
+        assert.equal(opts.env?.DSH_SKIP_CUA_HELPER_BUILD, '1');
+        return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(cuaRetryRes.ok, true);
+  assert.equal(cuaOnlyAttempts, 2);
+  assert.equal(cuaRetryRes.skippedCuaHelper, true);
+
+  // 2d. Non-CUA gate failure must NOT retry with DSH_SKIP_CUA_HELPER_BUILD=1.
+  let nonCuaAttempts = 0;
+  const nonCuaFail = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: 'D:\\repos\\deepseek-harness',
+    platform: 'win32',
+    baseEnv: { PATH: 'C:\\Windows\\System32' },
+    runCommand: async (opts) => {
+      if (opts.executable === 'dotnet' && opts.args.join(' ') === '--list-sdks') {
+        return { exitCode: 0, stdout: '10.0.100 [C:\\Program Files\\dotnet\\sdk]\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'rev-parse HEAD') {
+        return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      if (opts.args.join(' ') === 'run build:artifacts') {
+        nonCuaAttempts += 1;
+        return {
+          exitCode: 1,
+          stdout: 'run-gates: unsuccessful gates:\n  - FAILED client compiler (12.0s, exit 1)\nrun-gates: 7 passed, 2 failed, 0 skipped.\n',
+          stderr: '',
+        };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(nonCuaFail.ok, false);
+  assert.equal(nonCuaAttempts, 1);
+
+  // 2e. Standalone pnpm.exe fallback on win32 when pnpm.cmd is missing.
+  const pnpmFallbackCalls: string[] = [];
+  const pnpmFallbackRes = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: 'D:\\repos\\deepseek-harness',
+    platform: 'win32',
+    baseEnv: { PATH: 'C:\\pnpm', DSH_SKIP_CUA_HELPER_BUILD: '1' },
+    runCommand: async (opts) => {
+      pnpmFallbackCalls.push(`${opts.executable} ${opts.args.join(' ')}`);
+      if (opts.args.join(' ') === 'rev-parse HEAD') {
+        return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      }
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      if (opts.executable === 'pnpm.cmd') {
+        return { exitCode: 1, stdout: '', stderr: "'pnpm.cmd' is not recognized as an internal or external command" };
+      }
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(pnpmFallbackRes.ok, true);
+  assert.ok(pnpmFallbackCalls.includes('pnpm.exe install'));
+  assert.ok(pnpmFallbackCalls.includes('pnpm.exe run build:artifacts'));
+
+  // 2f. macOS without Swift skips CUA helper; Linux does not probe dotnet or xcrun.
+  let macBuildEnv: NodeJS.ProcessEnv | undefined;
+  const macRes = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: '/repos/deepseek-harness',
+    platform: 'darwin',
+    baseEnv: { PATH: '/usr/bin:/bin' },
+    runCommand: async (opts) => {
+      if (opts.executable === '/usr/bin/xcrun') return { exitCode: 1, stdout: '', stderr: 'xcrun: error: unable to find utility "swift"' };
+      if (opts.args.join(' ') === 'rev-parse HEAD') return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      if (opts.args.join(' ') === 'run build:artifacts') macBuildEnv = opts.env;
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(macRes.ok, true);
+  assert.equal(macRes.skippedCuaHelper, true);
+  assert.equal(macBuildEnv?.DSH_SKIP_CUA_HELPER_BUILD, '1');
+
+  const linuxCalls: string[] = [];
+  const linuxRes = await updateGitSourceRepo({
+    provider: 'dsh',
+    installDir: '/repos/deepseek-harness',
+    platform: 'linux',
+    baseEnv: { PATH: '/usr/bin:/bin' },
+    runCommand: async (opts) => {
+      linuxCalls.push(opts.executable);
+      if (opts.args.join(' ') === 'rev-parse HEAD') return { exitCode: 0, stdout: '1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', stderr: '' };
+      if (opts.args.join(' ') === 'status --porcelain') return { exitCode: 0, stdout: '', stderr: '' };
+      return { exitCode: 0, stdout: 'ok\n', stderr: '' };
+    },
+  });
+  assert.equal(linuxRes.ok, true);
+  assert.equal(linuxRes.skippedCuaHelper, false);
+  assert.ok(!linuxCalls.includes('dotnet') && !linuxCalls.includes('/usr/bin/xcrun'));
 
   // 3. zcode happy path on linux uses pnpm --filter @zcode/cli run build.
   const zcodeCommands: string[] = [];

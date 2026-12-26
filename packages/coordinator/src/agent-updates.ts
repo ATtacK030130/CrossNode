@@ -435,7 +435,12 @@ export class AgentUpdates {
       (classification.owner === 'unknown' || classification.owner === 'native_self_updater') ? stored.last_known_meta : null;
     const owner = recovery?.owner ?? classification.owner;
     const packageName = recovery?.package_name ?? classification.package_name;
-    const canRepair = isPackageOwner(owner) && !!packageName && !!(recovery?.install_dir ?? classification.install_dir);
+    const installDir = recovery?.install_dir ?? classification.install_dir;
+    const canRepairPackage = isPackageOwner(owner) && !!packageName && !!installDir;
+    const canRebuildSource = owner === 'source_checkout' && classification.capability === 'auto_update' && !!installDir;
+    const canReinstall = (stored.health === 'broken' && (canRepairPackage || canRebuildSource))
+      || (canRebuildSource && stored.source_dirty !== true
+        && (stored.last_update_result?.status === 'failed' || stored.last_update_result?.status === 'uncertain'));
     const channelVersions = stored.channel_versions ?? item.channel_versions ?? null;
     const effectiveClassification = recovery
       ? { ...classification, owner, package_name: packageName, capability: 'unsupported' as const }
@@ -462,7 +467,7 @@ export class AgentUpdates {
       current_version: stored.current_version ?? this.readCachedDiscoveryVersion(item),
       latest_version: stored.latest_version, update_available: stored.update_available, health: stored.health,
       check_status: stored.check_status, checked_at: stored.checked_at, check_error: stored.check_error,
-      last_update_result: stored.last_update_result, can_reinstall: stored.health === 'broken' && canRepair,
+      last_update_result: stored.last_update_result, can_reinstall: canReinstall,
       updating: this.activeInstallations.has(item.installation_key),
     };
   }
@@ -1014,7 +1019,7 @@ export class AgentUpdates {
 
     // Managed Git source checkout update (DSH / ZCode)
     if (gitSource && classification.install_dir) {
-      if (!job.reinstall && query.available === false) {
+      if (!job.reinstall && query.available === false && hydrated.last_update_result?.status !== 'failed') {
         item.status = 'up_to_date';
         item.to_version = item.from_version;
         item.message = target.source_commit
@@ -1028,10 +1033,15 @@ export class AgentUpdates {
         provider: provider as 'dsh' | 'zcode',
         installDir: classification.install_dir,
         platform: this.platform,
+        baseEnv: process.env,
         runCommand: runner,
         onLog,
       });
       if (gitRes.blockedDirty) {
+        target.source_dirty = true;
+        const stored = this.readStored(target.installation_key);
+        stored.source_dirty = true;
+        this.writeStored(target, stored);
         return block([{ code: 'SOURCE_DIRTY', message: gitRes.error ?? '源码仓库存在未提交改动，未执行自动更新。' }]);
       }
       item.status = 'verifying';
@@ -1057,11 +1067,14 @@ export class AgentUpdates {
       }
       const commitChanged = Boolean(gitRes.beforeCommit && gitRes.afterCommit && gitRes.beforeCommit !== gitRes.afterCommit);
       const versionChanged = item.to_version !== item.from_version;
-      item.status = commitChanged || versionChanged || job.reinstall ? 'updated' : 'up_to_date';
+      const noteSuffix = gitRes.note ? `（${gitRes.note}）` : '';
+      item.status = commitChanged || versionChanged || job.reinstall || hydrated.last_update_result?.status === 'failed' ? 'updated' : 'up_to_date';
       item.message = item.status === 'updated'
-        ? versionChanged
-          ? `已从 ${item.from_version} 升级到 ${item.to_version}${commitChanged ? `（${gitRes.beforeCommit} → ${gitRes.afterCommit}）` : ''}`
-          : `已拉取并构建最新提交（${gitRes.beforeCommit} → ${gitRes.afterCommit}，v${item.to_version}）`
+        ? versionChanged && item.from_version
+          ? `已从 ${item.from_version} 升级到 ${item.to_version}${commitChanged ? `（${gitRes.beforeCommit} → ${gitRes.afterCommit}）` : ''}${noteSuffix}`
+          : commitChanged
+            ? `已拉取并构建最新提交（${gitRes.beforeCommit} → ${gitRes.afterCommit}，v${item.to_version}）${noteSuffix}`
+            : `已重新构建源码（${gitRes.afterCommit ?? item.to_version}，v${item.to_version}）${noteSuffix}`
         : `源码仓库已是最新（${gitRes.afterCommit ?? item.to_version}）。`;
       return;
     }

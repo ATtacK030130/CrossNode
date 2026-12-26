@@ -1173,10 +1173,8 @@ export async function inspectGitSourceRepo(options: {
     : '';
   const upstream = rawUpstream || null;
 
-  const dirty =
-    statusRes.exitCode === 0 && !statusRes.timedOut && !statusRes.error
-      ? statusRes.stdout.trim().length > 0
-      : false;
+  const statusOk = statusRes.exitCode === 0 && !statusRes.timedOut && !statusRes.error;
+  const dirty = statusOk ? statusRes.stdout.trim().length > 0 : false;
 
   const localFull =
     headRes.exitCode === 0 && !headRes.timedOut && !headRes.error
@@ -1193,6 +1191,18 @@ export async function inspectGitSourceRepo(options: {
       dirty,
       updateAvailable: null,
       error: formatCommandFailure('读取本地 Git HEAD', headRes),
+    };
+  }
+
+  if (!statusOk) {
+    return {
+      branch,
+      upstream,
+      localCommit,
+      remoteCommit: null,
+      dirty: false,
+      updateAvailable: null,
+      error: formatCommandFailure('检查源码仓库工作区状态', statusRes),
     };
   }
 
@@ -1261,21 +1271,76 @@ export async function inspectGitSourceRepo(options: {
   };
 }
 
+const CUA_TOOLCHAIN_CHECK_TIMEOUT_MS = 15_000;
+
+function isMissingCommandFailure(
+  result: Awaited<ReturnType<ProviderCommandRunner>>,
+): boolean {
+  const combined = `${result.error ?? ''}\n${result.stderr}\n${result.stdout}`;
+  return /\bENOENT\b|is not recognized as an internal or external command|不是内部或外部命令/i.test(combined);
+}
+
+function isCuaHelperOnlyBuildFailure(
+  result: Awaited<ReturnType<ProviderCommandRunner>>,
+): boolean {
+  const combined = `${result.stdout}\n${result.stderr}`;
+  return /\bbuild:native-cua\b|FAILED Computer Use helper/i.test(combined)
+    && /run-gates:\s+\d+\s+passed,\s+1\s+failed\b/i.test(combined);
+}
+
+async function detectDshNativeCuaToolchain(options: {
+  platform: NodeJS.Platform;
+  installDir: string;
+  baseEnv: NodeJS.ProcessEnv;
+  runCommand: ProviderCommandRunner;
+}): Promise<{ available: boolean; alreadySkipped: boolean; missingLabel: string | null }> {
+  if (options.baseEnv.DSH_SKIP_CUA_HELPER_BUILD === '1') {
+    return { available: false, alreadySkipped: true, missingLabel: null };
+  }
+  if (options.platform === 'win32') {
+    const res = await runCommandSafe(options.runCommand, {
+      executable: 'dotnet',
+      args: ['--list-sdks'],
+      cwd: options.installDir,
+      env: options.baseEnv,
+      timeoutMs: CUA_TOOLCHAIN_CHECK_TIMEOUT_MS,
+    });
+    const hasSdk = res.exitCode === 0 && !res.timedOut && !res.error && /^\s*\d+\.\d+/m.test(res.stdout);
+    return { available: hasSdk, alreadySkipped: false, missingLabel: hasSdk ? null : '.NET SDK' };
+  }
+  if (options.platform === 'darwin') {
+    const res = await runCommandSafe(options.runCommand, {
+      executable: '/usr/bin/xcrun',
+      args: ['--find', 'swift'],
+      cwd: options.installDir,
+      env: options.baseEnv,
+      timeoutMs: CUA_TOOLCHAIN_CHECK_TIMEOUT_MS,
+    });
+    const hasSwift = res.exitCode === 0 && !res.timedOut && !res.error && res.stdout.trim().length > 0;
+    return { available: hasSwift, alreadySkipped: false, missingLabel: hasSwift ? null : 'Xcode / Swift 工具链' };
+  }
+  return { available: true, alreadySkipped: false, missingLabel: null };
+}
+
 export async function updateGitSourceRepo(options: {
   provider: 'dsh' | 'zcode';
   installDir: string;
   platform?: NodeJS.Platform;
+  baseEnv?: NodeJS.ProcessEnv;
   runCommand: ProviderCommandRunner;
   onLog?: (chunk: string) => void;
 }): Promise<{
   ok: boolean;
   blockedDirty?: boolean;
+  skippedCuaHelper?: boolean;
+  note?: string | null;
   beforeCommit: string | null;
   afterCommit: string | null;
   error?: string;
 }> {
   const platform = options.platform ?? process.platform;
-  const pnpmExecutable = platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+  const baseEnv = options.baseEnv ?? process.env;
+  let pnpmExecutable = platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 
   const readShortHead = async (): Promise<string | null> => {
     const res = await runCommandSafe(options.runCommand, {
@@ -1334,13 +1399,32 @@ export async function updateGitSourceRepo(options: {
   }
 
   options.onLog?.(`$ ${pnpmExecutable} install\n`);
-  const installRes = await runCommandSafe(options.runCommand, {
+  let installRes = await runCommandSafe(options.runCommand, {
     executable: pnpmExecutable,
     args: ['install'],
     cwd: options.installDir,
+    env: options.baseEnv,
     timeoutMs: SOURCE_BUILD_TIMEOUT_MS,
     onOutput: options.onLog,
   });
+  if (
+    platform === 'win32'
+    && pnpmExecutable === 'pnpm.cmd'
+    && (installRes.error || installRes.exitCode !== 0)
+    && !installRes.timedOut
+    && isMissingCommandFailure(installRes)
+  ) {
+    pnpmExecutable = 'pnpm.exe';
+    options.onLog?.(`$ ${pnpmExecutable} install\n`);
+    installRes = await runCommandSafe(options.runCommand, {
+      executable: pnpmExecutable,
+      args: ['install'],
+      cwd: options.installDir,
+      env: options.baseEnv,
+      timeoutMs: SOURCE_BUILD_TIMEOUT_MS,
+      onOutput: options.onLog,
+    });
+  }
   if (installRes.timedOut || installRes.error || installRes.exitCode !== 0) {
     const afterCommit = (await readShortHead()) ?? beforeCommit;
     return {
@@ -1355,18 +1439,64 @@ export async function updateGitSourceRepo(options: {
     options.provider === 'dsh'
       ? ['run', 'build:artifacts']
       : ['--filter', '@zcode/cli', 'run', 'build'];
+  let skippedCuaHelper = false;
+  let buildEnv: NodeJS.ProcessEnv | undefined = options.baseEnv;
+  if (options.provider === 'dsh' && (platform === 'win32' || platform === 'darwin')) {
+    const cuaToolchain = await detectDshNativeCuaToolchain({
+      platform,
+      installDir: options.installDir,
+      baseEnv,
+      runCommand: options.runCommand,
+    });
+    if (!cuaToolchain.available) {
+      skippedCuaHelper = true;
+      buildEnv = { ...baseEnv, DSH_SKIP_CUA_HELPER_BUILD: '1' };
+      if (!cuaToolchain.alreadySkipped) {
+        options.onLog?.(
+          `[Crossnode] 未检测到 ${cuaToolchain.missingLabel}，自动设置 DSH_SKIP_CUA_HELPER_BUILD=1 跳过原生 Computer Use helper 构建。\n`,
+        );
+      }
+    }
+  }
+
   options.onLog?.(`$ ${pnpmExecutable} ${buildArgs.join(' ')}\n`);
-  const buildRes = await runCommandSafe(options.runCommand, {
+  let buildRes = await runCommandSafe(options.runCommand, {
     executable: pnpmExecutable,
     args: buildArgs,
     cwd: options.installDir,
+    env: buildEnv,
     timeoutMs: SOURCE_BUILD_TIMEOUT_MS,
     onOutput: options.onLog,
   });
+  if (
+    options.provider === 'dsh'
+    && (platform === 'win32' || platform === 'darwin')
+    && !skippedCuaHelper
+    && !buildRes.timedOut
+    && !buildRes.error
+    && buildRes.exitCode !== 0
+    && isCuaHelperOnlyBuildFailure(buildRes)
+  ) {
+    skippedCuaHelper = true;
+    buildEnv = { ...baseEnv, DSH_SKIP_CUA_HELPER_BUILD: '1' };
+    options.onLog?.(
+      '[Crossnode] 检测到仅原生 Computer Use helper 构建失败（可能缺少对应版本工具链），自动设置 DSH_SKIP_CUA_HELPER_BUILD=1 重试构建。\n',
+    );
+    options.onLog?.(`$ ${pnpmExecutable} ${buildArgs.join(' ')}\n`);
+    buildRes = await runCommandSafe(options.runCommand, {
+      executable: pnpmExecutable,
+      args: buildArgs,
+      cwd: options.installDir,
+      env: buildEnv,
+      timeoutMs: SOURCE_BUILD_TIMEOUT_MS,
+      onOutput: options.onLog,
+    });
+  }
   const afterCommit = (await readShortHead()) ?? beforeCommit;
   if (buildRes.timedOut || buildRes.error || buildRes.exitCode !== 0) {
     return {
       ok: false,
+      skippedCuaHelper,
       beforeCommit,
       afterCommit,
       error: formatCommandFailure(`执行 ${pnpmExecutable} ${buildArgs.join(' ')}`, buildRes),
@@ -1375,6 +1505,8 @@ export async function updateGitSourceRepo(options: {
 
   return {
     ok: true,
+    skippedCuaHelper,
+    note: skippedCuaHelper ? '已跳过原生 Computer Use helper 构建' : null,
     beforeCommit,
     afterCommit,
   };

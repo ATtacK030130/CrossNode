@@ -67,9 +67,9 @@ async function execute(
     const decoder = new StringDecoder('utf8');
     let channel: ClientChannel | undefined;
     let done = false, dispatched = false, pending = '';
-    // Allow a full registry/Grok check per target, and the 5 minute install
-    // plus both version probes for updates. Activity refreshes the deadline.
-    const timer = setTimeout(() => interrupted(), input.action === 'check' ? 90_000 : 420_000);
+    // Allow a full registry/Grok check per target, and up to a 10 minute source
+    // build/install plus both version probes for updates. Activity refreshes the deadline.
+    const timer = setTimeout(() => interrupted(), input.action === 'check' ? 90_000 : 660_000);
     const finish = (result: Result) => {
       if (done) return;
       done = true;

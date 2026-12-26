@@ -279,6 +279,24 @@ async function inspectMinimaxInstallJson(entry: string, platform: NodeJS.Platfor
   return null;
 }
 
+async function isProviderSourceRepo(provider: AgentProvider, gitDir: string): Promise<boolean> {
+  const paths = pathApi(gitDir);
+  if (provider === 'dsh') {
+    if (await fileExists(paths.join(gitDir, 'apps', 'cli'))) return true;
+    const pkg = await readJsonFile(paths.join(gitDir, 'package.json'));
+    const name = typeof pkg?.name === 'string' ? pkg.name : '';
+    const scripts = pkg?.scripts as Record<string, unknown> | undefined;
+    return name.startsWith('@deepseek-ai/') || typeof scripts?.['build:artifacts'] === 'string';
+  }
+  if (provider === 'zcode') {
+    if (await fileExists(paths.join(gitDir, 'packages', 'cli'))) return true;
+    const pkg = await readJsonFile(paths.join(gitDir, 'package.json'));
+    const name = typeof pkg?.name === 'string' ? pkg.name : '';
+    return /zcode/i.test(name);
+  }
+  return true;
+}
+
 async function findGitRoot(startDir: string): Promise<string | null> {
   const paths = pathApi(startDir);
   let cursor = startDir;
@@ -471,13 +489,21 @@ export async function classifyLocalInstallation(options: {
     return { ...base, owner: 'standalone_versioned', capability: 'auto_update', check_mode: 'npm_registry',
       package_name: '@openai/codex', install_dir: paths.dirname(real), dist_tag: 'latest' };
   }
+  if (provider === 'minimax') {
+    const prefix = await inspectMinimaxInstallJson(real, platform);
+    if (prefix) return prefix;
+  }
+  if (/\/\.volta\/(?:tools\/image\/packages|bin)\//i.test(normalized)) return { ...base, owner: 'volta', capability: 'managed_externally' };
+  if (/\/(?:opt\/homebrew|usr\/local)\/cellar\//i.test(normalized)) return { ...base, owner: 'homebrew', capability: 'managed_externally' };
+  const pkg = await inspectPackage(provider, real, platform);
+  if (pkg) return { ...base, ...pkg, capability: 'auto_update', check_mode: 'npm_registry' };
   if (!/\/node_modules\//i.test(normalized)) {
     let git = await findGitRoot(paths.dirname(real));
     if (!git && provider === 'zcode' && /\.cmd$/i.test(real)) {
       const repo = paths.join(paths.dirname(real), 'repo');
       if (await fileExists(paths.join(repo, '.git')) && /%~dp0repo[\\/]/i.test((await readBoundedRegularText(real, 32768).catch(() => null)) ?? '')) git = repo;
     }
-    if (git) {
+    if (git && await isProviderSourceRepo(provider, git)) {
       const managedSource = provider === 'dsh' || provider === 'zcode';
       return {
         ...base,
@@ -488,14 +514,6 @@ export async function classifyLocalInstallation(options: {
       };
     }
   }
-  if (provider === 'minimax') {
-    const prefix = await inspectMinimaxInstallJson(real, platform);
-    if (prefix) return prefix;
-  }
-  if (/\/\.volta\/(?:tools\/image\/packages|bin)\//i.test(normalized)) return { ...base, owner: 'volta', capability: 'managed_externally' };
-  if (/\/(?:opt\/homebrew|usr\/local)\/cellar\//i.test(normalized)) return { ...base, owner: 'homebrew', capability: 'managed_externally' };
-  const pkg = await inspectPackage(provider, real, platform);
-  if (pkg) return { ...base, ...pkg, capability: 'auto_update', check_mode: 'npm_registry' };
   if (executableArgs.length || /\/node_modules\/|\/(?:pnpm|pnpm-home|npm)\/[^/]+$|\/\.bun\/bin\/|\.[cm]?js$/i.test(normalized)) return base;
   const managed = provider === 'claude' ? managedClaudeInstallation(entry, platform) : undefined;
   const updateExecutable = managed?.stableExecutable ?? entry;

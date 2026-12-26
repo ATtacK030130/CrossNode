@@ -44,6 +44,11 @@ function environment(item: RemoteCheckItemResult, strip: string[] = []): NodeJS.
     env.BUN_INSTALL = path.dirname(path.dirname(dir));
     bins.push(path.join(env.BUN_INSTALL, 'bin'));
   }
+  if (owner === 'source_checkout') {
+    const pnpmHome = process.env.PNPM_HOME
+      || (windows && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'pnpm') : path.join(home, '.local', 'share', 'pnpm'));
+    if (pnpmHome) bins.push(pnpmHome);
+  }
   if (item.classification.update_executable && path.isAbsolute(item.classification.update_executable)) {
     bins.push(path.dirname(item.classification.update_executable));
   }
@@ -80,6 +85,7 @@ function run(command: Command, env: NodeJS.ProcessEnv, timeout: number, stream =
     for (const key of ['stdout', 'stderr'] as const) {
       if (stream) {
         createInterface({ input: child[key] }).on('line', line => {
+          output[key] = (output[key] + `${line}\n`).slice(-65536);
           log(line.replace(/https?:\/\/\S+/gi, '[URL]')
             .replace(/(?:Bearer|token|password|secret|api[_-]?key)[=:\s]+\S+/gi, '[REDACTED]') + '\n');
         });
@@ -263,14 +269,14 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
 
   await probe(request, item);
   const pkg = isPackageOwner(c.owner);
-  if (!item.available && !(request.reinstall && pkg)) {
+  const gitSource = c.owner === 'source_checkout' && (request.provider === 'dsh' || request.provider === 'zcode');
+  if (!item.available && !(request.reinstall && (pkg || gitSource))) {
     return { ...receipt('failed', '未执行更新：无法确认当前安装版本，请重新检查该节点。'),
       broken: isBrokenProbe(item.probe_reason) };
   }
   const grok = c.check_mode === 'grok_cli_json';
   const claudeNative = request.provider === 'claude' && c.owner === 'native_self_updater';
   const minimaxPrefix = request.provider === 'minimax' && c.owner === 'npm_prefix';
-  const gitSource = c.owner === 'source_checkout' && (request.provider === 'dsh' || request.provider === 'zcode');
   const grokHome = grok && c.update_executable ? await resolveGrokHome(c.update_executable) : null;
   let switchedChannel: AgentUpdateChannel | null = null;
   if (claudeNative && (targetChannel === 'stable' || targetChannel === 'latest')) {
@@ -294,17 +300,23 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
   }
   if (gitSource && c.install_dir) {
     await latest(item);
+    if (item.check_error && !request.reinstall) {
+      return receipt('failed', item.check_error);
+    }
     if (!request.reinstall && item.update_available === false) {
       return receipt('up_to_date', item.source_commit ? `源码仓库已是最新提交（${item.source_commit}）。` : `已是最新版本 ${item.current_version}。`);
     }
-    const runner = makeProviderRunner(environment(item), true);
+    const env = environment(item);
+    const runner = makeProviderRunner(env, false);
     const gitRes = await updateGitSourceRepo({
       provider: request.provider as 'dsh' | 'zcode',
       installDir: c.install_dir,
+      baseEnv: env,
       runCommand: runner,
       onLog: log,
     });
     if (gitRes.blockedDirty) {
+      item.source_dirty = true;
       return receipt('blocked', gitRes.error ?? '源码仓库存在未提交改动，未执行自动更新。', 'SOURCE_DIRTY');
     }
     const after = await inspect({ ...request, executable: item.resolved_path });
@@ -321,9 +333,16 @@ async function update(request: RemoteUpdateTargetRequest): Promise<RemoteUpdateT
         broken: isBrokenProbe(after.probe_reason),
       };
     }
-    const changed = Boolean((gitRes.beforeCommit && gitRes.afterCommit && gitRes.beforeCommit !== gitRes.afterCommit) || after.current_version !== item.current_version || request.reinstall);
+    const commitChanged = Boolean(gitRes.beforeCommit && gitRes.afterCommit && gitRes.beforeCommit !== gitRes.afterCommit);
+    const changed = Boolean(commitChanged || after.current_version !== item.current_version || request.reinstall);
+    const noteSuffix = gitRes.note ? `（${gitRes.note}）` : '';
+    const okMessage = changed
+      ? commitChanged
+        ? `已更新源码至 ${gitRes.afterCommit ?? after.current_version}${noteSuffix}。`
+        : `已重新构建源码（${gitRes.afterCommit ?? after.current_version}，v${after.current_version}）${noteSuffix}。`
+      : `源码仓库已是最新（${gitRes.afterCommit ?? after.current_version}）。`;
     return {
-      ...receipt(changed ? 'updated' : 'up_to_date', changed ? `已更新源码至 ${gitRes.afterCommit ?? after.current_version}。` : `源码仓库已是最新（${gitRes.afterCommit ?? after.current_version}）。`),
+      ...receipt(changed ? 'updated' : 'up_to_date', okMessage),
       to_version: after.current_version,
     };
   }
