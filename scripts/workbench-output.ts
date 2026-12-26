@@ -68,11 +68,12 @@ export function workbenchFiles(result: BuildResult, output: string) {
   });
 }
 
-/** Compute deterministic modulepreload links for the entry shell and default sessions route. */
+/** Compute deterministic build-id meta and modulepreload links for the entry shell and default sessions route. */
 function injectModulePreloads(
   result: BuildResult,
   output: string,
   html: Uint8Array,
+  buildId?: string,
 ): Uint8Array {
   if (!result.metafile) return html;
   const text = Buffer.from(html).toString('utf8');
@@ -116,12 +117,13 @@ function injectModulePreloads(
       info.entryPoint?.endsWith('view-sessions.tsx'),
   );
   if (sessionsEntry) collectStaticJs(sessionsEntry[0], true, preloads);
-  if (!preloads.size) return html;
-  const tags = [...preloads]
-    .sort()
-    .map((rel) => `<link rel="modulepreload" href="/${rel}">`)
-    .join('');
-  return Buffer.from(text.replace(/<\/head>/i, (match) => `${tags}${match}`), 'utf8');
+  const tags: string[] = [];
+  if (buildId) tags.push(`<meta name="crossnode-build" content="${buildId}">`);
+  for (const rel of [...preloads].sort()) {
+    tags.push(`<link rel="modulepreload" href="/${rel}">`);
+  }
+  if (!tags.length) return html;
+  return Buffer.from(text.replace(/<\/head>/i, (match) => `${tags.join('')}${match}`), 'utf8');
 }
 
 export async function publishWorkbench(
@@ -137,7 +139,9 @@ export async function publishWorkbench(
     contents: file.contents,
     sha256: hash(file.contents),
   }));
-  const finalHtml = injectModulePreloads(result, output, html);
+  const appEntry = files.find((file) => file.relative === 'app.js');
+  const buildId = appEntry ? appEntry.sha256.slice(0, 16) : undefined;
+  const finalHtml = injectModulePreloads(result, output, html, buildId);
   files.push({ relative: 'index.html', contents: finalHtml, sha256: hash(finalHtml) });
   // Build errors never touch the previous output. Publish hashed dependencies first,
   // then the entrypoints; skip rewriting byte-identical regular files already on disk.

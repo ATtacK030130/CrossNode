@@ -244,3 +244,115 @@ test(
     assert.equal(await page.getByRole('alert').count(), 0);
   },
 );
+
+test(
+  'lazyView distinguishes stale-build 404 (guides reload, hides retry) from same-build transient failure (keeps retry)',
+  { timeout: 30000 },
+  async (t) => {
+    const bundle = await build({
+      stdin: {
+        resolveDir: process.cwd(),
+        loader: 'tsx',
+        contents: `
+          import { useState } from 'react';
+          import { createRoot } from 'react-dom/client';
+          import { lazyView } from './packages/workbench/src/ui-lazy-view.tsx';
+          const Feature = lazyView(() => import('fixture-stale'), { label: () => 'Loading feature' });
+          function Fixture() {
+            const [open, setOpen] = useState(false);
+            return (
+              <>
+                <button onClick={() => setOpen(true)}>Open</button>
+                {open ? <Feature label="Recovered same build" /> : null}
+              </>
+            );
+          }
+          createRoot(document.getElementById('root')).render(<Fixture />);
+        `,
+      },
+      bundle: true,
+      write: false,
+      outdir: 'memory',
+      splitting: true,
+      format: 'esm',
+      jsx: 'automatic',
+      plugins: [
+        {
+          name: 'isolated-stale',
+          setup(builder) {
+            builder.onResolve({ filter: /^fixture-stale$/ }, () => ({
+              path: 'fixture-stale',
+              namespace: 'fixture',
+            }));
+            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
+              contents: 'export default function Feature({ label }) { return <p>{label}</p>; }',
+              loader: 'tsx',
+              resolveDir: process.cwd(),
+            }));
+          },
+        },
+      ],
+    });
+
+    let servedBuild = 'build000000000001';
+    let failMode: 'stale-404' | 'transient-503' = 'stale-404';
+    let featureRequests = 0;
+    const server = createServer((req, res) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const file = bundle.outputFiles.find((item) => '/' + path.basename(item.path) === req.url);
+      if (file) {
+        if (req.url!.startsWith('/fixture-stale-')) {
+          featureRequests += 1;
+          if (failMode === 'stale-404') {
+            res.writeHead(404, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'NOT_FOUND', message: 'Asset not found.' } }));
+            return;
+          }
+          if (failMode === 'transient-503' && featureRequests === 1) {
+            res.writeHead(503, { 'Content-Type': 'text/plain' });
+            res.end('temporary failure');
+            return;
+          }
+        }
+        res.setHeader('Content-Type', 'text/javascript');
+        res.end(file.contents);
+      } else {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.end(
+          `<!doctype html><html><head><meta name="crossnode-build" content="${servedBuild}"></head><body><div id="root"></div><script type="module" src="/stdin.js"></script></body></html>`,
+        );
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    const browser = await testBrowser(t);
+    if (!browser) return;
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
+
+    // 1. Stale build: page loaded build0001, server moved to build0002, chunk returns 404.
+    const stalePage = await browser.newPage();
+    await stalePage.goto(`http://127.0.0.1:${address.port}/`);
+    servedBuild = 'build000000000002';
+    await stalePage.getByRole('button', { name: 'Open' }).click();
+    await stalePage
+      .getByText(/前端已更新|The workbench has been updated/)
+      .waitFor({ state: 'visible' });
+    assert.equal(await stalePage.getByRole('button', { name: /重试加载|Retry loading/ }).count(), 0);
+    assert.equal(await stalePage.getByRole('button', { name: /重新载入页面|Reload page/ }).count(), 1);
+    await stalePage.close();
+
+    // 2. Same build transient 503: page and server share build0002; Retry remains and recovers.
+    failMode = 'transient-503';
+    featureRequests = 0;
+    const samePage = await browser.newPage();
+    await samePage.goto(`http://127.0.0.1:${address.port}/`);
+    await samePage.getByRole('button', { name: 'Open' }).click();
+    await samePage.getByRole('button', { name: /重试加载|Retry loading/ }).waitFor({ state: 'visible' });
+    assert.equal(await samePage.getByText(/前端已更新|The workbench has been updated/).count(), 0);
+    await samePage.getByRole('button', { name: /重试加载|Retry loading/ }).click();
+    await samePage.getByText('Recovered same build').waitFor({ state: 'visible' });
+    assert.equal(featureRequests, 2);
+    await samePage.close();
+  },
+);

@@ -42,7 +42,8 @@ export { invalidateModelCatalogs, handleModelCatalogEvent };
 
 /** Strip synthetic `'default'` stops and sort reasoning efforts ascending (handles stale cached catalogs too). */
 function normalizeCatalogEfforts(catalog: Catalog | null): Catalog | null {
-  if (!catalog || !Array.isArray(catalog.models)) return catalog;
+  if (!catalog) return null;
+  if (!Array.isArray(catalog.models)) return { ...catalog, models: [] };
   const needsUpdate =
     catalog.current_reasoning_effort?.toLowerCase() === 'default' ||
     catalog.models.some(

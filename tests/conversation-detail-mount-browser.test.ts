@@ -7,10 +7,11 @@ import { build } from 'esbuild';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { WorkbenchServer } from '../packages/workbench/server.ts';
 import { createFixture } from '../scripts/fixture.ts';
+import { publishWorkbench } from '../scripts/workbench-output.ts';
 import { testBrowser } from './helpers/browser.ts';
 
 test(
-  'creating a new conversation transitions ConversationDetail from loading to ready without hook errors, and Settings loads cleanly',
+  'creating a new conversation transitions ConversationDetail from loading to ready without hook errors, and Agents + System settings views render cleanly',
   { timeout: 60000 },
   async (t) => {
     const browser = await testBrowser(t);
@@ -23,11 +24,13 @@ test(
     await fs.mkdir(assetsRoot, { recursive: true });
     await fs.mkdir(connectionServiceDirectory, { recursive: true });
 
-    await build({
+    const compiled = await build({
       entryPoints: ['packages/workbench/src/app.tsx'],
       outdir: assetsRoot,
       bundle: true,
       preserveSymlinks: true,
+      write: false,
+      metafile: true,
       splitting: true,
       chunkNames: 'chunks/[name]-[hash]',
       format: 'esm',
@@ -45,13 +48,18 @@ test(
       assetNames: 'assets/[name]-[hash]',
       define: { 'process.env.NODE_ENV': '"production"' },
     });
-    await fs.copyFile(
-      path.resolve('packages/workbench/src/boot.js'),
-      path.join(assetsRoot, 'boot.js'),
-    );
-    await fs.copyFile(
-      path.resolve('packages/workbench/src/index.html'),
-      path.join(assetsRoot, 'index.html'),
+    await publishWorkbench(
+      compiled,
+      assetsRoot,
+      await fs.readFile(path.resolve('packages/workbench/src/index.html')),
+      {
+        extraFiles: [
+          {
+            path: path.join(assetsRoot, 'boot.js'),
+            contents: await fs.readFile(path.resolve('packages/workbench/src/boot.js')),
+          },
+        ],
+      },
     );
 
     const host = await Host.open(fixture.config);
@@ -80,9 +88,19 @@ test(
     const page = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     page.setDefaultTimeout(12000);
     const pageErrors: string[] = [];
+    const loadedSystemChunks: number[] = [];
     page.on('pageerror', (error) => pageErrors.push(error.message));
+    page.on('response', (response) => {
+      if (/\/chunks\/view-system-[A-Z0-9]{8}\.js$/.test(new URL(response.url()).pathname)) {
+        loadedSystemChunks.push(response.status());
+      }
+    });
 
     await page.goto(launch_url, { waitUntil: 'domcontentloaded' });
+    const buildMeta = await page
+      .locator('meta[name="crossnode-build"]')
+      .getAttribute('content');
+    assert.match(buildMeta ?? '', /^[a-f0-9]{16}$/);
 
     // Open New Conversation dialog and create a brand-new conversation so ConversationDetail
     // renders first while loading (!currentConversation) and then once conversations.get resolves.
@@ -95,10 +113,18 @@ test(
     await page.locator('[contenteditable="true"], textarea').first().waitFor({ state: 'visible' });
     assert.equal(await page.getByText(/此区域暂时无法加载|This area could not be loaded/).count(), 0);
 
-    // Navigate to Settings and verify no ViewLoadBoundary error appears.
+    // Clicking "设置" enters the default management view (AgentsView / 成员档案); wait for actual content.
     await page.getByRole('button', { name: /设置|Settings/ }).click();
     await page.getByRole('button', { name: /返回会话|Back to chats/ }).waitFor({ state: 'visible' });
-    await page.waitForTimeout(300);
+    await page.locator('.agents-roster-item', { hasText: 'Fixture Agent' }).first().waitFor({ state: 'visible' });
+    assert.equal(await page.getByText(/此区域暂时无法加载|This area could not be loaded/).count(), 0);
+
+    // Navigate explicitly into System settings (view-system) and wait for its actual settings categories nav.
+    await page.locator('aside.rail a').filter({ hasText: /^设置$|^Settings$/ }).first().click();
+    await page
+      .getByRole('navigation', { name: /设置分类|Settings categories/ })
+      .waitFor({ state: 'visible' });
+    assert.deepEqual(loadedSystemChunks, [200]);
     assert.equal(await page.getByText(/此区域暂时无法加载|This area could not be loaded/).count(), 0);
 
     assert.deepEqual(pageErrors, []);

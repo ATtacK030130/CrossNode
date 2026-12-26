@@ -186,4 +186,26 @@ test('publish skips unchanged hashed assets, heals corrupted files, bounds retai
   const pruned = await pruneWorkbenchOutput(output);
   assert.equal(pruned.removedFiles, 2);
   assert.ok(await fs.stat(path.join(output, chunk2)), 'retained generation survives prune');
+
+  // When index.html has a </head>, publishWorkbench embeds a deterministic crossnode-build meta
+  // that changes whenever the bundle graph (including a lazy chunk) changes.
+  await fs.writeFile(path.join(src, 'feature.ts'), "export const v='meta1';");
+  await publishWorkbench(
+    await compile(false),
+    output,
+    Buffer.from('<!doctype html><html><head></head><body></body></html>'),
+  );
+  const html1 = await fs.readFile(path.join(output, 'index.html'), 'utf8');
+  const build1 = html1.match(/<meta name="crossnode-build" content="([a-f0-9]{16})">/)?.[1];
+  assert.ok(build1, 'crossnode-build meta injected into index.html');
+
+  await fs.writeFile(path.join(src, 'feature.ts'), "export const v='meta2';");
+  await publishWorkbench(
+    await compile(false),
+    output,
+    Buffer.from('<!doctype html><html><head></head><body></body></html>'),
+  );
+  const html2 = await fs.readFile(path.join(output, 'index.html'), 'utf8');
+  const build2 = html2.match(/<meta name="crossnode-build" content="([a-f0-9]{16})">/)?.[1];
+  assert.ok(build2 && build2 !== build1, 'crossnode-build meta updates when a lazy chunk changes');
 });

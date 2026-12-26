@@ -2,27 +2,114 @@ import { Component, Suspense, lazy, useEffect, useState, type ComponentType, typ
 import { t } from './lib-i18n.ts';
 import { StartupStage } from './ui-boot-stage.tsx';
 
+const loadFailures = new WeakSet<object>();
+const BUILD_META_RE = /<meta\s+name=["']crossnode-build["']\s+content=["']([^"']+)["']/i;
+
+function markLoadFailure(error: unknown) {
+  if (error && typeof error === 'object') loadFailures.add(error);
+}
+
+function isLoadFailure(error: unknown) {
+  return Boolean(error && typeof error === 'object' && loadFailures.has(error));
+}
+
+function errorSummary(error: unknown): string {
+  if (error instanceof Error) return error.message || error.name;
+  if (typeof error === 'string') return error;
+  return '';
+}
+
+/** Check once after a dynamic import failure whether the server now serves a newer workbench build. */
+async function hasNewerWorkbenchBuild(signal: AbortSignal): Promise<boolean> {
+  if (typeof document === 'undefined' || typeof fetch === 'undefined') return false;
+  const currentBuild = document
+    .querySelector('meta[name="crossnode-build"]')
+    ?.getAttribute('content')
+    ?.trim();
+  if (!currentBuild) return false;
+  try {
+    const response = await fetch(location.pathname || '/', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { Accept: 'text/html' },
+      signal,
+    });
+    if (!response.ok) return false;
+    const html = await response.text();
+    const latestBuild = BUILD_META_RE.exec(html)?.[1]?.trim();
+    return Boolean(latestBuild && latestBuild !== currentBuild);
+  } catch {
+    return false;
+  }
+}
+
 class ViewLoadBoundary extends Component<
   { children: ReactNode; retry: () => void },
-  { failed: boolean }
+  { failed: boolean; error: unknown; outdated: boolean }
 > {
-  state = { failed: false };
-  static getDerivedStateFromError() {
-    return { failed: true };
+  state: { failed: boolean; error: unknown; outdated: boolean } = {
+    failed: false,
+    error: null,
+    outdated: false,
+  };
+  private checkController: AbortController | null = null;
+  private alive = true;
+
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, error, outdated: false };
   }
+
   componentDidCatch(error: unknown) {
     console.error('[ViewLoadBoundary]', error);
+    if (!isLoadFailure(error)) return;
+    this.abortCheck();
+    const controller = new AbortController();
+    this.checkController = controller;
+    void hasNewerWorkbenchBuild(controller.signal).then((outdated) => {
+      if (!this.alive || controller.signal.aborted || !outdated) return;
+      this.setState((prev) => (prev.failed ? { ...prev, outdated: true } : prev));
+    });
   }
+
+  componentWillUnmount() {
+    this.alive = false;
+    this.abortCheck();
+  }
+
+  private abortCheck() {
+    if (this.checkController) {
+      this.checkController.abort();
+      this.checkController = null;
+    }
+  }
+
   render() {
     if (!this.state.failed) return this.props.children;
+    if (this.state.outdated) {
+      return (
+        <div className="panel-body stack" role="alert">
+          <p>
+            {t(
+              '前端已更新，请重新载入页面以打开此区域。',
+              'The workbench has been updated. Reload the page to open this area.',
+            )}
+          </p>
+          <button className="btn primary" onClick={() => location.reload()}>
+            {t('重新载入页面', 'Reload page')}
+          </button>
+        </div>
+      );
+    }
+    const detail = !isLoadFailure(this.state.error) ? errorSummary(this.state.error) : '';
     return (
       <div className="panel-body stack" role="alert">
         <p>{t('此区域暂时无法加载。', 'This area could not be loaded.')}</p>
         <button
           className="btn"
           onClick={() => {
+            this.abortCheck();
             this.props.retry();
-            this.setState({ failed: false });
+            this.setState({ failed: false, error: null, outdated: false });
           }}
         >
           {t('重试加载', 'Retry loading')}
@@ -30,6 +117,12 @@ class ViewLoadBoundary extends Component<
         <button className="btn" onClick={() => location.reload()}>
           {t('重新载入页面', 'Reload page')}
         </button>
+        {detail ? (
+          <details>
+            <summary className="muted">{t('错误详情', 'Error details')}</summary>
+            <pre className="mono">{detail}</pre>
+          </details>
+        ) : null}
       </div>
     );
   }
@@ -53,6 +146,7 @@ export function lazyView<P extends object>(
     resolved = module.default;
     return module;
   }, (error) => {
+    markLoadFailure(error);
     // Do not leave future mounts pinned to a rejected React.lazy wrapper.
     shared = create();
     throw error;
@@ -94,6 +188,7 @@ export function startupView<P extends object>(
       resolved = module.default;
       return resolved;
     }).catch(error => {
+      markLoadFailure(error);
       pending = undefined;
       throw error;
     });
