@@ -7,6 +7,11 @@
  *            and legacy TodoWrite (whole-list snapshot, turn-scoped).
  *  - Antigravity: update_steps tool_call / tool_call_update (whole-list snapshot, 5 statuses)
  *                 and ACP session/update (sessionUpdate: 'plan').
+ *  - MiniMax: todowrite tool_call / tool_call_update (whole-list snapshot, session-scoped,
+ *             supports cancelled -> skipped) and ACP session/update (sessionUpdate: 'plan').
+ *  - ZCode: TodoWrite / TodoRead tool_call / tool_call_update (whole-list snapshot, session-scoped)
+ *           and ACP session/update (sessionUpdate: 'plan').
+ *  - DSH (DeepSeek Harness): session.event todo/write (whole-list snapshot, turn-scoped).
  *  - Grok: ACP session/update (sessionUpdate: 'plan').
  *  - Codex: turn/plan/updated (whole-list snapshot with optional explanation).
  *
@@ -100,6 +105,8 @@ export interface PlanReducerState {
   pendingCreates?: Record<string, PlanPendingCreate>;
   pendingUpdates?: Record<string, PlanPendingUpdate>;
   pendingReads?: Record<string, 'TaskList' | 'TaskGet'>;
+  /** Tracks ACP checklist toolCallId -> toolName when subsequent tool_call_update omits name/title. */
+  acpChecklistCalls?: Record<string, string>;
 }
 
 export interface ConversationPlanTurnInput {
@@ -139,6 +146,35 @@ export function isClaudeChecklistTool(name: unknown): boolean {
 
 export function isAntigravityChecklistTool(name: unknown): boolean {
   return name === 'update_steps' || name === 'Run update_steps';
+}
+
+export function isMinimaxChecklistTool(name: unknown): boolean {
+  return typeof name === 'string' && name.trim().toLowerCase() === 'todowrite';
+}
+
+export function isZcodeChecklistTool(name: unknown): boolean {
+  return name === 'TodoWrite' || name === 'TodoRead';
+}
+
+export function isDshChecklistTool(name: unknown): boolean {
+  return name === 'todo_write';
+}
+
+/** Single source of truth for provider-native checklist tools (no file/shell/network side effects). */
+export function isNativeChecklistTool(provider: string, name: unknown): boolean {
+  if (provider === 'claude') return isClaudeChecklistTool(name);
+  if (provider === 'antigravity') return isAntigravityChecklistTool(name);
+  if (provider === 'minimax') return isMinimaxChecklistTool(name);
+  if (provider === 'zcode') return isZcodeChecklistTool(name);
+  if (provider === 'dsh') return isDshChecklistTool(name);
+  return false;
+}
+
+const SESSION_PLAN_PROVIDERS: ReadonlySet<string> = new Set(['claude', 'minimax', 'zcode']);
+
+/** Providers whose native checklist can persist across turns (`scope: 'session'`). */
+export function isSessionPlanProvider(provider: string): boolean {
+  return SESSION_PLAN_PROVIDERS.has(provider);
 }
 
 const MAX_PLAN_ITEMS = 500;
@@ -183,7 +219,7 @@ const strIdList = (value: unknown): string[] => {
 export function parseStatus(value: unknown): PlanStatus {
   if (value === 'completed' || value === 'done') return 'completed';
   if (value === 'in_progress' || value === 'inProgress') return 'in_progress';
-  if (value === 'skipped') return 'skipped';
+  if (value === 'skipped' || value === 'cancelled' || value === 'canceled') return 'skipped';
   if (value === 'failed') return 'failed';
   return 'pending';
 }
@@ -409,6 +445,7 @@ function applySingleMutationToItems(items: PlanItem[], mutation: PlanMutation): 
 export function extractPlanUpdate(
   provider: string,
   native: unknown,
+  knownAcpToolName?: string,
 ): Omit<Plan, 'id' | 'sequence'> | undefined {
   if (!isRec(native)) return undefined;
   if (isRec(native.crossnode) && native.crossnode.replay === true) return undefined;
@@ -447,12 +484,27 @@ export function extractPlanUpdate(
       ...(explanation ? { explanation } : {}),
     };
   }
+  if (provider === 'dsh' && native.method === 'session.event' && isRec(native.params?.event)) {
+    const event = native.params.event;
+    if (event.type === 'todo/write' && isRec(event.data) && Array.isArray(event.data.todos)) {
+      return {
+        scope: 'turn',
+        items: normalizeItems(
+          event.data.todos
+            .filter(isRec)
+            .map((todo: Rec) => ({ text: str(todo.content), status: parseStatus(todo.status) })),
+        ),
+      };
+    }
+    return undefined;
+  }
   if (
-    (provider === 'antigravity' || provider === 'grok') &&
+    (provider === 'antigravity' || provider === 'grok' || provider === 'minimax' || provider === 'zcode') &&
     native.method === 'session/update' &&
     isRec(native.params?.update)
   ) {
     const update = native.params.update;
+    if (isSubagentAcpUpdate(update)) return undefined;
     if (update.sessionUpdate === 'plan' && Array.isArray(update.entries)) {
       return {
         items: normalizeItems(
@@ -463,13 +515,12 @@ export function extractPlanUpdate(
       };
     }
     if (
-      provider === 'antigravity' &&
       (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') &&
       update.status !== 'failed' &&
       update.isError !== true
     ) {
-      const toolName = str(update.name) || str(update.title);
-      if (isAntigravityChecklistTool(toolName)) {
+      const toolName = str(update.name) || str(update.title) || str(knownAcpToolName);
+      if (provider === 'antigravity' && isAntigravityChecklistTool(toolName)) {
         const rawSteps = Array.isArray(update.rawInput?.steps)
           ? update.rawInput.steps
           : Array.isArray(update.args?.steps)
@@ -486,9 +537,92 @@ export function extractPlanUpdate(
           };
         }
       }
+      if (provider === 'minimax' && isMinimaxChecklistTool(toolName)) {
+        const rawTodos = extractTodosList(update.rawInput) ?? extractTodosList(update.args);
+        if (rawTodos !== null) {
+          const itemInputs = rawTodos
+            .filter(isRec)
+            .map((todo: Rec): PlanItemInput => ({
+              text: str(todo.content) || str(todo.title) || str(todo.step),
+              status: parseStatus(todo.status),
+            }))
+            .filter((item) => Boolean(item.text))
+            .slice(0, MAX_PLAN_ITEMS);
+          return {
+            scope: 'session',
+            items: normalizeItems(itemInputs),
+            mutations: [{ op: 'sync', items: itemInputs }],
+          };
+        }
+      }
+      if (provider === 'zcode' && isZcodeChecklistTool(toolName)) {
+        const isRead = toolName === 'TodoRead';
+        const rawTodos = isRead
+          ? update.status === 'completed'
+            ? extractTodosList(update.rawOutput)
+            : null
+          : extractTodosList(update.rawInput) ??
+            extractTodosList(update.args) ??
+            (update.status === 'completed' ? extractTodosList(update.rawOutput) : null);
+        if (rawTodos !== null && (!isRead || rawTodos.length > 0)) {
+          const itemInputs = rawTodos
+            .filter(isRec)
+            .map((todo: Rec): PlanItemInput => {
+              const taskId = strId(todo.id);
+              const activeText = str(todo.activeForm);
+              return {
+                ...(taskId ? { taskId } : {}),
+                text:
+                  str(todo.content) ||
+                  str(todo.step) ||
+                  str(todo.title) ||
+                  str(todo.text) ||
+                  activeText,
+                ...(activeText ? { activeText } : {}),
+                status: parseStatus(todo.status),
+              };
+            })
+            .filter((item) => Boolean(item.text))
+            .slice(0, MAX_PLAN_ITEMS);
+          return {
+            scope: 'session',
+            items: normalizeItems(itemInputs),
+            mutations: [{ op: 'sync', items: itemInputs }],
+          };
+        }
+      }
     }
   }
   return undefined;
+}
+
+function isSubagentAcpUpdate(update: Rec): boolean {
+  if (update.source === 'subagent') return true;
+  if (str(update.parentToolCallId) || str(update.parentToolUseId)) return true;
+  if (isRec(update._meta) && isRec(update._meta.claudeCode) && str(update._meta.claudeCode.parentToolUseId)) {
+    return true;
+  }
+  return false;
+}
+
+function extractTodosList(value: unknown): unknown[] | null {
+  if (isRec(value)) {
+    if (Array.isArray(value.todos)) return value.todos;
+    if (typeof value.content === 'string') return extractTodosList(value.content);
+    if (isRec(value.result) && Array.isArray(value.result.todos)) return value.result.todos;
+    return null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith('{') || trimmed.length > 262_144) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (isRec(parsed) && Array.isArray(parsed.todos)) return parsed.todos;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export function applyPlanUpdate(
@@ -524,14 +658,40 @@ export function reducePlanEvent(
         ...(current.pendingCreates ? { pendingCreates: { ...current.pendingCreates } } : {}),
         ...(current.pendingUpdates ? { pendingUpdates: { ...current.pendingUpdates } } : {}),
         ...(current.pendingReads ? { pendingReads: { ...current.pendingReads } } : {}),
+        ...(current.acpChecklistCalls ? { acpChecklistCalls: { ...current.acpChecklistCalls } } : {}),
       }
     : { plan: null };
 
   if (!isRec(native)) return state;
   if (isRec(native.crossnode) && native.crossnode.replay === true) return state;
 
-  // 1. Whole-list snapshots (TodoWrite, Codex turn/plan/updated, Antigravity update_steps & ACP plan, Grok ACP plan).
-  const snapshot = extractPlanUpdate(provider, native);
+  let knownAcpToolName: string | undefined;
+  if (
+    (provider === 'antigravity' || provider === 'minimax' || provider === 'zcode') &&
+    native.method === 'session/update' &&
+    isRec(native.params?.update)
+  ) {
+    const update = native.params.update;
+    if (
+      !isSubagentAcpUpdate(update) &&
+      (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+    ) {
+      const callId = strId(update.toolCallId);
+      const declared = str(update.name) || str(update.title);
+      if (callId && declared && isNativeChecklistTool(provider, declared)) {
+        state.acpChecklistCalls ??= {};
+        if (Object.keys(state.acpChecklistCalls).length < 128) {
+          state.acpChecklistCalls[callId] = declared;
+        }
+        knownAcpToolName = declared;
+      } else if (callId && state.acpChecklistCalls?.[callId]) {
+        knownAcpToolName = state.acpChecklistCalls[callId];
+      }
+    }
+  }
+
+  // 1. Whole-list snapshots (TodoWrite, Codex turn/plan/updated, DSH todo/write, Antigravity/MiniMax/ZCode/Grok ACP).
+  const snapshot = extractPlanUpdate(provider, native, knownAcpToolName);
   if (snapshot) {
     state.plan = applyPlanUpdate(state.plan, sequence, snapshot);
     delete state.pendingCreates;
@@ -1005,6 +1165,20 @@ export function sanitizePlanReducerState(value: unknown): PlanReducerState | und
       if (kind === 'TaskList' || kind === 'TaskGet') reads[callId] = kind;
     }
     if (Object.keys(reads).length) state.pendingReads = reads;
+  }
+  if (isRec(value.acpChecklistCalls)) {
+    const calls: Record<string, string> = {};
+    let count = 0;
+    for (const [callId, toolName] of Object.entries(value.acpChecklistCalls)) {
+      const cleanId = strId(callId);
+      const cleanName = str(toolName);
+      if (cleanId && cleanName) {
+        calls[cleanId] = cleanName;
+        count++;
+        if (count >= 128) break;
+      }
+    }
+    if (count > 0) state.acpChecklistCalls = calls;
   }
   return state;
 }

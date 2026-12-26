@@ -8,6 +8,7 @@ import { resumeAcpSession } from './acp-session-resume.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
+import { isMinimaxChecklistTool } from '../../contracts/src/plan.ts';
 import type { UserQuestion } from '../../contracts/src/user-input.ts';
 import { readBoundedRegularText } from './bounded-regular-text.ts';
 import { MinimaxDashboardCollector } from './dashboard-minimax.ts';
@@ -589,7 +590,7 @@ export interface MinimaxPermissionGateInput {
 }
 
 export type MinimaxPermissionGateDecision =
-  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'CHECKLIST_TOOL' | 'FULL_ACCESS' }
   | {
       action: 'deny';
       reason:
@@ -605,6 +606,7 @@ export type MinimaxPermissionGateDecision =
  * Pure permission gate for MiniMax ACP `session/request_permission` requests.
  * Priority order:
  *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
+ *   1b. MiniMax's own checklist tool (`todowrite`) -> allow (`CHECKLIST_TOOL`; no file/shell/network effect)
  *   2. `read_only` / `crossnode_read_only` -> deny (`READ_ONLY`) with MCP redirect
  *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
  *   4. effective `subagentPolicy === 'off'` + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
@@ -617,6 +619,10 @@ export function evaluateMinimaxPermissionGate(
 ): MinimaxPermissionGateDecision {
   if (input.isBridge) {
     return { action: 'allow', reason: 'CROSSNODE_BRIDGE' };
+  }
+
+  if (isMinimaxChecklistTool(input.toolName)) {
+    return { action: 'allow', reason: 'CHECKLIST_TOOL' };
   }
 
   const toolLabel = input.toolName?.trim() || 'minimax_tool';

@@ -228,20 +228,117 @@ test('Antigravity session/update plan materializes entries and bumps cache versi
   assert.deepEqual(new AssistantOutputStore(db).read('agy-plan', 'running', '').plan, output.plan);
 });
 
-test('DSH keeps cache_version 9 with no plan, while stale version 10 Claude cache rebuilds to 13 with plan', (t) => {
+test('DSH todo/write bumps cache_version to 10 with turn plan, MiniMax/ZCode bump to 14, and stale caches rebuild without mutating session_events', (t) => {
   const { db, store, addSession, emit } = setupDb(t);
 
-  // DSH keeps cache_version = 9 and plan = undefined.
+  // DSH now projects native todo/write and uses cache_version = 10.
   addSession('dsh-1', 'dsh');
+  emit('dsh-1', 'native.event', {
+    native: {
+      method: 'session.event',
+      params: {
+        sessionId: 'dsh-s1',
+        event: {
+          type: 'todo/write',
+          data: {
+            todos: [
+              { content: 'Inspect DSH todo/write', status: 'in_progress' },
+              { content: 'Verify UI tray', status: 'pending' },
+            ],
+          },
+        },
+      },
+    },
+  });
   emit('dsh-1', 'message.delta', { text: 'Hello from DSH' });
   const dshOutput = store.read('dsh-1', 'running', 'Hello from DSH');
-  assert.equal(dshOutput.plan, undefined);
+  assert.deepEqual(dshOutput.plan, {
+    id: 'plan:1',
+    sequence: 1,
+    scope: 'turn',
+    items: [
+      { key: 'Inspect DSH todo/write', text: 'Inspect DSH todo/write', status: 'in_progress' },
+      { key: 'Verify UI tray', text: 'Verify UI tray', status: 'pending' },
+    ],
+  });
   assert.equal(
     db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('dsh-1')?.cache_version,
-    9,
+    10,
   );
 
-  // Stale version 10 Claude cache automatically rebuilds to 11 and populates plan.
+  // MiniMax todowrite materializes session plan with cache_version 14.
+  addSession('mm-1', 'minimax');
+  emit('mm-1', 'native.event', {
+    native: {
+      method: 'session/update',
+      params: {
+        sessionId: 'mm-s1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'id:1',
+          name: 'todowrite',
+          rawInput: {
+            todos: [
+              { content: 'Step A', status: 'completed' },
+              { content: 'Step B', status: 'cancelled' },
+              { content: 'Step C', status: 'in_progress' },
+            ],
+          },
+        },
+      },
+      crossnode: { provider: 'minimax', replay: false },
+    },
+  });
+  const mmOutput = store.read('mm-1', 'running', '');
+  assert.equal(mmOutput.plan?.scope, 'session');
+  assert.deepEqual(
+    mmOutput.plan?.items.map((i) => [i.text, i.status]),
+    [
+      ['Step A', 'completed'],
+      ['Step B', 'skipped'],
+      ['Step C', 'in_progress'],
+    ],
+  );
+  assert.equal(
+    db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('mm-1')?.cache_version,
+    14,
+  );
+
+  // ZCode TodoWrite materializes session plan with cache_version 14.
+  addSession('zc-1', 'zcode');
+  emit('zc-1', 'native.event', {
+    native: {
+      method: 'session/update',
+      params: {
+        sessionId: 'zc-s1',
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'zc:1',
+          name: 'TodoWrite',
+          rawInput: {
+            todos: [{ id: '1', content: 'Build ZCode tray', status: 'in_progress' }],
+          },
+        },
+      },
+      crossnode: { provider: 'zcode', replay: false },
+    },
+  });
+  const zcOutput = store.read('zc-1', 'running', '');
+  assert.equal(zcOutput.plan?.scope, 'session');
+  assert.deepEqual(
+    zcOutput.plan?.items.map((i) => [i.taskId, i.text, i.status]),
+    [['1', 'Build ZCode tray', 'in_progress']],
+  );
+  assert.equal(
+    db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('zc-1')?.cache_version,
+    14,
+  );
+});
+
+test('Stale version 10 Claude cache rebuilds to 13 with plan without mutating session_events', (t) => {
+  const { db, store, addSession, emit } = setupDb(t);
+
+  // Stale version 10 Claude cache automatically rebuilds to 13 and populates plan.
   addSession('c-stale', 'claude');
   emit(
     'c-stale',
@@ -290,8 +387,8 @@ test('DSH keeps cache_version 9 with no plan, while stale version 10 Claude cach
 
   const rebuilt = store.read('c-stale', 'running', 'Working on step two.');
   assert.deepEqual(rebuilt.plan, {
-    id: 'plan:2',
-    sequence: 2,
+    id: 'plan:1',
+    sequence: 1,
     items: [
       { key: 'Step one', text: 'Step one', status: 'completed' },
       { key: 'Step two', text: 'Step two', status: 'in_progress' },

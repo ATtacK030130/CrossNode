@@ -326,6 +326,7 @@ export async function prepareDshProfile(options: {
       await fs.writeFile(compaction, dshManualCompactionSource(options.controlModules.compaction), {flag:'wx', mode:0o600});
     }
     const toolRegistryNative = options.controlModules?.toolRegistryNative ?? options.launchPlan?.toolRegistryNative;
+    const toolTodo = options.controlModules?.toolTodo ?? options.launchPlan?.toolTodo;
     const sessionStore = options.controlModules?.sessionStore ?? options.launchPlan?.sessionStore;
     const sessionDataPersisted = options.controlModules?.sessionDataPersisted ?? options.launchPlan?.sessionDataPersisted;
     const isModernDsh = options.launchPlan?.recipe === 'dsh-0.3' || Boolean(toolRegistryNative || sessionStore || sessionDataPersisted);
@@ -429,6 +430,9 @@ export async function prepareDshProfile(options: {
           : nativeToolExecutor
             ? [{ id: 'tool-executor-native', name: pathToFileURL(nativeToolExecutor).href }]
             : []),
+      ...(toolTodo
+        ? [{ id: 'tool-todo', name: pathToFileURL(toolTodo).href, config: { allowParallelInProgress: true } }]
+        : []),
       ...(options.controlModules?.userQuestions ? [
         { id:'crossnode-user-questions', name:pathToFileURL(options.controlModules.userQuestions.service).href },
         { id:'crossnode-ask-user', name:pathToFileURL(options.controlModules.userQuestions.tool).href, config:{mode:'legacy'} },

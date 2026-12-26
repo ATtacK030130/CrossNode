@@ -14,9 +14,11 @@ type Provider = 'claude' | 'codex' | 'dsh' | 'antigravity' | 'minimax' | 'zcode'
 // Version 12 (Codex) preserves async delivery and structured questions on `request_user_input_async` items;
 // Version 13 (Claude, Codex, Antigravity, Grok) adds incremental Claude TaskCreate/TaskUpdate/TaskList/TaskGet
 // session plans, Antigravity update_steps + 5 statuses (done/skipped/failed), and ACP replay filtering;
-// DSH has no checklist plans and stays on version 9 to avoid unnecessary cache invalidation.
-const DSH_CACHE_VERSION = 9;
+// Version 14 (MiniMax, ZCode) adds native todowrite / TodoWrite / TodoRead session plans (with cancelled -> skipped);
+// Version 10 (DSH) adds native todo/write turn-scoped checklist plans.
+const DSH_CACHE_VERSION = 10;
 const PLAN_CACHE_VERSION = 13;
+const EXTENDED_PLAN_CACHE_VERSION = 14;
 const CODEX_CACHE_VERSION = 13;
 const PAGE_SIZE = 4096;
 const LEGACY_CHARACTERS = 200_000;
@@ -127,9 +129,24 @@ export class AssistantOutputStore {
    */
   readPlan(sessionId: string, status: string): Plan | null {
     const provider = (this.provider ??= this.db.prepare('SELECT provider FROM agent_sessions WHERE id=?')).get(sessionId)?.provider;
-    if (provider !== 'claude' && provider !== 'codex' && provider !== 'antigravity' && provider !== 'grok')
+    if (
+      provider !== 'claude' &&
+      provider !== 'codex' &&
+      provider !== 'antigravity' &&
+      provider !== 'grok' &&
+      provider !== 'minimax' &&
+      provider !== 'zcode' &&
+      provider !== 'dsh'
+    )
       return null;
-    const cacheVersion = provider === 'codex' ? CODEX_CACHE_VERSION : PLAN_CACHE_VERSION;
+    const cacheVersion =
+      provider === 'dsh'
+        ? DSH_CACHE_VERSION
+        : provider === 'codex'
+          ? CODEX_CACHE_VERSION
+          : provider === 'minimax' || provider === 'zcode'
+            ? EXTENDED_PLAN_CACHE_VERSION
+            : PLAN_CACHE_VERSION;
     const meta = (this.cachedPlanMeta ??= this.db.prepare(
       'SELECT provider,cache_version,event_cursor,incomplete FROM assistant_output_views WHERE session_id=?',
     )).get(sessionId);
@@ -197,7 +214,9 @@ export class AssistantOutputStore {
         ? DSH_CACHE_VERSION
         : provider === 'codex'
           ? CODEX_CACHE_VERSION
-          : PLAN_CACHE_VERSION;
+          : provider === 'minimax' || provider === 'zcode'
+            ? EXTENDED_PLAN_CACHE_VERSION
+            : PLAN_CACHE_VERSION;
     const cached = (this.cachedView ??= this.db.prepare('SELECT * FROM assistant_output_views WHERE session_id=?')).get(sessionId);
     let cursor = 0;
     let projection: AssistantOutputProjection | undefined;

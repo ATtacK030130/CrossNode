@@ -18,6 +18,7 @@ export interface DshControlModules {
   llm?: string;
   nativeToolExecutor?: string;
   toolRegistryNative?: string;
+  toolTodo?: string;
   sessionStore?: string;
   sessionDataPersisted?: string;
   nativeState?: {plan:string;permission:string;goal:string;goalDriver:string;goalCommand:string;goalTool:string};
@@ -74,6 +75,9 @@ export function resolveDshControlModules(executable: string, args: string[] = []
       let toolRegistryNative: string | undefined;
       try { toolRegistryNative = resolve('@deepseek-ai/dsh-tool-registry-native'); }
       catch { /* DSH <0.2.3-alpha.4 uses dsh-tool-executor-native or tools mode. */ }
+      let toolTodo: string | undefined;
+      try { toolTodo = resolve('@deepseek-ai/dsh-tool-todo'); }
+      catch { /* Older DSH installations may omit the native todo tool plugin. */ }
       let sessionStore: string | undefined;
       try { sessionStore = resolve('@deepseek-ai/dsh-session-store'); }
       catch { /* DSH <0.2.3-alpha.4 provides ctx.sessions from dsh-session. */ }
@@ -99,6 +103,7 @@ export function resolveDshControlModules(executable: string, args: string[] = []
         userQuestions,
         nativeToolExecutor,
         toolRegistryNative,
+        toolTodo,
         sessionStore,
         sessionDataPersisted,
         nativeState,

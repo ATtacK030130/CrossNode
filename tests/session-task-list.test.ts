@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import {
@@ -6,6 +9,7 @@ import {
   buildPlanStateFromEvents,
   computeTurnSeedPlans,
   foldSessionPlan,
+  isNativeChecklistTool,
   isPlanFinished,
   planActiveItems,
   planUnresolvedBlockers,
@@ -14,6 +18,10 @@ import {
   seedSessionPlanBeforeTurn,
   type Plan,
 } from '../packages/contracts/src/plan.ts';
+import { evaluateMinimaxPermissionGate } from '../packages/agent-host/src/minimax-runtime.ts';
+import { evaluateZcodePermissionGate } from '../packages/agent-host/src/zcode-runtime.ts';
+import { prepareDshProfile } from '../packages/agent-host/src/dsh.ts';
+import { nativeApprovalBroker } from '../packages/agent-host/src/native-approval.ts';
 import { AssistantOutputStore } from '../packages/coordinator/src/assistant-output-store.ts';
 import { Conversations } from '../packages/coordinator/src/conversations.ts';
 import { AgentProfiles } from '../packages/coordinator/src/agent-profiles.ts';
@@ -673,5 +681,391 @@ test('P1-1 & P1-5 end-to-end Conversations.messages pagination, carried_session_
   seedTurn('turn-74', 'claude');
   const afterReset = chat.messages({ conversation_id: 'chat', limit: 1 }, { includeChanges: false });
   assert.equal(afterReset[0]!.carried_session_plan, undefined);
+});
+
+test('MiniMax todowrite reduces session plan with cancelled->skipped, nameless tool_call_update, replay/subagent isolation, and step/recovery/gate handling', async () => {
+  const mkUpdate = (seq: number, update: Record<string, unknown>, replay = false) => ({
+    sequence: seq,
+    kind: 'native.event',
+    payload: {
+      native: {
+        method: 'session/update',
+        params: { sessionId: 'mm-s1', update },
+        crossnode: { provider: 'minimax', replay },
+      },
+    },
+  });
+
+  // 1. Turn 1: tool_call announces todowrite without full rawInput, then nameless tool_call_update carries todos.
+  const turn1Events = [
+    mkUpdate(1, { sessionUpdate: 'tool_call', toolCallId: 'id:1', name: 'todowrite', title: 'todowrite', status: 'in_progress' }),
+    mkUpdate(2, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'id:1',
+      status: 'completed',
+      rawInput: {
+        todos: [
+          { content: 'Audit modules', status: 'completed', priority: 'high' },
+          { content: 'Obsolete branch', status: 'cancelled', priority: 'low' },
+          { content: 'Run verification', status: 'in_progress', priority: 'medium' },
+        ],
+      },
+      rawOutput: { total: 3, active: 1, completed: 1, cancelled: 1 },
+    }),
+    // Subagent and replay frames must not overwrite main checklist.
+    mkUpdate(3, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'id:sub',
+      name: 'todowrite',
+      source: 'subagent',
+      rawInput: { todos: [{ content: 'Subagent secret', status: 'pending' }] },
+    }),
+    mkUpdate(
+      4,
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'id:rep',
+        name: 'todowrite',
+        rawInput: { todos: [{ content: 'Replayed', status: 'pending' }] },
+      },
+      true,
+    ),
+  ];
+
+  const t1 = buildPlanStateFromEvents('minimax', turn1Events);
+  assert.equal(t1.clearedSession, false);
+  assert.equal(t1.plan?.scope, 'session');
+  assert.deepEqual(
+    t1.plan?.items.map((item) => [item.text, item.status]),
+    [
+      ['Audit modules', 'completed'],
+      ['Obsolete branch', 'skipped'],
+      ['Run verification', 'in_progress'],
+    ],
+  );
+
+  // 2. todowrite is hidden from folded steps and treated as read-only for recovery.
+  const steps = buildSteps(
+    'minimax',
+    turn1Events.map((e) => ({ sequence: e.sequence, kind: e.kind, payload: e.payload })),
+    true,
+  );
+  assert.equal(steps.length, 0);
+  assert.equal(
+    deriveNativeRecoveryEffects('minimax', [
+      turn1Events[0]!.payload, // open todowrite without completion is still read_only
+    ]),
+    'read_only',
+  );
+
+  // 3. Turn 2: empty todos clears the carried session checklist.
+  const turn2Events = [
+    mkUpdate(1, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'id:2',
+      name: 'todowrite',
+      rawInput: { todos: [] },
+    }),
+  ];
+  const t2 = buildPlanStateFromEvents('minimax', turn2Events, t1.plan);
+  assert.equal(t2.plan, null);
+  assert.equal(t2.clearedSession, true);
+
+  // 4. Bidirectional permission gate + nativeApprovalBroker: todowrite allowed, bash/Edit denied in read_only.
+  assert.deepEqual(
+    evaluateMinimaxPermissionGate({ toolName: 'todowrite', isBridge: false, activePermission: 'read_only' }),
+    { action: 'allow', reason: 'CHECKLIST_TOOL' },
+  );
+  assert.deepEqual(
+    evaluateMinimaxPermissionGate({
+      toolName: 'TodoWrite',
+      isBridge: false,
+      activePermission: 'ask',
+      swarm: {
+        role: 'worker',
+        depth: 1,
+        unattended: true,
+        worktree_jailed_writes: false,
+      },
+    }),
+    { action: 'allow', reason: 'CHECKLIST_TOOL' },
+  );
+  assert.equal(
+    evaluateMinimaxPermissionGate({ toolName: 'bash', isBridge: false, activePermission: 'read_only' }).action,
+    'deny',
+  );
+  const broker = nativeApprovalBroker(
+    { call: async () => { throw new Error('must not contact bridge for checklist tool'); } } as any,
+    'minimax',
+    'local',
+    new AbortController().signal,
+  );
+  const approved = await broker({ request_id: 'r1', tool_name: 'todowrite', input: { todos: [] } });
+  assert.equal(approved.behavior, 'allow');
+});
+
+test('ZCode TodoWrite/TodoRead reduces session plan, ignores subagent/failed calls, hides steps, and respects disableTools in gate', () => {
+  const mkZcode = (seq: number, update: Record<string, unknown>) => ({
+    sequence: seq,
+    kind: 'native.event',
+    payload: {
+      native: {
+        method: 'session/update',
+        params: { sessionId: 'zc-s1', update },
+        crossnode: { provider: 'zcode', replay: false },
+      },
+    },
+  });
+
+  const events = [
+    mkZcode(1, {
+      sessionUpdate: 'tool_call',
+      status: 'pending',
+      toolCallId: 'zc-1',
+      name: 'TodoWrite',
+      title: 'TodoWrite',
+      rawInput: {
+        todos: [
+          { id: 't1', content: 'Inspect adapter', activeForm: 'Inspecting adapter', status: 'in_progress' },
+          { id: 't2', content: 'Add tests', status: 'pending' },
+        ],
+      },
+    }),
+    mkZcode(2, {
+      sessionUpdate: 'tool_call_update',
+      status: 'completed',
+      toolCallId: 'zc-1',
+      name: 'TodoWrite',
+      title: 'TodoWrite',
+      rawOutput: 'ok',
+    }),
+    // Failed TodoWrite must not clobber existing plan.
+    mkZcode(3, {
+      sessionUpdate: 'tool_call_update',
+      status: 'failed',
+      toolCallId: 'zc-bad',
+      name: 'TodoWrite',
+      rawInput: { todos: [] },
+    }),
+    // Subagent TodoWrite must be ignored.
+    mkZcode(4, {
+      sessionUpdate: 'tool_call',
+      status: 'pending',
+      toolCallId: 'zc-sub',
+      name: 'TodoWrite',
+      parentToolCallId: 'parent-1',
+      rawInput: { todos: [{ content: 'Child task', status: 'pending' }] },
+    }),
+  ];
+
+  const built = buildPlanStateFromEvents('zcode', events);
+  assert.equal(built.plan?.scope, 'session');
+  assert.deepEqual(
+    built.plan?.items.map((item) => [item.taskId, item.text, item.activeText, item.status]),
+    [
+      ['t1', 'Inspect adapter', 'Inspecting adapter', 'in_progress'],
+      ['t2', 'Add tests', undefined, 'pending'],
+    ],
+  );
+
+  // TodoRead completed result with JSON todos also syncs cleanly.
+  const readBuilt = buildPlanStateFromEvents('zcode', [
+    mkZcode(1, {
+      sessionUpdate: 'tool_call_update',
+      status: 'completed',
+      toolCallId: 'zc-read',
+      name: 'TodoRead',
+      title: 'TodoRead',
+      rawOutput: JSON.stringify({
+        todos: [
+          { id: 't1', content: 'Inspect adapter', status: 'completed' },
+          { id: 't2', content: 'Add tests', status: 'in_progress' },
+        ],
+      }),
+    }),
+  ]);
+  assert.deepEqual(
+    readBuilt.plan?.items.map((item) => [item.taskId, item.status]),
+    [
+      ['t1', 'completed'],
+      ['t2', 'in_progress'],
+    ],
+  );
+
+  // Hidden from steps + read_only in recovery.
+  assert.equal(buildSteps('zcode', events, true).length, 0);
+  assert.equal(deriveNativeRecoveryEffects('zcode', [events[0]!.payload]), 'read_only');
+
+  // Bidirectional gate: TodoWrite/TodoRead allowed in read_only, denied when disableTools=true, Write denied in read_only.
+  assert.deepEqual(
+    evaluateZcodePermissionGate({ toolName: 'TodoWrite', isBridge: false, activePermission: 'read_only' }),
+    { action: 'allow', reason: 'CHECKLIST_TOOL' },
+  );
+  assert.deepEqual(
+    evaluateZcodePermissionGate({ toolName: 'TodoRead', isBridge: false, activePermission: 'read_only' }),
+    { action: 'allow', reason: 'CHECKLIST_TOOL' },
+  );
+  assert.equal(
+    evaluateZcodePermissionGate({
+      toolName: 'TodoWrite',
+      isBridge: false,
+      activePermission: 'read_only',
+      disableTools: true,
+    }).action,
+    'deny',
+  );
+  assert.equal(
+    evaluateZcodePermissionGate({ toolName: 'Write', isBridge: false, activePermission: 'read_only' }).action,
+    'deny',
+  );
+});
+
+test('DSH todo/write reduces turn-scoped plan, hides todo_write steps, marks read_only recovery, and prepares tool-todo plugin only when available', async (t) => {
+  const mkDsh = (seq: number, event: Record<string, unknown>) => ({
+    sequence: seq,
+    kind: 'native.event',
+    payload: {
+      native: {
+        method: 'session.event',
+        params: { sessionId: 'dsh-s1', event },
+      },
+    },
+  });
+
+  const events = [
+    mkDsh(1, {
+      type: 'tool/call',
+      data: {
+        callId: 'c1',
+        name: 'todo_write',
+        arguments: JSON.stringify({
+          todos: [
+            { content: 'Check DSH schema', status: 'in_progress' },
+            { content: 'Update docs', status: 'pending' },
+          ],
+        }),
+      },
+    }),
+    mkDsh(2, {
+      type: 'todo/write',
+      data: {
+        todos: [
+          { content: 'Check DSH schema', status: 'in_progress' },
+          { content: 'Update docs', status: 'pending' },
+        ],
+      },
+    }),
+    mkDsh(3, {
+      type: 'tool/result',
+      data: { message: { toolCallId: 'c1', content: 'Updated todo list', isError: false } },
+    }),
+    mkDsh(4, {
+      type: 'assistant/message',
+      data: {
+        message: {
+          content: [{ type: 'tool_use', id: 'c1', name: 'todo_write', input: { todos: [] } }],
+        },
+      },
+    }),
+  ];
+
+  const built = buildPlanStateFromEvents('dsh', events);
+  assert.equal(built.plan?.scope, 'turn');
+  assert.deepEqual(
+    built.plan?.items.map((item) => [item.text, item.status]),
+    [
+      ['Check DSH schema', 'in_progress'],
+      ['Update docs', 'pending'],
+    ],
+  );
+  // Empty todo/write clears turn plan.
+  const cleared = buildPlanStateFromEvents('dsh', [
+    ...events,
+    mkDsh(5, { type: 'todo/write', data: { todos: [] } }),
+  ]);
+  assert.equal(cleared.plan, null);
+  assert.equal(cleared.clearedSession, false);
+
+  // todo_write is hidden from folded DSH steps and read-only for recovery.
+  assert.equal(buildSteps('dsh', events, true).length, 0);
+  assert.equal(deriveNativeRecoveryEffects('dsh', [events[0]!.payload]), 'read_only');
+
+  // Verify Pi remains honestly unsupported (no fabricated checklist tool).
+  assert.equal(isNativeChecklistTool('pi', 'todowrite'), false);
+  assert.equal(isNativeChecklistTool('pi', 'TodoWrite'), false);
+  assert.equal(isNativeChecklistTool('pi', 'todo_write'), false);
+
+  // prepareDshProfile mounts tool-todo when resolved and omits it when unavailable.
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'crossnode-dsh-todo-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const mcpPath = path.join(root, 'mcp.json');
+  await fs.writeFile(
+    mcpPath,
+    JSON.stringify({
+      mcpServers: {
+        crossnode: {
+          command: process.execPath,
+          args: ['-e', ''],
+          env: { CROSSNODE_BRIDGE_CONFIG: path.join(root, 'bridge.json') },
+        },
+      },
+    }),
+  );
+  const homeWithTodo = path.join(root, 'home-with');
+  const fakeTodoEntry = path.join(root, 'dsh-tool-todo.mjs');
+  await fs.writeFile(fakeTodoEntry, 'export default {};\n');
+  const withTodo = await prepareDshProfile({
+    dsh: { home: homeWithTodo, profile: 'crossnode', provider: 'deepseek-official', patches: [] },
+    cwd: root,
+    mcpConfig: mcpPath,
+    launchPlan: {
+      recipe: 'dsh-0.3',
+      compatibility: 'compatible',
+      supportedRange: '0.2.2 - 0.3.0-rc.4',
+      launchMode: 'controlled_cli',
+      toolTodo: fakeTodoEntry,
+      missingModules: [],
+      stampFingerprint: 'test',
+    },
+  });
+  try {
+    const patch = JSON.parse(
+      await fs.readFile(path.join(homeWithTodo, 'profiles', withTodo.profile, 'cordis.patch.yml'), 'utf8'),
+    );
+    const rows = patch[0]?.insert ?? [];
+    const todoRow = rows.find((entry: any) => entry.id === 'tool-todo');
+    assert.ok(todoRow, 'expected tool-todo plugin row in cordis.patch.yml');
+    assert.deepEqual(todoRow.config, { allowParallelInProgress: true });
+    assert.ok(String(todoRow.name).startsWith('file://'));
+  } finally {
+    await withTodo.release();
+  }
+
+  const homeWithoutTodo = path.join(root, 'home-without');
+  const withoutTodo = await prepareDshProfile({
+    dsh: { home: homeWithoutTodo, profile: 'crossnode', provider: 'deepseek-official', patches: [] },
+    cwd: root,
+    mcpConfig: mcpPath,
+    launchPlan: {
+      recipe: 'dsh-0.2',
+      compatibility: 'compatible',
+      supportedRange: '0.2.2 - 0.3.0-rc.4',
+      launchMode: 'controlled_cli',
+      missingModules: [],
+      stampFingerprint: 'test',
+    },
+  });
+  try {
+    const patch = JSON.parse(
+      await fs.readFile(path.join(homeWithoutTodo, 'profiles', withoutTodo.profile, 'cordis.patch.yml'), 'utf8'),
+    );
+    const rows = patch[0]?.insert ?? [];
+    assert.equal(
+      rows.find((entry: any) => entry.id === 'tool-todo'),
+      undefined,
+    );
+  } finally {
+    await withoutTodo.release();
+  }
 });
 

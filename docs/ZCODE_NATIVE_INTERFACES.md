@@ -81,3 +81,15 @@
 - **输入含缓存**：ZCode 的 `inputTokens` 已包含缓存读写，`message_usage` 里的输入是扣除缓存后的值。
 - **缺口**：自带 subagent 的用量没有出现在父会话的任何事件里，也不在 `turn.completed` 的用量里，目前没有统计。
 - **证据**：真实 CLI 0.18.4 加本机假模型。3 次主请求，官方合计 6077；改动前记成 12154。没有用真实模型验证。
+
+---
+
+## 7. 原生任务清单（`TodoWrite` / `TodoRead`，2026-12-26）
+
+- **上游源码核验**（`D:/zcode/repo/packages/shared/src/tool-plan-adapter.ts`、`packages/services/src/zcode-agent/zcodeTaskServiceAdapter.ts`）：ZCode 内置常驻工具 `TodoWrite` 与延迟发现工具 `TodoRead`，采用整表快照替换（`{ todos: [{ id?, content, activeForm?, status }] }`，状态为 `pending | in_progress | completed`），历史 `TodoWrite` 投影按会话维度持久展示。
+- **Crossnode 接入**：
+  - `zcode-runtime.ts` 已将 `tool.updated`（`scheduled` / `started` / `result` / `error`）转为 ACP 形状的 `session/update`（`tool_call` / `tool_call_update`）。
+  - `packages/contracts/src/plan.ts` 从 `TodoWrite`（及 `TodoRead` 完成结果）提取会话级任务清单（`scope: 'session'`、`mutations: [{ op: 'sync', items }]`），自动过滤 `source: 'subagent'` / `parentToolCallId` / 失败调用与 `replay: true`；`conversations.ts` 支持跨轮折叠并透传 `carried_session_plan`。
+  - `zcode-runtime.ts`（`evaluateZcodePermissionGate`，受 `disableTools` 约束）与 `native-approval.ts` 对 `TodoWrite` / `TodoRead` 自动放行；`lib-steps.ts` 将其从折叠步骤隐藏；`session-recovery.ts` 与 `session-live-work.ts` 将其标为只读与非独立工作。
+  - `assistant-output-store.ts` 为 ZCode 使用 `EXTENDED_PLAN_CACHE_VERSION = 14`，旧缓存自动重建。
+- **证据级别**：上游源码静态核验 + 隔离单测（`tests/session-task-list.test.ts`、`tests/assistant-output-plan.test.ts`）；真实 ZCode 模型端到端对话尚未线上验收。

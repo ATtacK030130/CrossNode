@@ -136,7 +136,7 @@ test('Claude store never flaps to legacy original reply across tool_use snapshot
   );
   const rebuilt = new AssistantOutputStore(db).read('c1', 'running', '先检查代码。');
   assert.deepEqual(rebuilt.messages.map((m) => [m.text, m.channel, m.basis]), [['先检查代码。', 'progress', 'protocol']]);
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('c1')?.cache_version, 11);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('c1')?.cache_version, 13);
 });
 
 test('Antigravity whitespace-only confirmed turn stays completed instead of falling back to unknown legacy output', (t) => {

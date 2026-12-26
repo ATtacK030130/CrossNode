@@ -4,6 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { DashboardUpdate } from '../../contracts/src/dashboard.ts';
+import { isZcodeChecklistTool } from '../../contracts/src/plan.ts';
 import type { UserQuestion } from '../../contracts/src/user-input.ts';
 import { ZcodeDashboardCollector, zcodeUsageEntry } from './dashboard-zcode.ts';
 import type { AgentImageInput } from './image-input.ts';
@@ -345,7 +346,7 @@ export interface ZcodePermissionGateInput {
 }
 
 export type ZcodePermissionGateDecision =
-  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'CHECKLIST_TOOL' | 'FULL_ACCESS' }
   | {
       action: 'deny';
       reason:
@@ -361,6 +362,7 @@ export type ZcodePermissionGateDecision =
  * Pure permission gate for ZCode `interaction/requestPermission` requests.
  * Priority order:
  *   1. Crossnode bridge MCP tools -> allow (`CROSSNODE_BRIDGE`)
+ *   1b. ZCode's own checklist tools (`TodoWrite`/`TodoRead`, unless `disableTools`) -> allow (`CHECKLIST_TOOL`)
  *   2. `read_only` / `crossnode_read_only` / `disableTools` -> deny (`READ_ONLY`) with MCP redirect
  *   3. Swarm orchestration / worktree / schedule / unattended interactive-prompt tools -> deny (`SWARM_NATIVE_ORCHESTRATION_DENIED`)
  *   4. effective `subagentPolicy === 'off'` + native subagent tool -> deny (`SUBAGENT_POLICY_OFF`)
@@ -373,6 +375,10 @@ export function evaluateZcodePermissionGate(
 ): ZcodePermissionGateDecision {
   if (input.isBridge) {
     return { action: 'allow', reason: 'CROSSNODE_BRIDGE' };
+  }
+
+  if (!input.disableTools && isZcodeChecklistTool(input.toolName)) {
+    return { action: 'allow', reason: 'CHECKLIST_TOOL' };
   }
 
   const toolLabel = input.toolName?.trim() || 'zcode_tool';

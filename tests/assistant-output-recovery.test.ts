@@ -98,7 +98,7 @@ test('the store rebuilds a version 5 cache that already advanced past an ignored
   assert.equal(output.messages[0].status, 'partial');
   assert.equal(output.status, 'interrupted');
   assert.equal(output.final_message_id, null);
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()?.cache_version, 11);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()?.cache_version, 13);
   assert.deepEqual(new AssistantOutputStore(db).read('s', 'failed', 'Retained legacy text.'), output);
   assert.deepEqual(db.prepare('SELECT * FROM session_events ORDER BY seq').all(), originalEvents);
 });

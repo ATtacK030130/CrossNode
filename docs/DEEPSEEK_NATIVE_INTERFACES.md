@@ -216,3 +216,12 @@ DSH SDK 的 `session.event` 提供持久事件。当前受控适配器通过插�
 ## 16. 2026-12-13 Command Code 第三方额度（#23 补充）
 
 DSH 选择 Command Code 官方推理地址时，在执行节点沿用已选择的 API Key 引用，只读查询 `https://api.commandcode.ai/alpha/billing/credits`。只取 `windowLimits.fiveHour` 与 `windowLimits.weekly` 的用量、上限及重置时间。保留 DeepSeek API、账号模式与 OpenCode Go 的原有分流。参考 [Command Code 用量说明](https://commandcode.ai/docs/resources/usage-limits)。该查询属于 alpha 接口，字段解析和目标选择使用模拟响应验证，没有使用真实账户。
+
+## 17. 2026-12-26 原生任务清单（`@deepseek-ai/dsh-tool-todo`）
+
+- **上游源码核验**（`D:/PythonCode/Agent/deepseek-harness/packages/todo/tool-todo/src/{index.ts,types.ts}`）：DSH 原生提供 `@deepseek-ai/dsh-tool-todo` 插件，注册 `todo_write` 工具并向会话日志写入持久事件 `todo/write`（`data: { todos: [{ content, status: 'pending' | 'in_progress' | 'completed' }] }`）。官方投影语义为轮次级整表替换（`turn/start` 清空、`turn/end` 保留最终清单），支持配置 `{ allowParallelInProgress: true }`。
+- **Crossnode 接入**：
+  - `dsh-launch-plan.ts` 与 `dsh-session-controls.ts` 可选解析 `@deepseek-ai/dsh-tool-todo`；存在时 `prepareDshProfile`（`dsh.ts`）以 `{ allowParallelInProgress: true }` 挂载 `tool-todo` 插件，旧版缺失该模块时静默跳过保持兼容。
+  - `packages/contracts/src/plan.ts` 从 `session.event` 的 `todo/write` 提取轮次级清单（`scope: 'turn'`），空列表清空当轮托盘；`assistant-output-store.ts` 将 `DSH_CACHE_VERSION` 升至 `10`。
+  - `lib-steps.ts` 隐藏 `todo_write` 折叠步骤；`session-recovery.ts`、`session-live-work.ts` 与 `native-approval.ts` 将其归为只读清单工具。
+- **证据级别**：上游源码核验 + 隔离单测（`tests/session-task-list.test.ts`、`tests/assistant-output-plan.test.ts`）；本机未安装全局 `dsh` 命令行，真实 DSH 模型实机验证待补充。

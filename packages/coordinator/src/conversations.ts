@@ -31,7 +31,7 @@ import type { ConversationTiming } from './conversation-timing.ts';
 import { Artifacts } from './artifacts.ts';
 import { AssistantOutputStore } from './assistant-output-store.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
-import { foldSessionPlan, type Plan } from '../../contracts/src/plan.ts';
+import { foldSessionPlan, isSessionPlanProvider, type Plan } from '../../contracts/src/plan.ts';
 import { ConversationBranches } from './conversation-branches.ts';
 import { ConversationForks, forkTitle, type MaterializedFork } from './conversation-forks.ts';
 import { interruptedFork } from './session-fork.ts';
@@ -3235,10 +3235,16 @@ export class Conversations {
           break;
         }
       }
-      const hasClaude =
-        visiblePath.slice(resetIndex, sliceEnd).some((row) => String(row.session_provider ?? '') === 'claude') ||
-        turns.some((turn) => turn.session?.provider === 'claude' || turn.assistant_output?.plan?.scope === 'session');
-      if (!hasClaude) return turns;
+      const hasSessionPlanProvider =
+        visiblePath
+          .slice(resetIndex, sliceEnd)
+          .some((row) => isSessionPlanProvider(String(row.session_provider ?? ''))) ||
+        turns.some(
+          (turn) =>
+            isSessionPlanProvider(String(turn.session?.provider ?? '')) ||
+            turn.assistant_output?.plan?.scope === 'session',
+        );
+      if (!hasSessionPlanProvider) return turns;
 
       let sessionPlan: Plan | null = null;
       for (let i = resetIndex; i < sliceStart; i++) {

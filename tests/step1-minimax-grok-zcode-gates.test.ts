@@ -52,7 +52,7 @@ type GateEvaluator = (input: {
   subagentPolicy?: 'off' | 'balanced' | 'aggressive' | null;
   swarm?: SwarmRuntimeControls;
 }) =>
-  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'FULL_ACCESS' }
+  | { action: 'allow'; reason: 'CROSSNODE_BRIDGE' | 'CHECKLIST_TOOL' | 'FULL_ACCESS' }
   | {
       action: 'deny';
       reason:

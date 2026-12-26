@@ -136,7 +136,7 @@ test('store rebuild and reopen never resurrect retracted legacy text or edit raw
   assert.deepEqual(view.messages,[]);assert.equal(view.status,'interrupted');assert.equal(view.final_message_id,null);
   assert.deepEqual(new AssistantOutputStore(db).read('test-session','cancelled',legacy),view);
   assert.equal(JSON.stringify(db.prepare('SELECT * FROM session_events ORDER BY seq').all()),source);
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()?.cache_version,11);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()?.cache_version,13);
   db.prepare('INSERT INTO session_events(session_id,kind,payload_json) VALUES(?,?,?)').run('test-session','native.event','{broken');
   const incomplete=new AssistantOutputStore(db).read('test-session','cancelled',legacy);
   assert.deepEqual(incomplete.messages,[]);assert.equal(incomplete.status,'unknown');

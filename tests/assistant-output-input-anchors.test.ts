@@ -112,7 +112,7 @@ test('upgrading an older output cache replays persisted read points and keeps so
   assert.equal(output.final_message_id, 'claude:reply');
   assert.deepEqual(new AssistantOutputStore(db).read('session', 'succeeded', 'BeforeAfter'), output);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM session_events').get()!.n, events.length);
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()!.cache_version, 11);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()!.cache_version, 13);
 });
 
 test('ordinary DSH assistant output does not claim an input read without an in-band native point', () => {
@@ -211,5 +211,5 @@ test('DSH history cached before consumption support rebuilds exact anchors on re
   ]);
   assert.deepEqual(new AssistantOutputStore(db).read('session', 'succeeded', ''), output);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM session_events').get()!.n, events.length);
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()!.cache_version, 9);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views').get()!.cache_version, 10);
 });

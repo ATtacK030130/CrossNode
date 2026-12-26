@@ -1,4 +1,4 @@
-import { isAntigravityChecklistTool, isClaudeChecklistTool } from '../../contracts/src/plan.ts';
+import { isNativeChecklistTool } from '../../contracts/src/plan.ts';
 
 /** Facts supplied by the owning coordinator, never by a conversation request. */
 export interface SessionRecoveryEvidence {
@@ -136,9 +136,9 @@ function nativeReadOnly(provider: string, name: unknown): boolean {
     return readOnlyOperations.has(name.slice(11));
   if (provider === 'codex' && name.startsWith('crossnode_'))
     return readOnlyOperations.has(name.slice(10));
-  if (provider === 'antigravity' && isAntigravityChecklistTool(name)) return true;
+  if (isNativeChecklistTool(provider, name)) return true;
   if (provider === 'claude')
-    return ['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch'].includes(name) || isClaudeChecklistTool(name);
+    return ['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch'].includes(name);
   if (provider === 'dsh') return ['read', 'glob', 'grep', 'read_image'].includes(name);
   return provider === 'codex' && ['webSearch', 'imageView'].includes(name);
 }

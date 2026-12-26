@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { BridgeClient } from '../../mcp-bridge/src/client.ts';
 import type { NativeProvider } from './native-controls.ts';
 import type { NativeAgentSource } from '../../contracts/src/native-subagents.ts';
-import { isClaudeChecklistTool } from '../../contracts/src/plan.ts';
+import { isNativeChecklistTool } from '../../contracts/src/plan.ts';
 
 export interface NativeApprovalRequest {
   request_id: string;
@@ -19,7 +19,7 @@ export function nativeApprovalBroker(bridge: BridgeClient, provider: NativeProvi
     if (request.tool_name === 'ExitPlanMode')
       return {behavior:'deny',message:'Present the finished plan in chat. The user can exit Plan in Crossnode; the next turn will restore their selected execution permissions.'};
     // The agent's own checklist: no file, command or network effect to authorize.
-    if (isClaudeChecklistTool(request.tool_name)) return {behavior:'allow',updatedInput:request.input};
+    if (isNativeChecklistTool(provider, request.tool_name)) return {behavior:'allow',updatedInput:request.input};
     if (request.requires_user_interaction || request.tool_name === 'AskUserQuestion')
       return {behavior:'deny',message:'This tool requires the structured user-question channel, not execution approval.'};
     const key = 'native-' + createHash('sha256').update(request.request_id).digest('hex');

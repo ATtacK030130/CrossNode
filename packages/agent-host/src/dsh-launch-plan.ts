@@ -21,6 +21,7 @@ export interface DshLaunchPlan {
   cliEntry?: string;
   toolRegistryNative?: string;
   toolExecutorNative?: string;
+  toolTodo?: string;
   sessionStore?: string;
   sessionDataPersisted?: string;
   sessionLegacy?: string;
@@ -137,6 +138,7 @@ export function resolveDshLaunchPlan(
   const anchor = official.cliEntry ?? (path.isAbsolute(executable) ? executable : undefined);
   let toolRegistryNative: string | undefined;
   let toolExecutorNative: string | undefined;
+  let toolTodo: string | undefined;
   let sessionStore: string | undefined;
   let sessionDataPersisted: string | undefined;
   let sessionLegacy: string | undefined;
@@ -157,6 +159,7 @@ export function resolveDshLaunchPlan(
       sdkServer = resolveOptional(resolvers, '@deepseek-ai/dsh-sdk-jsonrpc-server');
       toolRegistryNative = resolveOptional(resolvers, '@deepseek-ai/dsh-tool-registry-native');
       toolExecutorNative = resolveOptional(resolvers, '@deepseek-ai/dsh-tool-executor-native');
+      toolTodo = resolveOptional(resolvers, '@deepseek-ai/dsh-tool-todo');
       sessionStore = resolveOptional(resolvers, '@deepseek-ai/dsh-session-store');
       sessionDataPersisted = resolveOptional(resolvers, '@deepseek-ai/dsh-session-data-persisted');
       sessionLegacy = resolveOptional(resolvers, '@deepseek-ai/dsh-session');
@@ -196,6 +199,7 @@ export function resolveDshLaunchPlan(
     launchMode,
     toolRegistryNative: toolRegistryNative ?? null,
     toolExecutorNative: toolExecutorNative ?? null,
+    toolTodo: toolTodo ?? null,
     sessionStore: sessionStore ?? null,
     sessionDataPersisted: sessionDataPersisted ?? null,
   });
@@ -213,6 +217,7 @@ export function resolveDshLaunchPlan(
     cliEntry: official.cliEntry,
     toolRegistryNative,
     toolExecutorNative,
+    toolTodo,
     sessionStore,
     sessionDataPersisted,
     sessionLegacy,

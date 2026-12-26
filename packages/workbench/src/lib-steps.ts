@@ -1,5 +1,9 @@
 import { createTwoFilesPatch, parsePatch } from 'diff';
-import { isAntigravityChecklistTool, isClaudeChecklistTool } from '../../contracts/src/plan.ts';
+import {
+  isClaudeChecklistTool,
+  isDshChecklistTool,
+  isNativeChecklistTool,
+} from '../../contracts/src/plan.ts';
 // Operation rows read in English regardless of the app language; see `opT`.
 import { opT as tr, inLocale, useLocale } from './lib-i18n.ts';
 import { codexContextUnreadable } from '../../agent-host/src/codex-native-error.ts';
@@ -1046,8 +1050,9 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         const name = rawName.replace(/^(?:mcp_crossnode_|mcp__crossnode__|crossnode_)/, '');
         // ask_question is surfaced through Crossnode's interactive UserQuestionCard, not as an opaque step.
         if (name === 'ask_question' || name === 'Run ask_question') continue;
-        // Antigravity update_steps drives the execution plan tray (lib-plan.ts).
-        if (provider === 'antigravity' && isAntigravityChecklistTool(name)) continue;
+        // Provider-native checklist tools (Antigravity update_steps, MiniMax todowrite, ZCode TodoWrite/TodoRead)
+        // drive the execution plan tray (lib-plan.ts), not folded operation steps.
+        if (isNativeChecklistTool(provider, name)) continue;
         const input = wrapped ? wrapped.input : isRec(merged.rawInput) && isRec(merged.args)
           ? { ...merged.args, ...merged.rawInput } : merged.rawInput ?? merged.args;
         const step = addTool(callId, name, input);
@@ -1523,9 +1528,12 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     if (provider === 'dsh' && str(native.method) === 'session.event') {
       const inner: Rec = isRec(native.params?.event) ? native.params.event : {};
       if (inner.type === 'tool/call' && str(inner.data?.callId)) {
-        let input = inner.data.arguments;
-        if (typeof input === 'string') { try { input = JSON.parse(input); } catch { /* Retain the native input text. */ } }
-        addTool(inner.data.callId, str(inner.data.name), input);
+        const name = str(inner.data.name);
+        if (!isDshChecklistTool(name)) {
+          let input = inner.data.arguments;
+          if (typeof input === 'string') { try { input = JSON.parse(input); } catch { /* Retain the native input text. */ } }
+          addTool(inner.data.callId, name, input);
+        }
       }
       if (inner.type === 'tool/result' && isRec(inner.data?.message)) {
         const message = inner.data.message;
@@ -1537,7 +1545,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           ? inner.data.message.content
           : [];
       content.forEach((block: unknown, index: number) => {
-        if (isRec(block) && block.type !== 'text' && typeof block.name === 'string')
+        if (isRec(block) && block.type !== 'text' && typeof block.name === 'string' && !isDshChecklistTool(block.name))
           addTool(str(block.id) || id + '-' + index, block.name, block.input ?? block.arguments);
       });
     }

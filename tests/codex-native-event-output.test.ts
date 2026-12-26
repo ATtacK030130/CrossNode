@@ -111,12 +111,12 @@ test('Codex plan migration rebuilds the old advanced cache without changing sour
   const output = store.read('codex-session', 'succeeded', '');
   assert.equal(output.messages[0].text, 'Authoritative plan');
   assert.equal(output.final_message_id, 'codex:plan');
-  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('codex-session')?.cache_version, 11);
+  assert.equal(db.prepare('SELECT cache_version FROM assistant_output_views WHERE session_id=?').get('codex-session')?.cache_version, 13);
   assert.deepEqual(new AssistantOutputStore(db).read('codex-session', 'succeeded', ''), output);
   assert.deepEqual(db.prepare('SELECT * FROM session_events ORDER BY seq').all(), originalEvents);
 
   for (const provider of ['claude', 'dsh', 'antigravity'] as const) {
-    const version = provider === 'dsh' ? 9 : 11;
+    const version = provider === 'dsh' ? 10 : 13;
     db.prepare('INSERT INTO agent_sessions VALUES(?,?)').run(provider, provider);
     const cached = projectAssistantOutput(provider, undefined, {kind: 'message.delta', text: 'Retained cache', event_seq: 99});
     db.prepare('INSERT INTO assistant_output_views VALUES(?,?,?,?,?,?)').run(provider, provider, version, 99, JSON.stringify(cached), 0);
