@@ -155,6 +155,7 @@ export async function createMacosDiskImage(app: string, image: string, staging: 
       await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', path.join(mount, appName)]);
     } finally {
       await run('/usr/bin/hdiutil', ['detach', mount]);
+      await fs.rmdir(mount).catch(() => {});
     }
   } finally {
     // Never recursively remove a mount point, including when detach fails.
@@ -172,8 +173,23 @@ export function macosPackageNames(release: string, arch: string, isProtected: bo
   return { version, defaultName, archive: `Crossnode_${version}_${arch}.dmg` };
 }
 
+export async function cleanupMacosStagingDir(
+  staging: string,
+  keepStaging = false,
+  allowedParent = path.join(sourceRoot, '.crossnode/installer-builds'),
+): Promise<boolean> {
+  if (keepStaging) return false;
+  const resolvedStaging = path.resolve(staging);
+  const resolvedParent = path.resolve(allowedParent);
+  if (path.dirname(resolvedStaging) !== resolvedParent) {
+    throw new Error(`Refusing to delete macOS staging directory outside ${resolvedParent}: ${resolvedStaging}`);
+  }
+  await fs.rm(resolvedStaging, { recursive: true, force: true });
+  return true;
+}
+
 export async function buildMacosApp(
-  options: ({ runtime?: string; output?: string; keyFile?: string; arch?: string; packageVersion?: string } & ProtectedBuildOptions) = {},
+  options: ({ runtime?: string; output?: string; keyFile?: string; arch?: string; packageVersion?: string; keepStaging?: boolean } & ProtectedBuildOptions) = {},
 ) {
   if (process.platform !== 'darwin') throw new Error('Build the macOS app on a Mac; Windows cannot produce a verified Mac application.');
   const targetArch = options.arch?.trim() || process.env.CROSSNODE_TARGET_ARCH?.trim() || process.arch;
@@ -256,15 +272,18 @@ export async function buildMacosApp(
   await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   await fs.mkdir(output, { recursive: true });
   await createMacosDiskImage(app, path.join(output, archive), staging);
+  const keepStaging = options.keepStaging === true;
   const bytes = await fs.readFile(path.join(output, archive));
+  const stagingCleaned = await cleanupMacosStagingDir(staging, keepStaging);
   await fs.writeFile(path.join(output, 'build-report.json'), JSON.stringify({ version,
     ...(options.packageVersion && { release_version: release.version }),
     platform: target.platform, host_arch: process.arch, target_arch: targetArch, cross_compiled: crossArch,
     smoke_verified: !crossArch, macho_verified_count: verifiedMachOCount,
     protected: isProtected, archive, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
     code_signing: 'ad-hoc', notarized: false, experimental: true, updates_enabled: false, signed_for_updater: false,
-    runtime: checked, app }, null, 2));
-  console.log(JSON.stringify({ output, archive, target_arch: targetArch, cross_compiled: crossArch, macho_verified_count: verifiedMachOCount, protected: isProtected, experimental: true, notarized: false }));
+    staging_cleaned: stagingCleaned,
+    runtime: checked, ...(keepStaging ? { app } : {}) }, null, 2));
+  console.log(JSON.stringify({ output, archive, target_arch: targetArch, cross_compiled: crossArch, macho_verified_count: verifiedMachOCount, protected: isProtected, experimental: true, notarized: false, staging_cleaned: stagingCleaned }));
   return output;
 }
 
@@ -275,6 +294,7 @@ if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === imp
     output: arg('--out'),
     packageVersion: process.argv.includes('--package-version') ? arg('--package-version') ?? '' : undefined,
     arch: arg('--arch'),
+    keepStaging: process.argv.includes('--keep-staging'),
     protected: process.argv.includes('--protected') || process.env.CROSSNODE_PROTECTED === '1',
     keyFile: arg('--key-file'),
     buildId: arg('--build-id'),
