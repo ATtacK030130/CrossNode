@@ -22,14 +22,10 @@ import {
 import { t as tr, useLocale } from './lib-i18n.ts';
 import {
   formatSwarmAccessScope,
-  memberStateLabel,
-  memberTone,
   runtimeStateLabel,
-  swarmMemberPresence,
   type SwarmMember,
   type SwarmMemberSummary,
 } from './lib-swarm.ts';
-import { Avatar } from './ui-avatar.tsx';
 import {
   DashboardCacheSection,
   DashboardContextSection,
@@ -39,6 +35,7 @@ import {
 } from './ui-dashboard-sections.tsx';
 import { Icon } from './ui-icons.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
+import { MemberFigure, MemberName } from './ui-swarm-parts.tsx';
 import './styles-dashboard.css';
 import './styles-context-breakdown.css';
 import './styles-swarm-member-telemetry.css';
@@ -235,6 +232,8 @@ export interface SwarmMemberTelemetryPopoverProps {
   conversationId: string;
   swarmId: string;
   member: SwarmMember;
+  /** The coordinator finished its round and only waits for the next instruction. */
+  calmStandby?: boolean;
   accessScope?: SwarmMemberSummary['access_scope'];
   anchorEl: HTMLElement | null;
   onClose: () => void;
@@ -276,12 +275,6 @@ function rememberMemberReading(key: string, data: DashboardReading) {
   }
 }
 
-function memberRoleBadgeLabel(member: SwarmMember): string {
-  if (member.role === 'coordinator') return tr('主控', 'Coordinator');
-  if (member.depth === 2) return tr('助手', 'Helper');
-  return tr('队员', 'Worker');
-}
-
 function worktreeBadgeInfo(member: SwarmMember): { label: string; title: string } | null {
   const checkoutId = member.checkout_id?.trim() ?? '';
   if (member.workspace_mode === 'worktree') {
@@ -313,6 +306,7 @@ export function SwarmMemberTelemetryPopover(
     conversationId,
     swarmId,
     member,
+    calmStandby = false,
     anchorEl,
     onClose,
     onOpenChat,
@@ -767,15 +761,14 @@ export function SwarmMemberTelemetryPopover(
 
   if (!anchorEl || typeof document === 'undefined') return null;
 
-  const tone = memberTone(member);
-  const roleLabel = memberRoleBadgeLabel(member);
   const providerDisplay = swarmProviderLabel(derived.effectiveProvider ?? member.provider);
   const modelEffort = formatSwarmMemberModelEffort(
     derived.model ?? member.model,
     member.reasoning_effort,
   );
   const worktreeBadge = worktreeBadgeInfo(member);
-  const runtimeLabel = member.runtime_state ? runtimeStateLabel(member.runtime_state) : null;
+  // Reconnecting is already part of the member's state.
+  const runtimeLabel = member.runtime_state && member.runtime_state !== 'reconnecting' ? runtimeStateLabel(member.runtime_state) : null;
   const plan = derived.effectiveProvider === 'minimax';
   const tightestQuota = plan ? derived.quotaSegments[0] : tightestQuotaSegment(derived.quotaSegments);
   const cache = derived.cacheSummary;
@@ -800,69 +793,15 @@ export function SwarmMemberTelemetryPopover(
       } as CSSProperties}
     >
       <header className="swarm-telemetry-header">
-        <span className="swarm-telemetry-avatar" data-tone={tone}>
-          <Avatar
-            seedId={member.agent_profile_id}
-            provider={member.provider}
-            size={40}
-            framing="portrait"
-            surface="board"
-            animated
-            label={member.name}
-            state={swarmMemberPresence(member, 'active')}
-            waitingForUser={member.member_state === 'waiting_for_user'}
-          />
-        </span>
-
+        <MemberFigure member={member} swarmStatus="active" size={40} calmStandby={calmStandby} />
         <div className="swarm-telemetry-identity">
-          <div className="swarm-telemetry-title-row">
-            <strong className="swarm-telemetry-name" title={`@${member.name}`}>
-              @{member.name}
-            </strong>
-            <span className="swarm-telemetry-role" data-role={member.role}>
-              {roleLabel}
-            </span>
-          </div>
-
-          <div className="swarm-telemetry-status-row">
-            <span
-              className="swarm-telemetry-state-pill"
-              data-tone={tone}
-              title={`${member.member_state} · ${member.runtime_state}`}
-            >
-              <i className="swarm-telemetry-state-dot" aria-hidden="true" />
-              <span>{memberStateLabel(member.member_state)}</span>
-            </span>
-            {runtimeLabel && (
-              <span
-                className="swarm-telemetry-runtime"
-                data-reconnecting={member.runtime_state === 'reconnecting' ? 'true' : undefined}
-              >
-                {runtimeLabel}
-              </span>
-            )}
-          </div>
-
-          <div className="swarm-telemetry-meta">
-            <span className="swarm-telemetry-chip swarm-telemetry-provider">{providerDisplay}</span>
-            {modelEffort && (
-              <span className="swarm-telemetry-chip swarm-telemetry-model" title={modelEffort}>
-                {modelEffort}
-              </span>
-            )}
-            {worktreeBadge && (
-              <span
-                className="swarm-telemetry-chip swarm-telemetry-worktree"
-                title={worktreeBadge.title}
-              >
-                <Icon name="branch" size={11} />
-                <span>{worktreeBadge.label}</span>
-              </span>
-            )}
-            <span className="swarm-telemetry-chip" title={scopeDisplay.title}>
-              {scopeDisplay.label}
-            </span>
-          </div>
+          <MemberName member={member} calmStandby={calmStandby} />
+          <p className="swarm-member-facts">
+            {[providerDisplay, modelEffort].filter(Boolean).join(' · ')}
+            {worktreeBadge ? <> · <span title={worktreeBadge.title}>{worktreeBadge.label}</span></> : null}
+            {' · '}<span title={scopeDisplay.title}>{scopeDisplay.label}</span>
+            {runtimeLabel ? ' · ' + runtimeLabel : null}
+          </p>
         </div>
 
         <div className="swarm-telemetry-actions">

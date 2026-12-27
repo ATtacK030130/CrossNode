@@ -235,9 +235,10 @@ export function TurnSubagentList({ turn, subagents, onOpen }: {
   const tabs = [['all', tr('全部', 'All'), counts.total], ['running', tr('运行中', 'Running'), counts.running],
     ['issue', tr('失败或待核对', 'Failed or unconfirmed'), counts.issue]] as const;
   return <div className="swarm-sub-list" role="list" aria-label={tr('子任务', 'Subagents')}>
-    {counts.total >= FILTER_FROM || turn.unfolded ? <div className="swarm-sub-filter" role="group" aria-label={tr('筛选子任务', 'Filter subagents')}>
-      {tabs.map(([id, label, count]) => count || id === filter ? <button key={id} type="button" aria-pressed={filter === id}
-        onClick={() => { setFilter(id); setLimit(ROW_LIMIT); }}>{label}<small>{count.toLocaleString()}</small></button> : null)}
+    {counts.total >= FILTER_FROM || turn.unfolded ? <div className="overview-subagent-tabs swarm-sub-filter" role="group" aria-label={tr('筛选子任务', 'Filter subagents')}>
+      {tabs.map(([id, label, count]) => count || id === filter ? <button key={id} type="button" className="overview-subagent-tab"
+        data-selected={filter === id ? 'true' : undefined} aria-pressed={filter === id}
+        onClick={() => { setFilter(id); setLimit(ROW_LIMIT); }}>{label}<span className="overview-subagent-tab-count">{count.toLocaleString()}</span></button> : null)}
     </div> : null}
     <SubagentRows records={records} subagents={subagents} onOpen={item => onOpen(item.id)} />
     {rest > 0 || limit > ROW_LIMIT ? <div className="swarm-sub-foot">

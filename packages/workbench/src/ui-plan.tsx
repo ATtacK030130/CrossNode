@@ -14,7 +14,7 @@ import './styles-plan.css';
 type PlanDisplayStatus = PlanStatus | 'interrupted';
 
 /** One circle per item: dashed while waiting, a turning arc while worked on, paused when stopped mid-step, slash when skipped, cross when failed, filled with a tick when done. */
-function Mark({ provider }: { provider?: string }) {
+export function PlanMark({ provider }: { provider?: string }) {
   const id = 'plan-blend' + useId().replace(/[^a-zA-Z0-9]/g, '');
   // Antigravity's progress runs from blue to violet; every other agent has one plain colour.
   const blend = provider === 'antigravity';
@@ -161,7 +161,7 @@ export function PlanCard({
           <Icon name="chev" size={13} className="turn-plan-chev" />
           {!open && headStatus ? (
             <span className="turn-plan-head-mark" data-status={headStatus}>
-              <Mark provider={provider} />
+              <PlanMark provider={provider} />
             </span>
           ) : null}
           <span className="turn-plan-title" key={open || !current ? 'title' : current.key}>
@@ -240,7 +240,7 @@ export function PlanCard({
                     data-status={status}
                     data-blocked={blockers.length > 0 ? '1' : undefined}
                   >
-                    <Mark provider={provider} />
+                    <PlanMark provider={provider} />
                     <span className="turn-plan-text">
                       {status === 'in_progress' && live && item.activeText
                         ? item.activeText

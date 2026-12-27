@@ -11,7 +11,7 @@
   gap: 2px;
   height: 17px;
   padding: 0 5px 0 4px;
-  border: 2px solid var(--paper);
+  border: 2px solid var(--swarm-seat, var(--paper));
   box-sizing: content-box;
   border-radius: 999px;
   background: var(--persimmon-tint);
@@ -20,8 +20,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-.swarm-spotlight-subs-box { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; border-radius: 10px; }
-.swarm-spotlight-subs-box[data-open] { gap: 3px; padding: 3px; border: 1px solid var(--line); }
+.swarm-spotlight-subs-box { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; margin-top: 3px; }
 .swarm-spotlight-subs[aria-expanded] > svg:last-child { transform: rotate(90deg); transition: transform 140ms var(--ease, ease); }
 .swarm-spotlight-subs[aria-expanded='true'] > svg:last-child { transform: rotate(-90deg); }
 .swarm-spotlight-subs[aria-expanded='true'] { background: none; }
@@ -55,7 +54,6 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ink-3);
-  font-size: 11px;
   white-space: nowrap;
 }
 .swarm-mc-turn-subs em { font-style: normal; }
@@ -64,7 +62,7 @@
 .swarm-mc-turn-head > :not(.swarm-mc-turn-subs) { flex: none; }
 
 .swarm-sub-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
-.swarm-mc-turn-body > .swarm-sub-list { padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.swarm-mc-turn-body > .swarm-sub-list { margin: 0 -8px; }
 .swarm-sub-tag { flex: none; padding: 0 5px; border-radius: 4px; background: var(--paper-3); color: var(--ink-2); font-size: 10px; line-height: 16px; }
 .swarm-sub-status { flex: none; color: var(--ink-3); font-size: 11px; }
 .swarm-sub-status[data-tone='bad'] { color: var(--brick); }
@@ -72,11 +70,7 @@
 .swarm-sub-more { justify-self: start; margin: 1px 0 2px; padding: 4px 9px 4px 35px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); font: 400 11.5px/1.4 var(--sans); cursor: pointer; }
 .swarm-sub-foot { display: flex; align-items: center; }
 .swarm-sub-foot > .swarm-sub-more + .swarm-sub-more { padding-left: 9px; }
-.swarm-sub-filter { display: flex; flex-wrap: wrap; gap: 3px; padding: 2px 2px 4px; }
-.swarm-sub-filter button { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); font: 500 11.5px/1.4 var(--sans); cursor: pointer; }
-.swarm-sub-filter button:hover { color: var(--ink); }
-.swarm-sub-filter button[aria-pressed='true'] { background: var(--paper-3); color: var(--ink); }
-.swarm-sub-filter small { font-size: 11px; font-variant-numeric: tabular-nums; }
+.swarm-sub-filter { padding-bottom: 4px; }
 .swarm-sub-more:hover { color: var(--ink); }
 
 /* A subagent's transcript takes the member's place; the member's own chat keeps its scroll and drafts. */

@@ -533,10 +533,11 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
 
 - **实时同步与零闪烁抽屉恢复**：SSE `swarm.*` 事件触发 `bumpSwarmSignal` 递增 `swarmTicks[projectId]`，前端按 `250ms`（`swarm.snapshot`）/ `300ms`（`swarm.list`）防抖拉取，并配 `8000ms` 可见态轮询兜底；右栏复用 `TaskBrowser` 抽屉（`tool: 'swarm'`），切换会话返回活跃 Swarm 时经 `resolveInitialTaskBrowserState` 零闪烁自动恢复。
 - **4 个平铺 Tab（[ui-swarm-pane.tsx](../packages/workbench/src/ui-swarm-pane.tsx#L270-L297)）**：
-  1. **`Overview`（总览与人工介入中心）**：顶部 **Needs you** 介入区（聚合预算耗尽一键 `+20` 续杯、`failed` 成员重试、`unknown` 局部屏障核对 `stopped / kill+keep_branch`、`held_for_user` 合流确认/中止、合并冲突文件列表、熔断边跳转）+ **Goal Hero** + **可折叠 Workstreams 进度条**（点击 `@owner` 跳 Board 过滤）+ **成员聚光灯与头像切换条** + **Decisions & Landings 列表**。
+  1. **`Overview`（总览与人工介入中心）**：顶部 **Needs you** 介入区（聚合预算耗尽一键 `+20` 续杯、`failed` 成员重试、`unknown` 局部屏障核对 `stopped / kill+keep_branch`、`held_for_user` 合流确认/中止、合并冲突文件列表、熔断边跳转）+ **目标** + **可折叠的任务列表**（状态图标与执行计划相同，点击负责人跳 Board 过滤）+ **成员聚光灯与头像切换条** + **Decisions & Landings 列表**。
   2. **`Board`（1 级扁平留言板）**：支持关键词搜索（`#seq`/发送方/提及/类型/正文/改动路径）、`All / Attention` 筛选、`@member` 胶囊过滤、历史分页加载（`swarm.board_read`）、超长正文自动折叠（>158px），以及可展开的 **Host 认证证据抽屉**（显示 `Host-verified` / `Evidence stale`、操作 `exit_code`/`op_id` 与可点击文件芯片）。
   3. **`Members`（成员运维列表）**：展示 Epoch 预算条与按深度排序的名册行（角色/模型/双轴状态/错误/工作区模式/权限/派生父级），提供确定性运维按钮：**Board**、**Retry**（`swarm.resume`）、**Stop turn**（`swarm.member_cancel`）、**Remove**（`swarm.member_kill` 附带 `keep_branch / require_landed / force_discard` 三选）。
   4. **`Graph`（三层 SVG 派生拓扑图）**：按 `depth 0 / 1 / 2` 分层渲染 Bezier 连线与状态着色节点，点击任意节点直接跳至该成员的 Board 过滤视图。
+- **外观**：面板、成员对话和「状态」浮层的头部沿用 Overview 面板的写法（[styles-overview.css](../packages/workbench/src/styles-overview.css)：平铺分区、细分隔线、同一套标题、文字链接、搜索与筛选），成员对话里的步骤和回复沿用主对话的样式。[styles-swarm.css](../packages/workbench/src/styles-swarm.css) 只写 Swarm 特有的头像、看板和协作图，三处共用的部件在 [ui-swarm-parts.tsx](../packages/workbench/src/ui-swarm-parts.tsx)。
 - **Worker 自带 subagent 的显示（[ui-swarm-subagents.tsx](../packages/workbench/src/ui-swarm-subagents.tsx)，2026-12-24 用户确认的设计）**：subagent 不是 Swarm 成员，不进成员列表、看板和关系图。
   - Overview：成员头像角标显示运行中数量（最多 `99+`）；聚焦卡片一行显示“N 个子任务运行中”，1 个直接进入它的对话，2–5 个原地展开，更多时只列最近 5 个，其余到成员对话中查看。
   - 成员对话：轮次最新在最上；每轮标题显示总数、运行中、失败、待核对，展开后默认 5 行，失败与待核对优先；点击后原位切换为该 subagent 的完整对话，运行中的可单独停止。跨轮续用的 subagent 只算在最近一轮。

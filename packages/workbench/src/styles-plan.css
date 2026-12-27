@@ -211,16 +211,16 @@
 }
 
 /* Antigravity's progress runs from the blue to the violet of its command words. */
-.turn-plan {
+:is(.turn-plan, .swarm-ws-mark) {
   --plan-from: #3056d3;
   --plan-to: #6d4ee0;
 }
-:root[data-theme='dark'] .turn-plan {
+:root[data-theme='dark'] :is(.turn-plan, .swarm-ws-mark) {
   --plan-from: #8fb0ff;
   --plan-to: #b49cff;
 }
 @media (prefers-color-scheme: dark) {
-  :root[data-theme='auto'] .turn-plan {
+  :root[data-theme='auto'] :is(.turn-plan, .swarm-ws-mark) {
     --plan-from: #8fb0ff;
     --plan-to: #b49cff;
   }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type JSX } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import type { SessionEvent } from '../../client/src/index.ts';
 import { mutate, newId, read, type Data, type Params } from './lib-api.ts';
 import { readAttachmentTransfer } from './lib-attachment-drop.ts';
@@ -12,23 +12,15 @@ import { extractLiveTextDelta } from './lib-live-stream.ts';
 import { buildSteps, type StepEvent } from './lib-steps.ts';
 import { toast, useEventCallback } from './lib-store.ts';
 import { isCoordinatorCalmStandby } from './lib-swarm-core.ts';
-import {
-  boardKindLabel,
-  memberStateLabel,
-  memberTone,
-  runtimeStateLabel,
-  swarmMemberPresence,
-  type SwarmBoardMessage,
-  type SwarmMember,
-  type SwarmSnapshot,
-} from './lib-swarm.ts';
-import { Avatar } from './ui-avatar.tsx';
+import type { SwarmBoardMessage, SwarmMember, SwarmSnapshot } from './lib-swarm.ts';
 import { MessageAttachments, PendingAttachments, useChatAttachments } from './ui-chat-attachments.tsx';
 import { Icon } from './ui-icons.tsx';
 import { Button, ErrorNote, Loading, useAction } from './ui-kit.tsx';
 import { Markdown } from './ui-markdown.tsx';
+import { SmoothHeight } from './ui-smooth-height.tsx';
 import { StepGroup, useStepEvents } from './ui-steps.tsx';
 import { SubagentLinkContext } from './ui-subagent-link.tsx';
+import { MemberFigure, MemberName, SectionHead } from './ui-swarm-parts.tsx';
 import {
   MemberSubagentChat, NO_SUBAGENTS, TurnSubagentCount, TurnSubagentList, useReturnFocus, useTurnLinks, useTurnSubagents, type SwarmSubagents,
 } from './ui-swarm-subagents.tsx';
@@ -258,11 +250,11 @@ export function extractMemberSessionReply(input: {
 
 function sessionStatusMeta(status: string, live: boolean): { label: string; tone: string } {
   if (live) return { label: tr('运行中', 'Live'), tone: 'live' };
-  if (status === 'succeeded' || status === 'completed') return { label: tr('已完成', 'Done'), tone: 'ok' };
+  if (status === 'succeeded' || status === 'completed') return { label: tr('已完成', 'Done'), tone: 'ready' };
   if (status === 'failed') return { label: tr('失败', 'Failed'), tone: 'bad' };
-  if (status === 'cancelled' || status === 'stopped') return { label: tr('已停止', 'Stopped'), tone: 'muted' };
+  if (status === 'cancelled' || status === 'stopped') return { label: tr('已停止', 'Stopped'), tone: 'idle' };
   if (status === 'unknown') return { label: tr('状态待核对', 'Unknown'), tone: 'attention' };
-  return { label: status, tone: 'muted' };
+  return { label: status, tone: 'idle' };
 }
 
 function deliveryToastText(result: MemberMessageResult, memberName: string): string {
@@ -407,13 +399,13 @@ function SessionTurnBody({
   });
 
   return (
-    <div ref={root} className="swarm-mc-turn-body">
+    <div ref={root} className="swarm-mc-turn-body turn-timeline" data-live={live ? '1' : undefined} data-provider={provider}>
       {error ? (
         <ErrorNote error={error} onRetry={retry} />
       ) : !events ? (
-        <span className="swarm-mc-turn-loading">
+        <p className="swarm-mc-note">
           {live ? tr('连接实时步骤流…', 'Streaming live steps…') : tr('读取执行步骤…', 'Loading steps…')}
-        </span>
+        </p>
       ) : shownSteps.length > 0 ? (
         <SubagentLinkContext.Provider value={links}>
           <StepGroup
@@ -429,9 +421,9 @@ function SessionTurnBody({
       ) : null}
       <TurnSubagentList turn={turn} subagents={subagents} onOpen={onOpenSubagent} />
       {replyText ? (
-        <div className="swarm-mc-reply" onContextMenu={replyMenu.onContextMenu}><Markdown text={replyText} streaming={live} />{replyMenu.element}</div>
+        <div className="swarm-mc-reply timeline-message" onContextMenu={replyMenu.onContextMenu}><Markdown text={replyText} streaming={live} />{replyMenu.element}</div>
       ) : !live && events && steps.length === 0 && !sessionError ? (
-        <p className="swarm-mc-turn-empty">{tr('本轮未产生可展示的文本输出或步骤。', 'No text output or tool steps recorded for this turn.')}</p>
+        <p className="swarm-mc-note">{tr('本轮未产生可展示的文本输出或步骤。', 'No text output or tool steps recorded for this turn.')}</p>
       ) : null}
       {sessionError ? (
         <div className="swarm-mc-turn-err" role="alert"><Icon name="alert" size={14} /><span>{sessionError}</span></div>
@@ -459,14 +451,18 @@ function SessionTurnView({
   const meta = sessionStatusMeta(entry.status, isLive);
 
   return (
-    <section className="swarm-mc-turn" data-live={isLive ? '1' : undefined} data-open={expanded ? '1' : '0'}>
+    <section className="swarm-mc-turn">
       <button type="button" className="swarm-mc-turn-head" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)}>
-        <Icon name="chev" size={13} className="swarm-mc-chev" />
-        <span className="swarm-mc-turn-title">{tr(`轮次 #${turnIndex}`, `Turn #${turnIndex}`)}</span>
-        <span className="swarm-mc-turn-pill" data-tone={meta.tone}><i aria-hidden="true" />{meta.label}</span>
+        <b>{tr(`轮次 #${turnIndex}`, `Turn #${turnIndex}`)}</b>
+        <Icon name="chev" size={12} className="overview-chev" data-open={expanded ? 'true' : undefined} />
+        <span className="swarm-state" data-tone={meta.tone}><i aria-hidden="true" />{meta.label}</span>
         <TurnSubagentCount counts={subagents.turns.get(entry.session_id)} />
-        {entry.board_seq_at_settle !== null ? <span className="swarm-mc-turn-seq">#{entry.board_seq_at_settle}</span> : null}
-        <span className="swarm-mc-turn-time">{ago(entry.created_at)}</span>
+        <span className="swarm-mc-when">
+          {entry.board_seq_at_settle !== null ? (
+            <span title={tr('本轮结束时看板的最新消息', 'Latest board message when this turn settled')}>#{entry.board_seq_at_settle}</span>
+          ) : null}
+          <span>{ago(entry.created_at)}</span>
+        </span>
       </button>
       {expanded ? (
         <SessionTurnBody
@@ -502,7 +498,6 @@ export function SwarmMemberChatDrawer({
   useLocale();
   const swarmId = swarm.swarm.id;
   const calmStandby = isCoordinatorCalmStandby(member, swarm);
-  const tone = memberTone(member, { calmStandby });
   const gate = memberChatComposerGate(swarm.swarm.status, member.member_state);
 
   const sessionsRes = useResource(
@@ -620,43 +615,20 @@ export function SwarmMemberChatDrawer({
       data-swarm-status={swarm.swarm.status}
     >
       <header className="swarm-mc-head">
-        <span className="swarm-figure" data-tone={tone} style={{ '--swarm-fig': '38px' } as CSSProperties}>
-          <Avatar
-            seedId={member.agent_profile_id}
-            provider={member.provider}
-            size={38}
-            framing="portrait"
-            surface="board"
-            animated
-            label={member.name}
-            state={swarmMemberPresence(member, swarm.swarm.status, calmStandby)}
-            waitingForUser={member.member_state === 'waiting_for_user' && !calmStandby}
-          />
-        </span>
+        <MemberFigure member={member} swarmStatus={swarm.swarm.status} size={38} calmStandby={calmStandby} />
         <div className="swarm-mc-identity">
-          <div className="swarm-mc-title-row">
-            <b className="swarm-mc-name">@{member.name}</b>
-            <span className="swarm-role-badge">{member.role === 'coordinator' ? tr('主控', 'Lead') : tr('队员', 'Worker')}</span>
-            <span className="swarm-state" data-tone={tone}>
-              <i aria-hidden="true" />
-              {memberStateLabel(member.member_state, { calmStandby })}
-              {member.runtime_state === 'reconnecting' ? <em>{runtimeStateLabel('reconnecting')}</em> : null}
-            </span>
-          </div>
-          <div className="swarm-mc-meta-row">
-            <span className="swarm-mc-provider">{memberChatProviderLabel(member.provider)}</span>
-            {modelEffort ? <span className="swarm-mc-model" title={modelEffort}>{modelEffort}</span> : null}
-            {member.workspace_mode === 'worktree' ? (
-              <span className="swarm-mc-tag" title={member.checkout_id}>
-                <Icon name="branch" size={11} />{tr('独立工作树', 'Worktree')}
-              </span>
-            ) : null}
-          </div>
+          <MemberName member={member} calmStandby={calmStandby} />
+          <p className="swarm-member-facts">
+            {[memberChatProviderLabel(member.provider), modelEffort].filter(Boolean).join(' · ')}
+            {member.workspace_mode === 'worktree' ? <> · <span title={member.checkout_id}>{tr('独立工作树', 'Own worktree')}</span></> : null}
+          </p>
         </div>
         <div className="swarm-mc-actions">
-          {onOpenTelemetry ? <Button small variant="quiet" icon="usage" onClick={(e) => onOpenTelemetry(e.currentTarget)}>{tr('状态', 'Status')}</Button> : null}
-          {onFilterBoard ? <Button small variant="quiet" icon="records" onClick={() => onFilterBoard(member.name)}>{tr('看板', 'Board')}</Button> : null}
-          <Button small variant="quiet" icon="close" iconOnly aria-label={tr('关闭成员对话', 'Close member chat')} onClick={onClose}>{tr('关闭', 'Close')}</Button>
+          {onOpenTelemetry ? <Button small variant="quiet" onClick={(e) => onOpenTelemetry(e.currentTarget)}>{tr('状态', 'Status')}</Button> : null}
+          {onFilterBoard ? <Button small variant="quiet" onClick={() => onFilterBoard(member.name)}>{tr('看板', 'Board')}</Button> : null}
+          <button type="button" className="overview-icon-btn" title={tr('关闭', 'Close')} aria-label={tr('关闭成员对话', 'Close member chat')} onClick={onClose}>
+            <Icon name="close" size={14} />
+          </button>
         </div>
       </header>
 
@@ -670,79 +642,70 @@ export function SwarmMemberChatDrawer({
         />
       ) : null}
 
-      <div className="swarm-mc-body" onContextMenu={transcriptMenu.onContextMenu}>
+      <div className="swarm-mc-body overview-pane-body" onContextMenu={transcriptMenu.onContextMenu}>
         {transcriptMenu.element}
         {fullBrief ? (
-          <section className="swarm-mc-brief" data-open={briefOpen ? '1' : '0'}>
-            <button type="button" className="swarm-mc-brief-toggle" aria-expanded={briefOpen} onClick={() => setBriefOpen((o) => !o)}>
-              <Icon name="chev" size={13} className="swarm-mc-chev" />
-              <span>{tr('任务说明', 'Assignment brief')}</span>
-              {briefSeq !== null ? <span className="swarm-mc-turn-seq">#{briefSeq}</span> : null}
-            </button>
-            {briefOpen ? <div className="swarm-mc-brief-content"><Markdown text={fullBrief} /></div> : null}
+          <section className="swarm-tier">
+            <SectionHead
+              title={tr('任务说明', 'Assignment brief')}
+              count={briefSeq !== null ? `#${briefSeq}` : undefined}
+              open={briefOpen}
+              onToggle={() => setBriefOpen((o) => !o)}
+            />
+            <SmoothHeight>
+              {briefOpen ? <div className="swarm-mc-brief-content swarm-md-compact"><Markdown text={fullBrief} /></div> : null}
+            </SmoothHeight>
           </section>
         ) : null}
 
         {recentDirectives.length > 0 ? (
-          <section className="swarm-mc-directives" aria-label={tr('近期定向指令', 'Recent directives')}>
-            <h4 className="swarm-mc-section-label">{tr('近期定向指令', 'Recent directives')}<small>{recentDirectives.length}</small></h4>
-            <div className="swarm-mc-directive-list">
-              {recentDirectives.map((msg) => (
-                <article key={msg.seq} className="swarm-mc-directive" data-seq={msg.seq}>
-                  <div className="swarm-mc-directive-meta">
-                    <b>{msg.sender_name ? '@' + msg.sender_name : tr('你', 'You')}</b>
-                    <span>{boardKindLabel(msg.kind)}</span>
-                    <span className="swarm-mc-turn-seq">#{msg.seq}</span>
-                    <span className="swarm-mc-turn-time">{ago(msg.created_at)}</span>
-                  </div>
-                  <p className="swarm-mc-directive-body">{msg.body}</p>
-                  {msg.artifact_ids.length > 0 ? (
-                    <MessageAttachments projectId={projectId} attachments={msg.artifact_ids.map((artifact_id) => ({ artifact_id }))} compact />
-                  ) : null}
-                </article>
-              ))}
-            </div>
+          <section className="overview-section" aria-label={tr('近期定向指令', 'Recent directives')}>
+            <SectionHead title={tr('近期定向指令', 'Recent directives')} count={recentDirectives.length} />
+            {recentDirectives.map((msg) => (
+              <article key={msg.seq} className="swarm-mc-directive" data-seq={msg.seq}>
+                <div className="swarm-mc-directive-head">
+                  <b>{msg.sender_name ? '@' + msg.sender_name : tr('你', 'You')}</b>
+                  <span className="swarm-mc-when"><span>#{msg.seq}</span><span>{ago(msg.created_at)}</span></span>
+                </div>
+                <p className="swarm-mc-directive-body">{msg.body}</p>
+                {msg.artifact_ids.length > 0 ? (
+                  <MessageAttachments projectId={projectId} attachments={msg.artifact_ids.map((artifact_id) => ({ artifact_id }))} compact />
+                ) : null}
+              </article>
+            ))}
           </section>
         ) : null}
 
-        <section className="swarm-mc-sessions" aria-label={tr('成员执行轮次', 'Member sessions')}>
-          <div className="swarm-mc-section-head">
-            <h4 className="swarm-mc-section-label">
-              {tr('执行轮次与步骤', 'Turns & live steps')}
-              {sessions.length > 0 ? <small>{sessions.length}</small> : null}
-            </h4>
-            <button type="button" className="swarm-mc-refresh-btn" onClick={() => sessionsRes.reload()} aria-label={tr('刷新轮次', 'Refresh turns')}>
-              <Icon name="refresh" size={12} />
+        <section className="swarm-tier" aria-label={tr('成员执行轮次', 'Member sessions')}>
+          <SectionHead title={tr('执行轮次与步骤', 'Turns & live steps')} count={sessions.length || undefined}>
+            <button type="button" className="overview-icon-btn" title={tr('刷新轮次', 'Refresh turns')} aria-label={tr('刷新轮次', 'Refresh turns')} onClick={() => sessionsRes.reload()}>
+              <Icon name="refresh" size={13} />
             </button>
-          </div>
+          </SectionHead>
           {sessionsRes.error ? (
             <ErrorNote error={sessionsRes.error} onRetry={sessionsRes.reload} />
           ) : sessionsRes.loading && !sessionsRes.data ? (
             <Loading label={tr('读取成员轮次', 'Loading member turns')} />
           ) : sessions.length === 0 ? (
-            <p className="swarm-mc-empty">{tr('该成员尚未开始执行轮次。', 'This member has not started any turns yet.')}</p>
-          ) : (
-            <div className="swarm-mc-turn-list">
-              {sessions.map((entry, index) => {
-                const isLive = entry.session_id === member.active_session_id || LIVE_SESSION_STATUSES.has(entry.status);
-                return (
-                  <SessionTurnView
-                    key={entry.session_id}
-                    projectId={projectId}
-                    provider={member.provider}
-                    entry={entry}
-                    turnIndex={sessions.length - index}
-                    isLive={isLive}
-                    defaultExpanded={isLive || index === 0}
-                    subagents={subagents}
-                    showRunning={subagents.turns.get(entry.session_id)?.running ? showRunningSubagents : 0}
-                    onOpenSubagent={openSubagent}
-                    onRefreshSessions={refreshSessions}
-                  />
-                );
-              })}
-            </div>
-          )}
+            <p className="swarm-mc-note">{tr('该成员尚未开始执行轮次。', 'This member has not started any turns yet.')}</p>
+          ) : sessions.map((entry, index) => {
+            const isLive = entry.session_id === member.active_session_id || LIVE_SESSION_STATUSES.has(entry.status);
+            return (
+              <SessionTurnView
+                key={entry.session_id}
+                projectId={projectId}
+                provider={member.provider}
+                entry={entry}
+                turnIndex={sessions.length - index}
+                isLive={isLive}
+                defaultExpanded={isLive || index === 0}
+                subagents={subagents}
+                showRunning={subagents.turns.get(entry.session_id)?.running ? showRunningSubagents : 0}
+                onOpenSubagent={openSubagent}
+                onRefreshSessions={refreshSessions}
+              />
+            );
+          })}
         </section>
       </div>
 
@@ -753,7 +716,6 @@ export function SwarmMemberChatDrawer({
           </div>
         ) : null}
         <ErrorNote error={sendAction.error} onDismiss={sendAction.clear} />
-        <PendingAttachments value={attachments} disabled={!gate.canSend || sending} />
         <div
           className="swarm-mc-input-box"
           onDragOver={(e) => { if (gate.canSend && !sending) e.preventDefault(); }}
@@ -768,6 +730,7 @@ export function SwarmMemberChatDrawer({
             aria-label={tr(`给 @${member.name} 添加附件`, `Attach files for @${member.name}`)}
             onChange={(e) => { attachments.add(Array.from(e.currentTarget.files ?? [])); e.currentTarget.value = ''; }}
           />
+          <PendingAttachments value={attachments} disabled={!gate.canSend || sending} />
           <textarea
             className="swarm-mc-textarea"
             rows={2}
@@ -795,16 +758,25 @@ export function SwarmMemberChatDrawer({
             }}
           />
           <div className="swarm-mc-toolbar">
-            <div className="swarm-mc-toolbar-left">
-              <button type="button" className="swarm-mc-tool-btn" disabled={!gate.canSend || sending} title={tr('添加图片或文件附件', 'Attach images or files')} aria-label={tr('添加附件', 'Attach files')} onClick={() => fileInputRef.current?.click()}>
-                <Icon name="upload" size={14} /><span>{tr('附件', 'Attach')}</span>
-              </button>
-              <div className="swarm-mc-priority" role="group" aria-label={tr('发送优先级', 'Priority')}>
-                <button type="button" disabled={!gate.canSend || sending} aria-pressed={priority === 'urgent'} onClick={() => setPriority('urgent')}>{tr('紧急', 'Urgent')}</button>
-                <button type="button" disabled={!gate.canSend || sending} aria-pressed={priority === 'normal'} onClick={() => setPriority('normal')}>{tr('常规', 'Normal')}</button>
-              </div>
+            <button type="button" className="chat-attach-button" disabled={!gate.canSend || sending} title={tr('添加图片或文件附件', 'Attach images or files')} aria-label={tr('添加附件', 'Attach files')} onClick={() => fileInputRef.current?.click()}>
+              <Icon name="plus" size={16} strokeWidth={1.6} />
+            </button>
+            <div className="overview-subagent-tabs" role="group" aria-label={tr('发送优先级', 'Priority')}>
+              {([['urgent', tr('紧急', 'Urgent')], ['normal', tr('常规', 'Normal')]] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="overview-subagent-tab"
+                  data-selected={priority === value ? 'true' : undefined}
+                  aria-pressed={priority === value}
+                  disabled={!gate.canSend || sending}
+                  onClick={() => setPriority(value)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-            <Button small variant="primary" icon="send" busy={sending} disabled={!canSubmit} onClick={() => void submit()}>{tr('发送', 'Send')}</Button>
+            <Button className="swarm-mc-send" variant="primary" icon="send" iconOnly busy={sending} disabled={!canSubmit} title={tr('发送（Enter）', 'Send (Enter)')} onClick={() => void submit()}>{tr('发送', 'Send')}</Button>
           </div>
           {showInterruptToggle ? (
             <label className="swarm-mc-interrupt-check">

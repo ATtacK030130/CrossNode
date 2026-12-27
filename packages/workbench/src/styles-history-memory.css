@@ -445,3 +445,6 @@
   font-size: 13px;
   cursor: pointer;
 }
+.memory-promote-check input {
+  accent-color: var(--ink);
+}
