@@ -35,7 +35,7 @@ Windows 桌面需要包含 `disable_drag_drop_handler()` 的新版程序本体�
 
 - 右键只有三种结果：对象菜单、会话区与侧栏空白处的区域菜单、什么都不出。浏览器菜单只留给输入框、网页内容和 Shift + 右键；没有自己菜单的地方由 `ui-context-menu-policy.tsx` 兜底（选中文字仍可复制，外部链接仍可打开和复制）。
 - 命中顺序：选中文字 → 链接/文件/图片 → 代码块/步骤 → 消息 → 空白处。内层先认领事件，外层自动让开。
-- 新菜单用 `useContextMenuState()`：右键调 `show(event, spec)`，按钮调 `openFrom(button, spec)`，两处传同一份 spec。不要自己判断 `defaultPrevented` 或 `shiftKey`：加密发布版的桥接脚本会先拦下所有右键，认领规则都在 `claimContextMenu`。
+- 新菜单用 `useContextMenuState()`：右键调 `show(event, spec)`，按钮调 `openFrom(button, spec, alignOrOptions)`（再次点击同一按钮自动收起，支持 `{ align, above }`），两处传同一份 spec。不要自己判断 `defaultPrevented` 或 `shiftKey`：加密发布版的桥接脚本会先拦下所有右键，认领规则都在 `claimContextMenu`。
 - 名称、图标和复制提示取自 `ui-menu-items.tsx`，不在各处另写。顺序为打开 → 引用/添加 → 复制 → 整理 → 危险操作（单独一组）；会弹出对话框的项以「…」结尾。
 
 ## 页面

@@ -850,9 +850,9 @@ function EffortPanel({
             </div>
           </div>
           <div className="ce-title">
-            <LevelName key={name} text={name} quick={scrub !== null} />
+            <LevelName key={`name:${name}`} text={name} quick={scrub !== null} />
             {unknown ? null : (
-              <Rise key={stop.label} quick={scrub !== null} after={20}>
+              <Rise key={`id:${stop.label}`} quick={scrub !== null} after={20}>
                 <code className="ce-id">{stop.label}</code>
               </Rise>
             )}
@@ -1185,12 +1185,12 @@ export function ClaudeEffortControl(props: ClaudeEffortProps) {
             rank={unknown ? 0 : claudeRank(stop.id, choice.index, stops.length)}
             shown={shown}
           />
-          <ChipName key={chipName} name={chipName} shown={shown} />
+          <ChipName key={`chip-name:${chipName}`} name={chipName} shown={shown} />
           {/* The hidden names keep room for this mark, so turning a mode on never widens the chip. */}
           {choice.fastOn ? (
-            <ChipMode key="fast" mode="fast" shown={shown} />
+            <ChipMode key="chip-mode:fast" mode="fast" shown={shown} />
           ) : choice.ultracodeOn ? (
-            <ChipMode key="ultracode" mode="ultracode" shown={shown} />
+            <ChipMode key="chip-mode:ultracode" mode="ultracode" shown={shown} />
           ) : null}
         </span>
       </button>

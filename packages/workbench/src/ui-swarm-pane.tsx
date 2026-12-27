@@ -472,7 +472,7 @@ function StateLine({ member, calmStandby = false }: { member: SwarmMember; calmS
   );
 }
 
-export function SwarmPane({ host }: { host: SwarmHostConfig }) {
+export function SwarmPane({ host, active = true }: { host: SwarmHostConfig; active?: boolean }) {
   useLocale();
   const snapshot = useSwarmSnapshot(host.projectId, host.swarmId);
   const [tab, setTab] = useState<Tab>('overview');
@@ -507,8 +507,14 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
   }, [host.swarmId]);
 
   useEffect(() => {
+    if (!active) setTelemetryTarget(null);
+  }, [active]);
+
+  useEffect(() => {
     if (!data || !pendingHistoryJump) return;
     if (pendingHistoryJump.swarmId !== data.swarm.id || pendingHistoryJump.boardSeq == null) return;
+    setChatMemberName(null);
+    setTelemetryTarget(null);
     setBoardMemberFilter(null);
     setTab('board');
   }, [data, pendingHistoryJump]);
@@ -671,7 +677,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
       </header>
       <nav className="swarm-tabs" role="tablist" aria-label={tr('协作编队', 'Swarm')}>
         {(['overview', 'board', 'members', 'graph'] as Tab[]).map((name) => (
-          <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => setTab(name)}>
+          <button key={name} type="button" role="tab" aria-selected={tab === name} onClick={() => { setTelemetryTarget(null); setTab(name); }}>
             {name === 'overview' ? tr('概览', 'Overview') : name === 'board' ? tr('看板', 'Board') : name === 'members' ? tr('成员', 'Members') : tr('协作图', 'Graph')}
             {name === 'board' && visibleBoardCount > 0 ? <small>{visibleBoardCount}</small> : null}
             {name === 'members' ? <small>{memberTiers.current.length}</small> : null}
@@ -743,6 +749,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         return chatMember ? (
           <SwarmMemberChatDrawer
             key={`chat:${chatMember.name}`}
+            active={active}
             projectId={host.projectId}
             conversationId={host.conversationId}
             swarm={data}
@@ -751,7 +758,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
             subagentId={chatSubagentId}
             showRunningSubagents={chatShowRunning}
             onOpenSubagent={setChatSubagentId}
-            onClose={() => setChatMemberName(null)}
+            onClose={() => { setTelemetryTarget(null); setChatMemberName(null); }}
             onChanged={snapshot.reload}
             onOpenTelemetry={(anchorEl) => openMemberTelemetry(chatMember.name, anchorEl)}
             onFilterBoard={(memberName) => openBoard(memberName)}

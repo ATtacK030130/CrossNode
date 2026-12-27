@@ -6,6 +6,7 @@ import { useStore } from './lib-store.ts';
 import { type ChatAttachment } from './lib-chat-attachments.ts';
 import { Button, Dialog, ErrorNote, Loading, Notice, useAction } from './ui-kit.tsx';
 import { requiresNewContextForError } from './lib-context-continuation.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import './styles-conversation-edit.css';
 import { clock } from './lib-format.ts';
 
@@ -123,7 +124,10 @@ export function ConversationEditBanner({ conversation, turn, projectId, controll
   useEffect(() => {
     if (!active) return;
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role="dialog"]')) cancelRef.current();
+      if (event.key === 'Escape' && !event.defaultPrevented && !hasOpenModal() && !document.querySelector('[role="dialog"]')) {
+        event.preventDefault();
+        cancelRef.current();
+      }
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);

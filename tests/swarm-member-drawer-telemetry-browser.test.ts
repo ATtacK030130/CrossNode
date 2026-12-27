@@ -58,7 +58,10 @@ const snapshot = {
     overview: {
       summary: '',
       goal: 'Verify member drawer stays responsive after closing member telemetry',
-      workstreams: [],
+      workstreams: [
+        { id: 'ws_1', title: 'Active track', status: 'in_progress', owner: 'zcode', summary: '' },
+        { id: 'ws_2', title: 'Second track', status: 'in_progress', owner: 'impl-neon', summary: '' },
+      ],
       decisions: [],
       screenshots: [],
       updated_at: ago(5),
@@ -68,6 +71,7 @@ const snapshot = {
     member('coordinator', 'coordinator', 'antigravity', 'waiting'),
     member('zcode', 'worker', 'zcode', 'stopped'),
     member('impl-neon', 'worker', 'antigravity', 'stopped'),
+    member('standby-old', 'worker', 'claude', 'stopped'),
   ],
   member_summaries: {},
   recent_messages: [],
@@ -153,23 +157,60 @@ async function buildBundle() {
     'styles-swarm-member-chat',
     'styles-swarm-member-telemetry',
     'styles-swarm-subagents',
+    'styles-split-workspace',
   ];
   const bundle = await build({
     stdin: {
       resolveDir: process.cwd(),
       loader: 'tsx',
       contents: `
-        import React from 'react';
+        import React, { useState } from 'react';
         import { createRoot } from 'react-dom/client';
         ${styles.map((name) => `import '${source}/${name}.css';`).join('\n')}
         import { SwarmPane } from '${source}/ui-swarm-pane.tsx';
-        createRoot(document.getElementById('root')!).render(
-          <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100vw', height: '100vh' }}>
-            <div style={{ position: 'relative', width: 420, height: '100%' }}>
-              <SwarmPane host={{ projectId: 'p1', conversationId: 'c1', swarmId: 'sw_1' }} />
+        import { Dialog } from '${source}/ui-kit.tsx';
+        import { StepImageViewer } from '${source}/ui-step-image-viewer.tsx';
+        import { requestHistoryJump } from '${source}/lib-store.ts';
+
+        function Harness() {
+          const [active, setActive] = useState(true);
+          const [dialogOpen, setDialogOpen] = useState(false);
+          const [viewerOpen, setViewerOpen] = useState(false);
+          (window as any).__setActive = setActive;
+          (window as any).__setDialogOpen = setDialogOpen;
+          (window as any).__setViewerOpen = setViewerOpen;
+          (window as any).__jumpBoard = () =>
+            requestHistoryJump({ projectId: 'p1', conversationId: 'c1', swarmId: 'sw_1', boardSeq: 76 });
+          return (
+            <div className="split-workspace-shell" data-split="1" style={{ display: 'flex', justifyContent: 'flex-end', width: '100vw', height: '100vh' }}>
+              <div
+                className="split-dock-host"
+                data-open={active ? 'true' : 'false'}
+                style={{ position: 'relative', width: 420, height: '100%' }}
+              >
+                <div className="task-browser-dock" data-hosted="split" data-inactive={active ? undefined : 'true'}>
+                  <SwarmPane active={active} host={{ projectId: 'p1', conversationId: 'c1', swarmId: 'sw_1' }} />
+                </div>
+              </div>
+              <Dialog open={dialogOpen} title="Modal over Swarm" onClose={() => setDialogOpen(false)}>
+                <p>Modal content</p>
+              </Dialog>
+              {viewerOpen ? (
+                <StepImageViewer
+                  id="test-img-viewer"
+                  src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+                  name="sample.gif"
+                  index={0}
+                  total={1}
+                  onIndexChange={() => {}}
+                  onClose={() => setViewerOpen(false)}
+                />
+              ) : null}
             </div>
-          </div>
-        );
+          );
+        }
+
+        createRoot(document.getElementById('root')!).render(<Harness />);
       `,
     },
     bundle: true,
@@ -290,6 +331,80 @@ test('Swarm member chat drawer closes cleanly via ×, Board, and Escape after op
   await page.keyboard.press('Escape');
   await page.locator('.swarm-member-chat').waitFor({ state: 'detached' });
   assert.equal(await page.locator('.swarm-member-chat').count(), 0);
+
+  // 4. Drawer + telemetry + modal Dialog: Escape closes modal -> telemetry -> drawer one layer at a time
+  await page.locator('.swarm-spotlight-action', { hasText: '对话' }).click();
+  await page.locator('.swarm-member-chat[data-member="zcode"]').waitFor();
+  await page.locator('.swarm-mc-actions button', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+
+  await page.evaluate(() => (window as any).__setDialogOpen(true));
+  await page.locator('dialog[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog[open]').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.swarm-telemetry-popover').count(), 1, 'Escape on modal Dialog must not close telemetry behind it');
+  assert.equal(await page.locator('.swarm-member-chat').count(), 1, 'Escape on modal Dialog must not close member drawer behind it');
+
+  await page.keyboard.press('Escape');
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.swarm-member-chat').count(), 1, 'second Escape closes telemetry only');
+
+  // StepImageViewer over drawer: Escape closes only the image viewer, not the drawer
+  await page.evaluate(() => (window as any).__setViewerOpen(true));
+  await page.locator('dialog.step-image-viewer[open]').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog.step-image-viewer[open]').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('.swarm-member-chat').count(), 1, 'Escape on StepImageViewer must not close member drawer');
+
+  // 5. Hidden split-pane dock (real visibility:hidden CSS + active=false): Escape must not close hidden drawer, and telemetry closes on deactivate
+  await page.locator('.swarm-mc-actions button', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+  await page.evaluate(() => (window as any).__setActive(false));
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('.swarm-member-chat').count(), 1, 'hidden split-pane drawer must stay open on Escape');
+
+  await page.evaluate(() => (window as any).__setActive(true));
+  await page.locator('.swarm-member-chat[data-member="zcode"]').waitFor();
+
+  // 6. Keyboard-closing drawer (no pointerdown) closes anchored telemetry cleanly
+  await page.locator('.swarm-mc-actions button', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+  await page.locator('.swarm-mc-actions button[aria-label="关闭成员对话"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.swarm-member-chat').waitFor({ state: 'detached' });
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+
+  // 7. Keyboard tab switch closes anchored telemetry cleanly
+  await page.locator('.swarm-spotlight-action', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+  await page.locator('.swarm-tabs button', { hasText: '成员' }).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+
+  // 8. Collapsing standby member tier closes telemetry anchored to a standby member card
+  const standbyToggle = page.locator('.swarm-tier-toggle').first();
+  await standbyToggle.click();
+  const standbyCard = page.locator('.swarm-member', { hasText: 'standby-old' });
+  await standbyCard.waitFor();
+  await standbyCard.locator('button', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+  await standbyToggle.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+
+  // 9. History jump to boardSeq dismisses open member drawer & telemetry so Board is visible
+  await page.locator('.swarm-tabs button', { hasText: '概览' }).click();
+  await page.locator('.swarm-roster-tile', { hasText: 'zcode' }).click();
+  await page.locator('.swarm-spotlight-action', { hasText: '对话' }).click();
+  await page.locator('.swarm-member-chat[data-member="zcode"]').waitFor();
+  await page.locator('.swarm-mc-actions button', { hasText: '状态' }).click();
+  await page.locator('.swarm-telemetry-popover[data-revealed="true"]').waitFor();
+  await page.evaluate(() => (window as any).__jumpBoard());
+  await page.locator('.swarm-member-chat').waitFor({ state: 'detached' });
+  await page.locator('.swarm-telemetry-popover').waitFor({ state: 'detached' });
+  assert.match(await page.locator('.swarm-tabs button[aria-selected="true"]').innerText(), /看板/);
 
   assert.deepEqual(errors, [], 'expected zero pageerror or React duplicate-key console errors');
 });

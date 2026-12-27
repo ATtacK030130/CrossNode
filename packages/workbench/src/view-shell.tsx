@@ -937,7 +937,7 @@ export function App() {
         </main>
       </div>
       </TitlebarProvider>
-      {management && <ProjectActionDialog key={management.id}
+      {management && <ProjectActionDialog key={`project-action:${management.id}`}
         project={management} onClose={() => setManagement(null)}
         onStart={target => navigationMemory.lifecycle.removing(target.id)}
         onFailure={(target, error) => navigationMemory.lifecycle.removalFailed(target.id, error.uncertain)}
@@ -945,7 +945,7 @@ export function App() {
           setManagement(null);
           navigationMemory.lifecycle.removed(target.id);
         }}/>}
-      {settingsProject && <ProjectSettingsDialog key={settingsProject.id}
+      {settingsProject && <ProjectSettingsDialog key={`project-settings:${settingsProject.id}`}
         project={settingsProject}
         onClose={() => setSettingsProject(null)}
         onSaved={() => {

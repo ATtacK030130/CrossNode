@@ -75,11 +75,11 @@ export function ProjectsView() {
     </section> : <div className="panel pad"><Empty title={t("还没有项目", "No projects yet")} action={<div className="row" style={{ justifyContent: 'center' }}><Button variant="primary" icon="plus" onClick={openDialog}>{t("打开项目", "Open project")}</Button><Button busy={scratch.busy} disabled={!scratch.available} onClick={scratch.start}>{t("直接开始对话", "Start a chat")}</Button></div>}>{t("选择一个项目文件夹，开始工作；也可以不选文件夹，直接在「No folder」里聊。", "Choose a project folder to get started, or start a chat without one in No folder.")}</Empty><ErrorNote error={scratch.error} /></div>}
     {cardMenu.element}
     {showOpen && <OpenProjectDialog onClose={() => go({ view: 'projects', item: null })} onDone={(id) => { projectLifecycle?.restored(id); reloadProjects(); go({ project: id, view: 'sessions', item: null }); }} />}
-    {management && <ProjectActionDialog key={management.id}
+    {management && <ProjectActionDialog key={`project-action:${management.id}`}
       project={management} onClose={() => setManagement(null)} onSuccess={managed}
       onStart={target => projectLifecycle?.removing(target.id)}
       onFailure={(target, error) => projectLifecycle?.removalFailed(target.id, error.uncertain)}/>}
-    {settingsProject && <ProjectSettingsDialog key={settingsProject.id}
+    {settingsProject && <ProjectSettingsDialog key={`project-settings:${settingsProject.id}`}
       project={settingsProject}
       onClose={() => setSettingsProject(null)}
       onSaved={() => {

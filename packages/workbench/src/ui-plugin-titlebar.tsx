@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocale } from './lib-i18n.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import { PluginIcon, PluginSlot, usePluginSlots, type PluginItem } from './lib-plugins.tsx';
 import { Tip } from './ui-tip.tsx';
 
@@ -43,11 +44,18 @@ function TitlebarItem({ item, projectId }: { item: PluginItem; projectId: string
       const target = event.target;
       if (!(target instanceof Element) || popover.current?.contains(target) || button.current?.contains(target)) return;
       // A select, menu or dialog opened from the popover lives outside it.
-      if (target.closest('[role="listbox"], [role="menu"], dialog')) return;
+      if (target.closest('.cselect-pop, .context-menu-layer, [role="menu"], dialog, [aria-modal="true"]')) return;
       setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('[role="listbox"], [role="menu"], dialog[open]')) return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target;
+      if (
+        hasOpenModal() ||
+        document.querySelector('.cselect-pop, .context-menu-layer') ||
+        (target instanceof Element && target.closest('[role="menu"]'))
+      ) return;
+      event.preventDefault();
       event.stopPropagation();
       setOpen(false);
       button.current?.focus();

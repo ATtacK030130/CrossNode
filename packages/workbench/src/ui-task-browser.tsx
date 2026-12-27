@@ -2320,7 +2320,7 @@ export function TaskBrowserWorkspace({
           ) : null}
           {tool === 'swarm' ? (
             swarmHost ? (
-              <SwarmPane key={swarmHost.swarmId} host={{ projectId: swarmHost.projectId, conversationId: swarmHost.conversationId, swarmId: swarmHost.swarmId }} />
+              <SwarmPane key={swarmHost.swarmId} active={active && open} host={{ projectId: swarmHost.projectId, conversationId: swarmHost.conversationId, swarmId: swarmHost.swarmId }} />
             ) : (
               <div
                 className="swarm-pane"

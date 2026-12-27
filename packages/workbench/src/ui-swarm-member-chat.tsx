@@ -3,14 +3,14 @@ import type { SessionEvent } from '../../client/src/index.ts';
 import { mutate, newId, read, type Data, type Params } from './lib-api.ts';
 import { readAttachmentTransfer } from './lib-attachment-drop.ts';
 import { attachmentLimitsForProvider } from './lib-chat-attachments.ts';
-import { createComposerKeys } from './lib-composer-keys.ts';
+import { createComposerKeys, hasOpenModal } from './lib-composer-keys.ts';
 import { ago, field } from './lib-format.ts';
 import { useCoalesced, useResource } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
 import { extractLiveTextDelta } from './lib-live-stream.ts';
 import { buildSteps, type StepEvent } from './lib-steps.ts';
-import { toast } from './lib-store.ts';
+import { toast, useEventCallback } from './lib-store.ts';
 import { isCoordinatorCalmStandby } from './lib-swarm-core.ts';
 import {
   boardKindLabel,
@@ -35,6 +35,8 @@ import {
 import { messageMenu, useTranscriptMenu } from './ui-transcript-menu.tsx';
 
 export interface SwarmMemberChatDrawerProps {
+  /** False while hosted in an inactive/closed split-pane dock; suspends global Escape handling. */
+  active?: boolean;
   projectId: string;
   conversationId: string;
   swarm: SwarmSnapshot;
@@ -483,6 +485,7 @@ function SessionTurnView({
 }
 
 export function SwarmMemberChatDrawer({
+  active = true,
   projectId,
   conversationId,
   swarm,
@@ -538,11 +541,16 @@ export function SwarmMemberChatDrawer({
   const showInterruptToggle = member.member_state === 'working' && priority === 'urgent' && attachments.items.length > 0;
   useEffect(() => { if (!showInterruptToggle) setInterruptIfUnsteerable(false); }, [showInterruptToggle]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.isComposing) (subagentId ? closeSubagent : onClose)(); };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+  const onEscape = useEventCallback((event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+    if (hasOpenModal()) return;
+    (subagentId ? closeSubagent : onClose)();
   });
+  useEffect(() => {
+    if (!active) return;
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [active, onEscape]);
 
   const fullBrief = sessionsRes.data?.full_brief ?? (member.role === 'coordinator' ? swarm.swarm.goal : null);
   const briefSeq = sessionsRes.data?.brief_seq ?? null;

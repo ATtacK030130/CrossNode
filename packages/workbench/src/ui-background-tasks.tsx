@@ -14,6 +14,7 @@ import type {
   BackgroundTaskItem,
 } from '../../client/src/index.ts';
 import { client, read, toApiError } from './lib-api.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import {
   createStore,
@@ -262,6 +263,9 @@ export function BackgroundTasksIndicator({
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        const target = event.target;
+        if (event.defaultPrevented || hasOpenModal() || (target instanceof Element && target.closest('[role="menu"]'))) return;
+        event.preventDefault();
         event.stopPropagation();
         setOpen(false);
         triggerRef.current?.focus();

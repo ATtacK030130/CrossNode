@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import type { DashboardSnapshot } from '../../contracts/src/dashboard.ts';
 import { read, toApiError } from './lib-api.ts';
 import { useFeature } from './lib-caps.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import {
   dashboardQuotaScopeChanged,
   mergeDashboardReading,
@@ -506,6 +507,7 @@ export function SwarmMemberTelemetryPopover(
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        if (hasOpenModal()) return;
         event.stopPropagation();
         onCloseRef.current();
         if (anchorEl.isConnected) anchorEl.focus();
@@ -708,7 +710,11 @@ export function SwarmMemberTelemetryPopover(
 
     const place = () => {
       const panel = panelRef.current;
-      if (!anchorEl.isConnected || !panel) return;
+      if (!anchorEl.isConnected || anchorEl.getClientRects().length === 0) {
+        onCloseRef.current();
+        return;
+      }
+      if (!panel) return;
       const box = anchorEl.getBoundingClientRect();
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const next = placeSwarmTelemetryPopover({
@@ -748,7 +754,8 @@ export function SwarmMemberTelemetryPopover(
 
     place();
     const observer = new ResizeObserver(place);
-    observer.observe(panelRef.current ?? anchorEl);
+    if (panelRef.current) observer.observe(panelRef.current);
+    observer.observe(anchorEl);
     window.addEventListener('resize', replaceOnResize);
     document.addEventListener('scroll', place, true);
     return () => {

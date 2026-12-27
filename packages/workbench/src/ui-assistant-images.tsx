@@ -238,9 +238,9 @@ function AssistantImageCard({ image, index, onExpand }: { image: AssistantOutput
           </span>
         </div>
       </div>
-      {preview.image ? <img ref={previewImgRef} key={preview.image.url} className="assistant-image-layer assistant-image-preview" src={preview.image.url}
+      {preview.image ? <img ref={previewImgRef} key={`preview:${preview.image.url}`} className="assistant-image-layer assistant-image-preview" src={preview.image.url}
         width={preview.image.width} height={preview.image.height} alt={completed ? '' : tr("生成中的图片预览 ", "Image generation preview ") + (index + 1)} aria-hidden={!!completed} /> : null}
-      {completed ? <img ref={originalImgRef} key={completed.url} className="assistant-image-layer assistant-image-original" src={completed.url}
+      {completed ? <img ref={originalImgRef} key={`original:${completed.url}`} className="assistant-image-layer assistant-image-original" src={completed.url}
         width={completed.width} height={completed.height} alt={tr("生成的图片 ", "Generated image ") + (index + 1)} /> : null}
       {freshlyGenerated ? <div className="assistant-image-reveal-flash" aria-hidden="true" /> : null}
       {shown && !completed ? <span className="assistant-image-preview-label">{tr("预览", "Preview")}</span> : null}

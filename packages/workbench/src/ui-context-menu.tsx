@@ -42,6 +42,8 @@ export interface ContextMenuProps {
   label: string;
   groups: readonly (readonly ContextMenuItem[])[];
   returnFocus: HTMLElement | null;
+  /** Button that opened this menu via `openFrom`; clicking it again toggles the menu closed. */
+  trigger?: HTMLElement | null;
   onClose: () => void;
   header?: ContextMenuHeader;
   /** A quiet hint under the items, e.g. how to reach the browser's own menu. */
@@ -148,6 +150,12 @@ export interface ShowOptions extends ClaimOptions {
   at?: Element | null;
 }
 
+export interface OpenFromOptions {
+  align?: 'start' | 'end';
+  /** Open above the button (e.g. a docked bottom composer) instead of below it. */
+  above?: boolean;
+}
+
 /**
  * Holds one open menu built at the moment of the right-click. `highlight` marks the element the
  * menu acts on (`data-menu-open`) until the menu closes.
@@ -159,24 +167,31 @@ export function useContextMenuState() {
     anchor: { x: number; y: number };
     origin: HTMLElement | null;
     spec: ContextMenuSpec;
+    trigger: HTMLElement | null;
   } | null>(null);
   const highlighted = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
   const unmark = () => {
     highlighted.current?.removeAttribute('data-menu-open');
     highlighted.current = null;
   };
-  useEffect(() => unmark, []);
+  useEffect(() => () => {
+    unmark();
+    triggerRef.current = null;
+  }, []);
   const open = useCallback((anchor: { x: number; y: number }, origin: HTMLElement | null, spec: ContextMenuSpec,
-    highlight?: HTMLElement | null) => {
+    highlight?: HTMLElement | null, trigger: HTMLElement | null = null) => {
     unmark();
     if (highlight) {
       highlight.setAttribute('data-menu-open', '');
       highlighted.current = highlight;
     }
-    setState({ anchor, origin, spec });
+    triggerRef.current = trigger;
+    setState({ anchor, origin, spec, trigger });
   }, []);
   const close = useCallback(() => {
     unmark();
+    triggerRef.current = null;
     setState(null);
   }, []);
   /** Opens the menu for a right-click; false when the event is not this menu's (see `claimContextMenu`). */
@@ -184,16 +199,34 @@ export function useContextMenuState() {
     if (!spec?.groups.some(group => group.length > 0) || !claimContextMenu(event, options)) return false;
     const origin = options.origin ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget
       : event.target instanceof HTMLElement ? event.target : null);
-    open(menuAnchor(event, options.at ?? origin), origin, spec, options.highlight);
+    triggerRef.current = null;
+    open(menuAnchor(event, options.at ?? origin), origin, spec, options.highlight, null);
     return true;
   }, [open]);
-  /** Opens the menu under a button. */
-  const openFrom = useCallback((button: HTMLElement, spec: ContextMenuSpec, align: 'start' | 'end' = 'start') => {
+  /** Opens (or toggles closed) the menu anchored to a button. */
+  const openFrom = useCallback((
+    button: HTMLElement,
+    spec: ContextMenuSpec,
+    alignOrOptions: 'start' | 'end' | OpenFromOptions = 'start',
+  ) => {
+    if (triggerRef.current === button) {
+      close();
+      if (button.isConnected) button.focus({ preventScroll: true });
+      return;
+    }
+    const align = typeof alignOrOptions === 'string' ? alignOrOptions : (alignOrOptions.align ?? 'start');
+    const above = typeof alignOrOptions === 'object' && !!alignOrOptions.above;
     const rect = button.getBoundingClientRect();
-    open({ x: align === 'end' ? rect.right : rect.left, y: rect.bottom + 4 }, button, spec);
-  }, [open]);
+    open(
+      { x: align === 'end' ? rect.right : rect.left, y: above ? rect.top - 4 : rect.bottom + 4 },
+      button,
+      spec,
+      null,
+      button,
+    );
+  }, [close, open]);
   const element = state ? <ContextMenu anchor={state.anchor} label={state.spec.label} groups={state.spec.groups}
-    header={state.spec.header} footer={state.spec.footer} returnFocus={state.origin} onClose={close} /> : null;
+    header={state.spec.header} footer={state.spec.footer} returnFocus={state.origin} trigger={state.trigger} onClose={close} /> : null;
   return { open, show, openFrom, close, element, isOpen: !!state };
 }
 
@@ -352,13 +385,13 @@ function moveFocus(panel: HTMLElement | null, key: string) {
 }
 
 /** A context menu lives above scrolling/clipped lists; it does not select its source row. */
-export function ContextMenu({ anchor, label, groups, returnFocus, onClose, header, footer }: ContextMenuProps) {
+export function ContextMenu({ anchor, label, groups, returnFocus, trigger, onClose, header, footer }: ContextMenuProps) {
   const layer = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const sub = useRef<HTMLDivElement>(null);
   const closed = useRef(false);
-  const callbacks = useRef({ onClose, returnFocus });
-  callbacks.current = { onClose, returnFocus };
+  const callbacks = useRef({ onClose, returnFocus, trigger });
+  callbacks.current = { onClose, returnFocus, trigger };
   const [submenu, setSubmenu] = useState<{ item: ContextMenuItem; rect: DOMRect; parent: HTMLButtonElement; focus: boolean } | null>(null);
   // A pending hover action: open a row's submenu, or close the open one.
   const timer = useRef<{ id: number; open: string | null } | null>(null);
@@ -396,7 +429,19 @@ export function ContextMenu({ anchor, label, groups, returnFocus, onClose, heade
 
   useEffect(() => {
     const inside = (target: EventTarget | null) => target instanceof Node && !!layer.current?.contains(target);
-    const outside = (event: PointerEvent | FocusEvent) => {
+    const onTrigger = (target: EventTarget | null) => {
+      const button = callbacks.current.trigger;
+      return !!button && target instanceof Node && button.contains(target);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (inside(event.target)) return;
+      if (event.button === 0 && onTrigger(event.target)) return;
+      dismiss(false);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button === 0 && onTrigger(event.target)) event.preventDefault();
+    };
+    const onFocusIn = (event: FocusEvent) => {
       if (!inside(event.target)) dismiss(false);
     };
     // Only a scroll that moves the source closes the menu. A streaming transcript that keeps
@@ -409,8 +454,9 @@ export function ContextMenu({ anchor, label, groups, returnFocus, onClose, heade
       dismiss(false);
     };
     const hide = () => dismiss(false);
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('focusin', outside, true);
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('mousedown', onMouseDown, true);
+    document.addEventListener('focusin', onFocusIn, true);
     document.addEventListener('scroll', scroll, true);
     window.addEventListener('resize', hide);
     window.addEventListener('blur', hide);
@@ -418,8 +464,9 @@ export function ContextMenu({ anchor, label, groups, returnFocus, onClose, heade
     viewport?.addEventListener('resize', hide);
     viewport?.addEventListener('scroll', hide);
     return () => {
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('focusin', outside, true);
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('mousedown', onMouseDown, true);
+      document.removeEventListener('focusin', onFocusIn, true);
       document.removeEventListener('scroll', scroll, true);
       window.removeEventListener('resize', hide);
       window.removeEventListener('blur', hide);

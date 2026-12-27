@@ -3,7 +3,7 @@ import type { UserInputRecord } from '../../contracts/src/user-input.ts';
 import { mutate, newId, read, toApiError } from './lib-api.ts';
 import type { AudienceMember } from './lib-call-audience.ts';
 import { isActiveCall, type CallRun } from './lib-call-view.ts';
-import { createComposerKeys } from './lib-composer-keys.ts';
+import { createComposerKeys, hasOpenModal } from './lib-composer-keys.ts';
 import { clock } from './lib-format.ts';
 import { useOnChange, useVisiblePoll } from './lib-hooks2.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
@@ -353,7 +353,8 @@ export function CallPanel({
       const target = event.target instanceof Element ? event.target : null;
       // Escape in the main composer or in a dialog belongs to them.
       if (target && !target.closest('.call-panel') && target.closest('input, textarea, [contenteditable="true"]')) return;
-      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (hasOpenModal()) return;
+      event.preventDefault();
       close.current();
     };
     document.addEventListener('keydown', escape);

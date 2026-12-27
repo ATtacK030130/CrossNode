@@ -17,6 +17,7 @@ import { useCachedList } from '../lib-list-cache.ts';
 import { useOnChange, useVisiblePoll } from '../lib-hooks2.ts';
 import { ago } from '../lib-format.ts';
 import { toast, useEventCallback, useProjectTick, useSystemTick } from '../lib-store.ts';
+import { hasOpenModal } from '../lib-composer-keys.ts';
 import type { Profile, Project } from '../lib-types.ts';
 import { Avatar } from '../ui-avatar.tsx';
 import { ProviderMark } from '../ui-provider-mark.tsx';
@@ -747,6 +748,11 @@ export function ConversationsView({
     toggle.focus();
     refocus.current = null;
   });
+  const onListEscape = useEventCallback((event: globalThis.KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || selection.active || hasOpenModal()) return;
+    event.preventDefault();
+    closeList();
+  });
   useEffect(() => {
     if (!listOpen) return;
     const options = layout.current?.querySelector('.chat-list');
@@ -754,12 +760,9 @@ export function ConversationsView({
       options?.querySelector<HTMLElement>('[aria-selected="true"]') ??
       options?.querySelector<HTMLElement>('[role="treeitem"]')
     )?.focus();
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') closeList();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [listOpen, closeList]);
+    window.addEventListener('keydown', onListEscape);
+    return () => window.removeEventListener('keydown', onListEscape);
+  }, [listOpen, onListEscape]);
   const loadMore = () => {
     const epoch = pagingEpoch.current;
     void action.run('more', async () => {

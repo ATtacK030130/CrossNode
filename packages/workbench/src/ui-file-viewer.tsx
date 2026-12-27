@@ -11,6 +11,7 @@ import {
   visibleLineWindow,
 } from './lib-code-virtual.ts';
 import { fileName, lineSuffix, resolveFrom, truncatePreviewText, type FileRef } from './lib-file-refs.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import { copyText, ReplyActionsContext, type ReplyActions } from './ui-file-refs.tsx';
 import { ReplyImageContext, type ReplyImageContextValue } from './ui-reply-image.tsx';
 import { useContextMenuState, type ContextMenuSpec } from './ui-context-menu.tsx';
@@ -204,7 +205,7 @@ function BreadcrumbTreePopover({
   useEffect(() => {
     // A row's context menu sits outside the popover: using or dismissing it leaves the tree open.
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || inContextMenu(event.target)) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || inContextMenu(event.target) || hasOpenModal()) return;
       event.preventDefault();
       event.stopPropagation();
       onCloseRef.current();

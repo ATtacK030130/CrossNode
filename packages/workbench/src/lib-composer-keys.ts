@@ -43,6 +43,12 @@ export function hasOpenOverlay(root: ParentNode = document): boolean {
   return [...root.querySelectorAll(OVERLAYS)].some(element => element.getClientRects().length > 0);
 }
 
+/** True when a top-layer modal dialog is open, so background popovers and drawers yield Escape to it. */
+const MODALS = 'dialog[open], [aria-modal="true"]';
+export function hasOpenModal(root: ParentNode = document): boolean {
+  return root.querySelector(MODALS) !== null;
+}
+
 /** An IME's candidate-confirming Enter must never submit the chat. */
 export function createComposerKeys(
   now = () => performance.now(),

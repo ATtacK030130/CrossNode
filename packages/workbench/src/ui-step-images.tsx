@@ -162,10 +162,10 @@ function ImageFrame({ src, name, large = false, motionSrc, onReady, onError }: {
       <Icon name="eye" size={large ? 22 : 13} />
       {large && <span>{status === 'failed' ? t('图片暂不可用', 'Image unavailable') : t('加载图片…', 'Loading image…')}</span>}
     </span>}
-    {status !== 'failed' && <img ref={imgRef} key={activeSrc + ':' + retryCount} src={activeSrc} alt={name} loading="lazy" decoding="async"
+    {status !== 'failed' && <img ref={imgRef} key={`still:${activeSrc}:${retryCount}`} src={activeSrc} alt={name} loading="lazy" decoding="async"
       onLoad={handleLoad} onError={handleError} />}
     {/* A file overwritten since the read is a different picture: keep the still the agent saw. */}
-    {motionSrc && status === 'ready' && <img key={motionSrc} className="step-image-motion" src={motionSrc} alt="" decoding="async"
+    {motionSrc && status === 'ready' && <img key={`motion:${motionSrc}`} className="step-image-motion" src={motionSrc} alt="" decoding="async"
       onLoad={event => { if (imgRef.current && sameShape(imgRef.current, event.currentTarget)) setPlaying(motionSrc); }} />}
   </span>;
 }

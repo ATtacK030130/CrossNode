@@ -29,6 +29,7 @@ import { SmoothHeight } from './ui-smooth-height.tsx';
 import {
   alternateDeliveryMode,
   createComposerKeys,
+  hasOpenModal,
   hasOpenOverlay,
   hasStrayArrowControlChars,
   scheduleTextareaScrollToCaretEnd,
@@ -495,13 +496,17 @@ function EditableConversationTitle({
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !hasOpenModal()) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+      }
     };
     document.addEventListener("pointerdown", outside);
-    window.addEventListener("keydown", escape);
+    document.addEventListener("keydown", escape, true);
     return () => {
       document.removeEventListener("pointerdown", outside);
-      window.removeEventListener("keydown", escape);
+      document.removeEventListener("keydown", escape, true);
     };
   }, [open]);
   const save = async () => {
@@ -644,8 +649,7 @@ export function openAttachMenu(menu: ReturnType<typeof useContextMenuState>, but
   };
   const rect = button.getBoundingClientRect();
   // A docked composer leaves no room below its button: open above it, not over it.
-  if (window.innerHeight - rect.bottom < 80) menu.open({ x: rect.left, y: rect.top - 4 }, button, spec);
-  else menu.openFrom(button, spec);
+  menu.openFrom(button, spec, { above: window.innerHeight - rect.bottom < 80 });
 }
 
 export function CopyAction({ text }: { text: string }) {
@@ -1623,6 +1627,7 @@ export function ChatComposer({
   };
   const hasLegacyQuote = !useRichQuotes && quotes.length > 0 && Boolean(onRemoveQuote);
   const slashOpen = slashState.matched && !slashChipActive && !dismissedSlash && slashCommands.length > 0;
+  const slashVisible = slashOpen && !unfocusedHidden;
   const slashFiltered = slashCommands.filter(command =>
     slashMatchesCommand(command, slashQuery, slashState.exactFilter));
   const commandRejectsArgs = (command: SlashCommand) =>
@@ -1639,7 +1644,7 @@ export function ChatComposer({
   const [slashPosition, setSlashPosition] = useState<{left:number;top:number;width:number} | null>(null);
   const [slashTooltipPosition, setSlashTooltipPosition] = useState<{left:number;top:number} | null>(null);
   useLayoutEffect(() => {
-    if (!slashOpen) { setSlashPosition(null); setHoveredSlash(null); return; }
+    if (!slashVisible) { setSlashPosition(null); setHoveredSlash(null); return; }
     const place = () => {
       if (!composer.current || !slashPanel.current) return;
       const box = composer.current.getBoundingClientRect();
@@ -1656,13 +1661,13 @@ export function ChatComposer({
     window.addEventListener('resize', place);
     document.addEventListener('scroll', place, true);
     return () => { observer.disconnect(); window.removeEventListener('resize', place); document.removeEventListener('scroll', place, true); };
-  }, [slashOpen, slashFiltered.length]);
+  }, [slashVisible, slashFiltered.length]);
   useLayoutEffect(() => {
-    if (!slashOpen || !selectedCommandName || hoveredSlash) return;
+    if (!slashVisible || !selectedCommandName || hoveredSlash) return;
     slashItems.current.get(selectedCommandName)?.scrollIntoView({ block: 'nearest' });
-  }, [slashOpen, selectedCommandName, hoveredSlash]);
+  }, [slashVisible, selectedCommandName, hoveredSlash]);
   useLayoutEffect(() => {
-    if (!slashOpen || !tooltipCommandName || !slashPosition) { setSlashTooltipPosition(null); return; }
+    if (!slashVisible || !tooltipCommandName || !slashPosition) { setSlashTooltipPosition(null); return; }
     const placeTooltip = () => {
       const panel = slashPanel.current;
       const item = slashItems.current.get(tooltipCommandName);
@@ -1696,7 +1701,7 @@ export function ChatComposer({
       panel?.removeEventListener('scroll', placeTooltip);
       window.removeEventListener('resize', placeTooltip);
     };
-  }, [slashOpen, tooltipCommandName, slashPosition, tooltipRejectsArgs, tooltipHint]);
+  }, [slashVisible, tooltipCommandName, slashPosition, tooltipRejectsArgs, tooltipHint]);
   useLayoutEffect(() => {
     const rowEl = inputRowRef.current;
     if (!rowEl) return;
@@ -2287,7 +2292,7 @@ export function ChatComposer({
         )
       ) : null}
       <div className="chat-composer-full" hidden={unfocusedHidden}>
-      {!unfocusedHidden && slashOpen && createPortal(<div className="chat-slash-menu" ref={slashPanel} id={slashId} role="listbox" aria-label={tr("会话命令", "Conversation commands")}
+      {slashVisible && createPortal(<div className="chat-slash-menu" ref={slashPanel} id={slashId} role="listbox" aria-label={tr("会话命令", "Conversation commands")}
         onMouseLeave={() => setHoveredSlash(null)}
         style={{left:slashPosition?.left ?? 0,top:slashPosition?.top ?? 0,width:slashPosition?.width ?? 0,visibility:slashPosition ? 'visible' : 'hidden'}}>
         {slashFiltered.length ? slashFiltered.map(command => {
@@ -2313,7 +2318,7 @@ export function ChatComposer({
         })
           : <div className="chat-slash-empty">{tr("没有匹配的命令", "No matching commands")}</div>}
       </div>, document.body)}
-      {slashOpen && tooltipCommand && slashPosition && createPortal(<div
+      {slashVisible && tooltipCommand && slashPosition && createPortal(<div
         className="chat-slash-tooltip"
         ref={slashTooltip}
         role="tooltip"

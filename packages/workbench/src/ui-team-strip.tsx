@@ -232,7 +232,7 @@ export function TeamStrip<M extends TeamStripMember>({
         {!starting && state === 'working' && (action === 'working' || action === 'testing') && <svg className="ts-keyboard" viewBox="0 0 34 14" aria-hidden="true"><path d="M5 4h24l3 8H2Z" /><path className="ts-key-lines" d="M7 8h20M11 5l-1 5M17 5v5M23 5l1 5" /><ellipse className="ts-hand-one" cx="11" cy="4" rx="4" ry="2" /><ellipse className="ts-hand-two" cx="24" cy="4" rx="4" ry="2" /></svg>}
         {newMessages > 0 && <span className="ts-new-message" title={tr("本页新消息提示", "New messages on this page")} aria-hidden="true">{newMessages > 9 ? '9+' : newMessages}</span>}
       </span>
-      <span className="ts-seat-copy"><span className="ts-name"><b>{nameFor(member.member_id)}</b>{member.member_id === supervisorId && <small>{tr("主管", "Lead")}</small>}</span><span className="ts-state" data-tone={presenceLabel[state][1]}><i key={presenceLabel[state][1]} aria-hidden="true" /><span key={label} className="ts-state-text">{label}</span></span></span>
+      <span className="ts-seat-copy"><span className="ts-name"><b>{nameFor(member.member_id)}</b>{member.member_id === supervisorId && <small>{tr("主管", "Lead")}</small>}</span><span className="ts-state" data-tone={presenceLabel[state][1]}><i key={`tone:${presenceLabel[state][1]}`} aria-hidden="true" /><span key={`label:${label}`} className="ts-state-text">{label}</span></span></span>
     </button>;
   };
 

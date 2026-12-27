@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
+import { hasOpenModal } from './lib-composer-keys.ts';
 import {
   createAudienceWatch,
   finishedAudienceCalls,
@@ -570,14 +571,17 @@ export function CallAudienceChip(props: AudienceProps) {
     const close = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || hasOpenModal()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
     };
     document.addEventListener('pointerdown', close);
-    document.addEventListener('keydown', escape);
+    document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('pointerdown', close);
-      document.removeEventListener('keydown', escape);
+      document.removeEventListener('keydown', onKey, true);
     };
   }, [open]);
   if (!narrow || !props.members.length) return null;

@@ -67,7 +67,7 @@ export function SoloAgentStrip({ profileId, provider, name, model, state, activi
                 {badge ? <><span className="split-pane-meta-sep" aria-hidden="true">·</span>{badge}</> : null}
               </span>
             </span>
-            <span className="ts-state" data-tone={activityTone} role="status" title={activityDetail}><i key={activityTone} aria-hidden="true" /><span key={activityLabel} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
+            <span className="ts-state" data-tone={activityTone} role="status" title={activityDetail}><i key={`tone:${activityTone}`} aria-hidden="true" /><span key={`label:${activityLabel}`} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
             {actions ? <span className="solo-agent-pane-actions">{actions}</span> : null}
           </>
         ) : (
@@ -78,7 +78,7 @@ export function SoloAgentStrip({ profileId, provider, name, model, state, activi
                 {badge}
               </span>
               {displayModel ? <span className="solo-agent-model">{displayModel}</span> : null}
-              <span className="ts-state" data-tone={activityTone} role="status" title={activityDetail}><i key={activityTone} aria-hidden="true" /><span key={activityLabel} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
+              <span className="ts-state" data-tone={activityTone} role="status" title={activityDetail}><i key={`tone:${activityTone}`} aria-hidden="true" /><span key={`label:${activityLabel}`} className="ts-state-text">{activityLabel}</span>{timing ? <ActivityTiming timing={timing}/> : null}</span>
             </span>
             {account}
             {actions ? <span className="solo-agent-pane-actions">{actions}</span> : null}
