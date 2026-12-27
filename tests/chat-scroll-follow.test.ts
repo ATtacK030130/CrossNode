@@ -193,3 +193,38 @@ test('native scroll-anchor compensation above viewport does not falsely re-attac
   });
   assert.equal(scrolledDown.stayAtBottom, true);
 });
+
+test('programmatic bottom pin settling with content-visibility height drift stays pinned, while user-cleared pin detaches immediately', () => {
+  // Simulates Issue #58: after pinLogToBottom wrote scrollTop=13200 (lastScrollTop=13199),
+  // offscreen `content-visibility: auto` turns un-skip before the async scroll event arrives,
+  // shifting scrollTop down by >2px while expanding scrollHeight below (distance > 2).
+  const settling = resolveChatScroll({
+    scrollTop: 13060,
+    scrollHeight: 15200,
+    clientHeight: 800,
+    stayAtBottom: true,
+    lastScrollTop: 13199,
+    lastDistance: 0,
+    restoring: false,
+    programmaticPin: true,
+  });
+  assert.equal(settling.stayAtBottom, true);
+  assert.equal(settling.pinToBottom, true);
+  assert.equal(settling.jumpVisible, false);
+
+  // Bidirectional check: once user input clears programmaticPin (false), the exact same
+  // upward scrollTop movement immediately detaches auto-follow and surfaces the jump button.
+  const userMovedUp = resolveChatScroll({
+    scrollTop: 13060,
+    scrollHeight: 15200,
+    clientHeight: 800,
+    stayAtBottom: true,
+    lastScrollTop: 13199,
+    lastDistance: 0,
+    restoring: false,
+    programmaticPin: false,
+  });
+  assert.equal(userMovedUp.stayAtBottom, false);
+  assert.equal(userMovedUp.pinToBottom, false);
+  assert.equal(userMovedUp.jumpVisible, true);
+});

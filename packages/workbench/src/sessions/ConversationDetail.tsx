@@ -848,7 +848,7 @@ export function ConversationDetail({
         ...(starts ? { starts } : {}),
       },
     ]);
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     return { key, knownTurnIds };
   };
   const clearPendingSwarmSend = (key: string) => {
@@ -1361,7 +1361,7 @@ export function ConversationDetail({
     seedAttachmentDraft(project.id, conversationEditDraftKey(conversationId, turn.id),
       conversationEditSeedAttachments(savedIntents, conversationId, turn));
     // The log rewinds to the moment before this message was sent; keep the reader at its end.
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     setJumpVisible(false);
     setJumpFresh(false);
     setDockedPlan(null);
@@ -1371,7 +1371,7 @@ export function ConversationDetail({
   const endEdit = () => {
     if (editing) discardEditDraft(editing.id);
     editController.current = null;
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     setEditing(null);
     focusComposer();
   };
@@ -1409,8 +1409,35 @@ export function ConversationDetail({
     [conversationId],
   );
   const stayAtBottom = useRef(true);
-  const autoScrolling = useRef(false);
-  const programmaticPinRef = useRef<number | null>(null);
+  const setStayAtBottom = (pinned: boolean) => {
+    if (stayAtBottom.current === pinned) return;
+    stayAtBottom.current = pinned;
+    const log = messageLog.current;
+    if (log) log.dataset.pinned = pinned ? '1' : '0';
+  };
+  const bindMessageLog = useCallback((node: HTMLDivElement | null) => {
+    messageLog.current = node;
+    if (node) node.dataset.pinned = stayAtBottom.current ? '1' : '0';
+  }, []);
+  const autoScrollCleanup = useRef<(() => void) | null>(null);
+  const programmaticPinRafRef = useRef<number | null>(null);
+  const clearProgrammaticPin = () => {
+    if (programmaticPinRafRef.current !== null) {
+      window.cancelAnimationFrame(programmaticPinRafRef.current);
+      programmaticPinRafRef.current = null;
+    }
+  };
+  const clearAutoScrolling = () => {
+    autoScrollCleanup.current?.();
+    autoScrollCleanup.current = null;
+  };
+  useEffect(
+    () => () => {
+      clearProgrammaticPin();
+      clearAutoScrolling();
+    },
+    [],
+  );
   const lastScrollTop = useRef(0);
   const lastScrollDistance = useRef(0);
   const prevScrollScope = useRef(messageScope);
@@ -1463,17 +1490,26 @@ export function ConversationDetail({
   const lastTurnCount = useRef(0);
   const restoreScroll = useRef<{ height: number; top: number } | null>(null);
   const pinLogToBottom = (log: HTMLDivElement) => {
-    const maxTop = Math.max(0, log.scrollHeight - log.clientHeight);
-    if (maxTop - log.scrollTop > 1) {
-      programmaticPinRef.current = maxTop;
-      log.scrollTop = log.scrollHeight;
+    if (document.hidden || log.clientWidth === 0 || log.clientHeight === 0) return;
+    const { scrollHeight, scrollTop } = log;
+    const maxTop = Math.max(0, scrollHeight - log.clientHeight);
+    if (maxTop - scrollTop > 1) {
+      clearProgrammaticPin();
+      log.scrollTop = scrollHeight;
       // Avoid post-write layout readback while never letting a 0.5-1px CSSOM rounding
       // clamp below maxTop look like an upward scroll on the next scroll event.
       lastScrollTop.current = Math.max(0, maxTop - 1);
       lastScrollDistance.current = 0;
+      // If fractional-DPI clamping turns the write into a 0px no-op (no scroll event fires),
+      // auto-clear after two frames so a later keyboard/find scroll is never swallowed.
+      programmaticPinRafRef.current = window.requestAnimationFrame(() => {
+        programmaticPinRafRef.current = window.requestAnimationFrame(() => {
+          programmaticPinRafRef.current = null;
+        });
+      });
     } else {
-      lastScrollTop.current = log.scrollTop;
-      lastScrollDistance.current = Math.max(0, maxTop - log.scrollTop);
+      lastScrollTop.current = scrollTop;
+      lastScrollDistance.current = Math.max(0, maxTop - scrollTop);
     }
   };
   const panelDocked = isSplit || layoutWideEnough;
@@ -1621,8 +1657,9 @@ export function ConversationDetail({
     setEnd(false);
     more.clear();
     restoreScroll.current = null;
-    programmaticPinRef.current = null;
-    stayAtBottom.current = true;
+    clearProgrammaticPin();
+    clearAutoScrolling();
+    setStayAtBottom(true);
     lastScrollTop.current = 0;
     lastScrollDistance.current = 0;
     lastTurnCount.current = turns.length;
@@ -1675,14 +1712,16 @@ export function ConversationDetail({
     if (prevScrollScope.current !== messageScope) {
       prevScrollScope.current = messageScope;
       restoreScroll.current = null;
-      programmaticPinRef.current = null;
-      stayAtBottom.current = true;
+      clearProgrammaticPin();
+      clearAutoScrolling();
+      setStayAtBottom(true);
       lastScrollTop.current = 0;
+      lastScrollDistance.current = 0;
     }
     const log = messageLog.current;
     if (!log) return;
     if (restoreScroll.current) {
-      programmaticPinRef.current = null;
+      clearProgrammaticPin();
       log.scrollTop = log.scrollHeight - restoreScroll.current.height + restoreScroll.current.top;
       lastScrollTop.current = log.scrollTop;
       lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
@@ -1697,12 +1736,13 @@ export function ConversationDetail({
   }, [turns, logReady, messageScope, editing?.id, pendingSwarmSends.length]);
   // Execution steps, code blocks, changes cards and images grow after this component renders;
   // keep a reader who was at the bottom there as the content or viewport settles.
-  useEffect(() => {
+  // Register in useLayoutEffect so offscreen `content-visibility: auto` expansion right after
+  // the first paint pin is observed immediately instead of waiting for passive useEffect.
+  useLayoutEffect(() => {
     const log = messageLog.current;
     const content = log?.firstElementChild;
     if (!log || !content) return;
     const syncBottom = () => {
-      if (document.hidden || log.clientWidth === 0 || log.clientHeight === 0) return;
       if (stayAtBottom.current && !restoreScroll.current) pinLogToBottom(log);
     };
     const observer = new ResizeObserver(syncBottom);
@@ -1888,19 +1928,23 @@ export function ConversationDetail({
     const log = messageLog.current;
     if (!log) return;
     const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
-    autoScrolling.current = true;
+    clearAutoScrolling();
     const finish = () => {
-      autoScrolling.current = false;
+      clearAutoScrolling();
       if (messageLog.current && stayAtBottom.current) pinLogToBottom(messageLog.current);
     };
     log.addEventListener('scrollend', finish, { once: true });
-    window.setTimeout(finish, 700);
+    const timer = window.setTimeout(finish, 700);
+    autoScrollCleanup.current = () => {
+      log.removeEventListener('scrollend', finish);
+      window.clearTimeout(timer);
+    };
     log.scrollTo({
       top: log.scrollHeight,
       behavior: distance < log.clientHeight * 2 ? 'smooth' : 'auto',
     });
     lastScrollTop.current = log.scrollTop;
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     setJumpVisible(false);
     setJumpFresh(false);
   };
@@ -2821,9 +2865,9 @@ export function ConversationDetail({
       const target = resolveTurnNavElement(log, turnId);
       if (!target) return;
       lockActiveTurnNav(turnId);
-      autoScrolling.current = false;
-      programmaticPinRef.current = null;
-      stayAtBottom.current = false;
+      clearAutoScrolling();
+      clearProgrammaticPin();
+      setStayAtBottom(false);
       lastScrollTop.current = log.scrollTop;
       lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
       const headRaw = chatPane.current
@@ -3445,7 +3489,7 @@ export function ConversationDetail({
       const dispatchedSet = new Set(dispatchedKeys);
       setCallSeats((current) => current.filter((seat) => !dispatchedSet.has(seat.key)));
       setCallPickerOpen(false);
-      stayAtBottom.current = true;
+      setStayAtBottom(true);
     }
     calls.reload(true);
     onChanged();
@@ -3494,9 +3538,9 @@ export function ConversationDetail({
       return;
     }
     if (!panelDocked) setOpenCall(null);
-    stayAtBottom.current = false;
-    autoScrolling.current = false;
-    programmaticPinRef.current = null;
+    setStayAtBottom(false);
+    clearAutoScrolling();
+    clearProgrammaticPin();
     requestAnimationFrame(() => {
       const offset = entry.getBoundingClientRect().top - log.getBoundingClientRect().top;
       log.scrollTo({ top: log.scrollTop + offset - Math.max(0, (log.clientHeight - entry.offsetHeight) / 2), behavior: 'smooth' });
@@ -3522,7 +3566,7 @@ export function ConversationDetail({
       at: new Date().toISOString(),
       ...turn,
     });
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     return key;
   };
   /** How a capsule reads inside the message before its call is listed. */
@@ -3640,7 +3684,7 @@ export function ConversationDetail({
     setNewContext(false);
     setContextUnavailableCode(undefined);
     setRecoveryBlockedCode(undefined);
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     const previous=messagesLast.current;
     if (!swarmDelivery && !conversationOverride && !named && !newContext &&
         previous?.scope===messageScope && messageScopeRef.current===messageScope &&
@@ -3903,7 +3947,9 @@ export function ConversationDetail({
           { id: 'latest', label: tr('跳到最新', 'Jump to latest'), icon: menuIcon('arrowDown'), onSelect: jumpToBottom },
           { id: 'top', label: tr('回到顶部', 'Back to top'), icon: menuIcon('arrowUp'),
             onSelect: () => {
-              stayAtBottom.current = false;
+              clearAutoScrolling();
+              clearProgrammaticPin();
+              setStayAtBottom(false);
               messageLog.current?.scrollTo({ top: 0, behavior: 'smooth' });
             } },
         ],
@@ -3999,7 +4045,7 @@ export function ConversationDetail({
     rebuildRequest.current?.abort();
     rebuildRequest.current = null;
     restoreScroll.current = null;
-    stayAtBottom.current = true;
+    setStayAtBottom(true);
     refresh();
   };
   const headerTitleAndChip = (
@@ -4276,42 +4322,39 @@ export function ConversationDetail({
         />
       </header>
       <div
-        ref={messageLog}
+        ref={bindMessageLog}
         className="chat-log"
         onContextMenu={openLogMenu}
+        onFocusCapture={() => {
+          // Tab can reveal an earlier control without a keydown in the log. Let the
+          // resulting scroll detach, but keep following if focus didn't move the viewport.
+          clearAutoScrolling();
+          clearProgrammaticPin();
+        }}
         onScroll={(event) => {
           const log = event.currentTarget;
           if (document.hidden || log.clientWidth === 0 || log.clientHeight === 0) return;
-          const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
-          if (programmaticPinRef.current !== null) {
-            const pinned = programmaticPinRef.current;
-            programmaticPinRef.current = null;
-            if (stayAtBottom.current && Math.abs(log.scrollTop - pinned) <= 2) {
-              if (distance <= CHAT_SCROLL_BOTTOM_EPSILON) {
-                lastScrollTop.current = log.scrollTop;
-                lastScrollDistance.current = Math.max(0, distance);
-              } else {
-                pinLogToBottom(log);
-              }
-              return;
-            }
-          }
-          if (autoScrolling.current) {
-            lastScrollTop.current = log.scrollTop;
+          const { scrollHeight, scrollTop, clientHeight } = log;
+          const wasProgrammaticPin = programmaticPinRafRef.current !== null;
+          clearProgrammaticPin();
+          if (autoScrollCleanup.current) {
+            const distance = scrollHeight - scrollTop - clientHeight;
+            lastScrollTop.current = scrollTop;
             lastScrollDistance.current = distance;
             if (distance > CHAT_SCROLL_BOTTOM_EPSILON) return;
-            autoScrolling.current = false;
+            clearAutoScrolling();
           }
           const next = resolveChatScroll({
-            scrollTop: log.scrollTop,
-            scrollHeight: log.scrollHeight,
-            clientHeight: log.clientHeight,
+            scrollTop,
+            scrollHeight,
+            clientHeight,
             stayAtBottom: stayAtBottom.current,
             lastScrollTop: lastScrollTop.current,
             lastDistance: lastScrollDistance.current,
             restoring: !!restoreScroll.current,
+            programmaticPin: wasProgrammaticPin,
           });
-          stayAtBottom.current = next.stayAtBottom;
+          setStayAtBottom(next.stayAtBottom);
           if (next.pinToBottom) {
             pinLogToBottom(log);
             return;
@@ -4323,12 +4366,12 @@ export function ConversationDetail({
         }}
         onWheel={(event) => {
           const log = event.currentTarget;
-          autoScrolling.current = false;
-          programmaticPinRef.current = null;
+          clearAutoScrolling();
+          clearProgrammaticPin();
           lastScrollTop.current = log.scrollTop;
           lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
           const nextStay = resolveChatWheel(log, event, stayAtBottom.current);
-          stayAtBottom.current = nextStay;
+          setStayAtBottom(nextStay);
           if (nextStay) {
             setJumpVisible(false);
             setJumpFresh(false);
@@ -4336,8 +4379,25 @@ export function ConversationDetail({
         }}
         onPointerDown={(event) => {
           const log = event.currentTarget;
-          autoScrolling.current = false;
-          programmaticPinRef.current = null;
+          clearAutoScrolling();
+          clearProgrammaticPin();
+          lastScrollTop.current = log.scrollTop;
+          lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.key !== 'ArrowUp' &&
+            event.key !== 'PageUp' &&
+            event.key !== 'Home' &&
+            !(event.key === ' ' && event.shiftKey)
+          ) {
+            return;
+          }
+          const target = event.target as HTMLElement | null;
+          if (target?.isContentEditable || target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
+          const log = event.currentTarget;
+          clearAutoScrolling();
+          clearProgrammaticPin();
           lastScrollTop.current = log.scrollTop;
           lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
         }}
@@ -4782,7 +4842,7 @@ export function ConversationDetail({
                                 rememberInterjection(sent);
                                 if (sent.status === 'rejected') return false;
                                 pendingInterjection.current = null;
-                                stayAtBottom.current = true;
+                                setStayAtBottom(true);
                                 return true;
                               }
                               return await sendNewMainTurn(replyText, []);
@@ -5033,7 +5093,7 @@ export function ConversationDetail({
               onResumed={(sent) => {
                 setConfirmedVersion(sent.conversation);
                 setOptimisticActive(sent.conversation.active_session_id);
-                stayAtBottom.current = true;
+                setStayAtBottom(true);
                 refresh();
               }}
               onChanged={refresh}
@@ -5843,7 +5903,7 @@ export function ConversationDetail({
                     conversationSwarm.reload();
                     reloadSwarmStatus();
                     reloadForSwarm();
-                    stayAtBottom.current = true;
+                    setStayAtBottom(true);
                     return true;
                   }
                   if (asInterjection) {
@@ -5891,7 +5951,7 @@ export function ConversationDetail({
                     rememberInterjection(sent);
                     if (sent.status === 'rejected') return false;
                     pendingInterjection.current = null;
-                    stayAtBottom.current = true;
+                    setStayAtBottom(true);
                     return true;
                   }
                   return await sendNewMainTurn(text, attachmentIds, undefined, sentAttachments, named, submittedAt);

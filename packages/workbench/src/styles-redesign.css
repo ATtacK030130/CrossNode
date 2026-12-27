@@ -1060,17 +1060,17 @@ body {
   margin-inline: -8px;
   padding-inline: 8px;
 }
-.chat-log .chat-turn:not(:last-child) {
+.chat-log .chat-turn:has(~ .chat-turn) {
   margin-bottom: -26px;
   padding-bottom: 26px;
 }
-.chat-log .chat-turn:not(:last-child) > .turn-timeline > .msg-agent > .msg-agent-actions {
+.chat-log .chat-turn:has(~ .chat-turn) > .turn-timeline > .msg-agent > .msg-agent-actions {
   position: absolute;
   bottom: 0;
   left: 8px;
   margin-top: 0;
 }
-.chat-log .chat-turn:not(:last-child) > .turn-timeline > .msg-agent:has(> .msg-agent-actions:only-child) {
+.chat-log .chat-turn:has(~ .chat-turn) > .turn-timeline > .msg-agent:has(> .msg-agent-actions:only-child) {
   margin-top: -10px;
 }
 .chat-turn:has(> .conversation-changes-card:hover) > .turn-timeline > .msg-agent > .msg-agent-actions {

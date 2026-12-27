@@ -103,6 +103,12 @@
   overflow-anchor: auto;
   padding: 18px 20px;
 }
+/* While pinned to the bottom, disable top-edge scroll anchoring so offscreen
+ * `content-visibility: auto` turns resolving shorter than 240px cannot pull
+ * scrollTop upward and fight bottom-pinning. Detached readers keep `auto`. */
+.chat-log[data-pinned='1'] {
+  overflow-anchor: none;
+}
 .chat-column {
   width: 100%;
   max-width: 760px;
@@ -138,7 +144,7 @@
 .chat-turn {
   contain-intrinsic-size: auto 240px;
 }
-.chat-turn:not(:last-child) {
+.chat-turn:has(~ .chat-turn) {
   content-visibility: auto;
 }
 .msg-user {

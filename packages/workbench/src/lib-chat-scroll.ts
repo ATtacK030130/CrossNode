@@ -13,6 +13,8 @@ export interface ChatScrollTransitionInput extends ChatScrollMetrics {
   lastScrollTop: number;
   lastDistance?: number;
   restoring: boolean;
+  /** True while a programmatic bottom pin is still settling and no user input has cancelled it. */
+  programmaticPin?: boolean;
 }
 
 export interface ChatScrollTransitionResult {
@@ -57,6 +59,21 @@ export function resolveChatScroll(input: ChatScrollTransitionInput): ChatScrollT
       clearFresh: true,
       lastScrollTop: scrollTop,
       lastDistance: distance,
+    };
+  }
+
+  // While a programmatic bottom pin is still settling (e.g. offscreen `content-visibility: auto`
+  // turns expanding or shrinking as the viewport jumps to the bottom on conversation switch),
+  // layout shifts can move scrollTop before the async scroll event arrives. Keep following and
+  // re-pin; any user input (wheel, pointer/scrollbar drag, scroll keys) clears programmaticPin first.
+  if (input.stayAtBottom && input.programmaticPin && !restoring) {
+    return {
+      stayAtBottom: true,
+      pinToBottom: true,
+      jumpVisible: false,
+      clearFresh: true,
+      lastScrollTop: scrollTop,
+      lastDistance: 0,
     };
   }
 
