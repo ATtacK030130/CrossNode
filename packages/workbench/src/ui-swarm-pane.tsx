@@ -725,7 +725,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         const switchingMember = data.members.find((m) => m.name === switchingMemberName) ?? null;
         return switchingMember ? (
           <SwitchMemberModelDialog
-            key={switchingMember.name}
+            key={`switch-model:${switchingMember.name}`}
             member={switchingMember}
             swarmId={data.swarm.id}
             scope={scope}
@@ -737,11 +737,12 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
           />
         ) : null;
       })() : null}
+      {/* Namespace sibling overlay keys so opening telemetry/dialog for the same member never collides with the chat drawer. */}
       {chatMemberName ? (() => {
         const chatMember = data.members.find((m) => m.name === chatMemberName) ?? null;
         return chatMember ? (
           <SwarmMemberChatDrawer
-            key={chatMember.name}
+            key={`chat:${chatMember.name}`}
             projectId={host.projectId}
             conversationId={host.conversationId}
             swarm={data}
@@ -761,7 +762,7 @@ export function SwarmPane({ host }: { host: SwarmHostConfig }) {
         const telemetryMember = data.members.find((m) => m.name === telemetryTarget.memberName) ?? null;
         return telemetryMember ? (
           <SwarmMemberTelemetryPopover
-            key={telemetryMember.name}
+            key={`telemetry:${telemetryMember.name}`}
             projectId={host.projectId}
             conversationId={host.conversationId}
             swarmId={data.swarm.id}
