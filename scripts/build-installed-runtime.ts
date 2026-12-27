@@ -148,16 +148,20 @@ async function stageNode(runtime: string, version: string, targetArch: string = 
     await fs.writeFile(archive, bytes);
   }
   const extract = path.join(cache, 'extract-' + randomUUID());
-  const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
-  await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(extract)}`]);
-  const files = path.join(extract, `node-v${version}-win-x64`);
-  await fs.copyFile(path.join(files, 'node.exe'), path.join(runtime, 'node.exe'));
-  await fs.copyFile(path.join(files, 'LICENSE'), path.join(runtime, 'licenses', 'Node-LICENSE.txt'));
-  await fs.writeFile(path.join(runtime, 'licenses', 'Node-download.json'), JSON.stringify({
-    version, url: origin + name, sha256: expected, checksum_url: origin + 'SHASUMS256.txt',
-  }, null, 2));
-  return { version, sha256: sha256(await fs.readFile(path.join(runtime, 'node.exe'))) };
+  try {
+    const quote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(extract)}`]);
+    const files = path.join(extract, `node-v${version}-win-x64`);
+    await fs.copyFile(path.join(files, 'node.exe'), path.join(runtime, 'node.exe'));
+    await fs.copyFile(path.join(files, 'LICENSE'), path.join(runtime, 'licenses', 'Node-LICENSE.txt'));
+    await fs.writeFile(path.join(runtime, 'licenses', 'Node-download.json'), JSON.stringify({
+      version, url: origin + name, sha256: expected, checksum_url: origin + 'SHASUMS256.txt',
+    }, null, 2));
+    return { version, sha256: sha256(await fs.readFile(path.join(runtime, 'node.exe'))) };
+  } finally {
+    await fs.rm(extract, { recursive: true, force: true }).catch(() => {});
+  }
 }
 async function stageDarwinNode(runtime: string, version: string, targetArch: string = process.arch) {
   const archive = nodeArchive(version, process.platform, targetArch);
@@ -173,19 +177,23 @@ async function stageDarwinNode(runtime: string, version: string, targetArch: str
     await fs.writeFile(filename, bytes);
   }
   const extract = path.join(cache, 'extract-' + randomUUID());
-  await fs.mkdir(extract);
-  // Only two verified regular members are extracted; npm symlinks in the official
-  // archive are neither extracted nor accepted into our immutable runtime.
-  await run('/usr/bin/tar', ['-xzf', filename, '-C', extract,
-    archive.directory + '/bin/node', archive.directory + '/LICENSE']);
-  const executable = path.join(extract, archive.directory, 'bin/node');
-  if (!(await fs.lstat(executable)).isFile()) throw new Error('Official Node executable is not a regular file.');
-  await fs.copyFile(executable, path.join(runtime, 'node'));
-  await fs.chmod(path.join(runtime, 'node'), 0o755);
-  await fs.copyFile(path.join(extract, archive.directory, 'LICENSE'), path.join(runtime, 'licenses/Node-LICENSE.txt'));
-  await fs.writeFile(path.join(runtime, 'licenses/Node-download.json'), JSON.stringify({ version,
-    url: archive.origin + archive.name, sha256: expected, checksum_url: archive.origin + 'SHASUMS256.txt' }, null, 2));
-  return { version, sha256: sha256(await fs.readFile(path.join(runtime, 'node'))) };
+  try {
+    await fs.mkdir(extract);
+    // Only two verified regular members are extracted; npm symlinks in the official
+    // archive are neither extracted nor accepted into our immutable runtime.
+    await run('/usr/bin/tar', ['-xzf', filename, '-C', extract,
+      archive.directory + '/bin/node', archive.directory + '/LICENSE']);
+    const executable = path.join(extract, archive.directory, 'bin/node');
+    if (!(await fs.lstat(executable)).isFile()) throw new Error('Official Node executable is not a regular file.');
+    await fs.copyFile(executable, path.join(runtime, 'node'));
+    await fs.chmod(path.join(runtime, 'node'), 0o755);
+    await fs.copyFile(path.join(extract, archive.directory, 'LICENSE'), path.join(runtime, 'licenses/Node-LICENSE.txt'));
+    await fs.writeFile(path.join(runtime, 'licenses/Node-download.json'), JSON.stringify({ version,
+      url: archive.origin + archive.name, sha256: expected, checksum_url: archive.origin + 'SHASUMS256.txt' }, null, 2));
+    return { version, sha256: sha256(await fs.readFile(path.join(runtime, 'node'))) };
+  } finally {
+    await fs.rm(extract, { recursive: true, force: true }).catch(() => {});
+  }
 }
 async function findHeadlessShellBinary(directory: string, depth = 0): Promise<string | null> {
   if (depth > 5) return null;
