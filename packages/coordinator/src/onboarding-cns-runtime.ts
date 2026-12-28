@@ -50,9 +50,14 @@ const input=${JSON.stringify(input)},names=${JSON.stringify([...RUNTIME_BUNDLE_F
 const sha=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const uid=process.getuid();
 const safe=(name,directory,max)=>{try{const s=fs.lstatSync(name);return (directory?s.isDirectory():s.isFile())&&!s.isSymbolicLink()&&!(s.mode&0o022)&&(s.uid===0||s.uid===uid)&&(max===undefined||s.size<=max)}catch{return false}};
+const safePath=(name,directory,max)=>{if(!safe(name,directory,max))return false;for(let cursor=name.slice(0,name.lastIndexOf('/'))||'/';;){if(!safe(cursor,true))return false;if(cursor==='/')return true;cursor=cursor.slice(0,cursor.lastIndexOf('/'))||'/';}};
 let result={status:'unrecognized'};
 try{
  if(process.platform!=='linux'||os.userInfo().username!==input.user||os.userInfo().homedir!==input.home||process.env.HOME!==input.home)throw Error('identity');
+ if(typeof process.execPath==='string'&&typeof fs.realpathSync==='function'){
+  const resolvedNode=fs.realpathSync(input.node),execNode=fs.realpathSync(process.execPath);
+  if(execNode!==resolvedNode&&!safePath(execNode,false,160*1024*1024))throw Error('unsafe');
+ }
  const runtime=input.base+'/runtime-'+input.user;
  if(fs.existsSync(runtime)&&!safe(runtime,true))throw Error('unsafe');
  const repairSuffix=/^-repair-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;

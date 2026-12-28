@@ -47,6 +47,7 @@ export const cnsInstallationSchema=z.object({
 });
 export type CnsInstallationManifest=z.infer<typeof cnsInstallationSchema>;
 export function cnsInstallationPath(home:string,root:string){return home+'/'+CNS_INSTALLATIONS_RELATIVE_DIRECTORY+'/'+sha(root)+'.json';}
+const NODE_WRAPPER_PROBE='console.log(JSON.stringify({execPath:require("fs").realpathSync(process.execPath),version:process.version}))';
 
 type PublishInput={root:string;user:string;node:string;bundle:string;version:string;files:Record<string,{sha256:string;size:number}>;platform?:'linux'|'windows'};
 
@@ -104,7 +105,18 @@ try{
  privateAclMany(input.bundle===input.root?[input.root]:[input.root,input.root+'/runtime-bundles',input.bundle]);
  safeDirectory(input.root);if(input.bundle!==input.root)safeDirectory(input.root+'/runtime-bundles');safeDirectory(input.bundle);
  const node=fs.realpathSync(input.node);regular(node,160*1024*1024,false);
- if(node.toLowerCase()!==fs.realpathSync(process.execPath).toLowerCase()||Number(process.version.slice(1).split('.')[0])<18)fail('CNS_MANIFEST_NODE_CHANGED');
+ const execNode=fs.realpathSync(process.execPath);
+ if(Number(process.version.slice(1).split('.')[0])<18)fail('CNS_MANIFEST_NODE_CHANGED');
+ if(node.toLowerCase()!==execNode.toLowerCase()){
+  regular(execNode,160*1024*1024,false);
+  let verified=false;
+  try{
+   const out=cp.execFileSync(input.node,['--input-type=commonjs','--eval',${JSON.stringify(NODE_WRAPPER_PROBE)}],{encoding:'utf8',timeout:5000,maxBuffer:16384,windowsHide:true,stdio:['ignore','pipe','ignore']});
+   const info=JSON.parse(String(out).trim());
+   verified=typeof info?.execPath==='string'&&fs.realpathSync(info.execPath).toLowerCase()===execNode.toLowerCase()&&info.version===process.version&&fs.realpathSync(input.node).toLowerCase()===node.toLowerCase();
+  }catch{}
+  if(!verified)fail('CNS_MANIFEST_NODE_CHANGED');
+ }
  const nodeHash=sha(fs.readFileSync(node));
  const names=Object.keys(input.files).sort();
  for(const name of names){const file=input.bundle+'/'+name,expected=input.files[name],s=regular(file,32*1024*1024,false);
@@ -145,6 +157,15 @@ function safeDirectory(name){
  let cursor=name;
  for(;;){if(!validStat(exists(cursor),true))fail('CNS_MANIFEST_UNSAFE_PATH');const parent=path.dirname(cursor);if(parent===cursor)break;cursor=parent;}
 }
+function safeEntry(name){
+ let cursor=name;
+ for(;;){
+  const s=exists(cursor);
+  if(!s||(s.uid!==0&&s.uid!==uid))fail('CNS_MANIFEST_UNSAFE_PATH');
+  if(!s.isSymbolicLink()&&(!s.isDirectory()||(s.mode&0o022)))fail('CNS_MANIFEST_UNSAFE_PATH');
+  const parent=path.dirname(cursor);if(parent===cursor)break;cursor=parent;
+ }
+}
 function regular(name,max){safeDirectory(path.dirname(name));const s=exists(name);if(!validStat(s,false)||s.size>max)fail('CNS_MANIFEST_UNSAFE_PATH');return s;}
 function mkdir(name){
  const s=exists(name);if(s){safeDirectory(name);return;}
@@ -157,8 +178,26 @@ try{
  safeDirectory(home);safeDirectory(input.root);safeDirectory(input.bundle);
  const runtime=input.root+'/runtime-'+input.user;safeDirectory(runtime);
  const runtimeStat=fs.lstatSync(runtime);if(runtimeStat.uid!==uid)fail('CNS_MANIFEST_IDENTITY_CHANGED');
- const node=fs.realpathSync(input.node);regular(node,160*1024*1024);
- if(node!==fs.realpathSync(process.execPath)||Number(process.version.slice(1).split('.')[0])<18)fail('CNS_MANIFEST_NODE_CHANGED');
+ const node=fs.realpathSync(input.node),nodeStat=regular(node,160*1024*1024);
+ const execNode=fs.realpathSync(process.execPath);
+ if(Number(process.version.slice(1).split('.')[0])<18)fail('CNS_MANIFEST_NODE_CHANGED');
+ if(node!==execNode){
+  if(!(nodeStat.mode&0o111))fail('CNS_MANIFEST_NODE_CHANGED');
+  if(input.node!==node){
+   const linkStat=exists(input.node);
+   if(!linkStat||(linkStat.uid!==0&&linkStat.uid!==uid))fail('CNS_MANIFEST_UNSAFE_PATH');
+   safeEntry(path.dirname(input.node));
+   safeDirectory(fs.realpathSync(path.dirname(input.node)));
+  }
+  regular(execNode,160*1024*1024);
+  let verified=false;
+  try{
+   const out=require('child_process').execFileSync(input.node,['--input-type=commonjs','--eval',${JSON.stringify(NODE_WRAPPER_PROBE)}],{encoding:'utf8',timeout:5000,maxBuffer:16384,stdio:['ignore','pipe','ignore']});
+   const info=JSON.parse(String(out).trim());
+   verified=typeof info?.execPath==='string'&&fs.realpathSync(info.execPath)===execNode&&info.version===process.version&&fs.realpathSync(input.node)===node;
+  }catch{}
+  if(!verified)fail('CNS_MANIFEST_NODE_CHANGED');
+ }
  const nodeHash=sha(fs.readFileSync(node));
  const names=Object.keys(input.files).sort();
  const repairSuffix=/^-repair-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;

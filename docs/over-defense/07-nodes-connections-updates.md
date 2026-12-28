@@ -118,6 +118,7 @@
 | 用 root 登录就直接以 root 执行；旧目录被判为“不是 Crossnode” | 登录身份等同于执行身份；只认单一标记 | ND-1、ND-2 | `docs/NODE_EXECUTION_USER_SELECTION_20261113.md` |
 | 共享控制连接累计处理 65536 个请求后断开 | 对累计数设上限 | 见 [02](02-runtime-lifecycle.md) LC-6 | `docs/CNS_DESIGN_REVIEW_20261123.md` R2 |
 | 桌面启动慢、输入框可用得晚 | 窗口出现前同步执行子进程、等待全局统计和关闭标记 | 先测量，再并行化或延后（ND-9） | `docs/DESKTOP_STARTUP_REVIEW_20261212.md` |
+| 远端 Node 为包装脚本/shim 时写入 CNS 清单报 `CNS_MANIFEST_NODE_CHANGED` | 直接要求 `realpath(input.node) === realpath(process.execPath)` | 路径不等时校验 `input.node` 入口与目标 `execPath` 路径安全，并执行 `input.node` 验证其确为指向同一版本 `execPath` 的启动器；重发现同步校验 wrapper 目标 `execPath` 路径安全；不安全路径、低版本与掉包仍拒绝 | 2026-12-28，`tests/cns-installation-manifest.test.ts` |
 
 ## 5. 现存疑点和待决策
 

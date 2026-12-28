@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {cnsInstallationPath,cnsInstallationSchema,cnsInstallationPublishProgram,publishCnsInstallation} from '../packages/coordinator/src/cns-installation-manifest.ts';
+import {cnsRuntimeInspectionProgram,parseCnsRuntimeInspection} from '../packages/coordinator/src/onboarding-cns-runtime.ts';
 import {RUNTIME_BUNDLE_FILES} from '../packages/coordinator/src/runtime-bundle-files.ts';
 import {reasonInfo} from '../packages/workbench/src/lib-onboarding.ts';
 import type {Nodes,NodeConfig} from '../packages/coordinator/src/nodes.ts';
@@ -19,7 +20,8 @@ function fixture(){
  mkdir('/',0);mkdir('/home/dev');mkdir('/srv/original-cns/runtime-dev');mkdir('/usr/bin',0);
  entries.set('/usr/bin/node',{bytes:Buffer.from('NODE'),uid:0,mode:0o755});
  entries.set('/srv/original-cns/runtime-dev/session.jsonl',{bytes:Buffer.from('ORIGINAL CONTEXT'),uid:1000,mode:0o600});
- let random=0,failRename=false,activeUser='dev',nodeVersion='v24.22.2';
+ let random=0,failRename=false,activeUser='dev',nodeVersion='v24.22.2',execPath='/usr/bin/node';
+ let execFileSyncImpl:((file:string,args:string[],options:unknown)=>string)|undefined;
  const error=(code:string)=>Object.assign(Error(code),{code});
  const read=(file:string)=>{const entry=entries.get(file);if(!entry)throw error('ENOENT');return entry;};
  const fs={
@@ -43,11 +45,11 @@ function fixture(){
  const run=(data:ReturnType<typeof input>)=>{
   let output='';
   vm.runInNewContext('(function(){'+cnsInstallationPublishProgram(data)+'})()',{
-   Buffer,require:(name:string)=>name==='fs'?fs:name==='path'?path.posix:name==='os'?{userInfo:()=>({username:activeUser,homedir:'/home/dev'})}:{createHash,randomBytes:()=>Buffer.alloc(12,++random)},
-   process:{platform:'linux',getuid:()=>1000,env:{HOME:'/home/dev'},execPath:'/usr/bin/node',version:nodeVersion},console:{log:(value:string)=>output=value},
+   Buffer,require:(name:string)=>name==='fs'?fs:name==='path'?path.posix:name==='os'?{userInfo:()=>({username:activeUser,homedir:'/home/dev'})}:name==='child_process'?{execFileSync:(file:string,args:string[],options:unknown)=>{if(!execFileSyncImpl)throw error('ENOEXEC');return execFileSyncImpl(file,args,options);}}:{createHash,randomBytes:()=>Buffer.alloc(12,++random)},
+   process:{platform:'linux',getuid:()=>1000,env:{HOME:'/home/dev'},execPath,version:nodeVersion},console:{log:(value:string)=>output=value},
   });return JSON.parse(output);
  };
- return{entries,changes,input,run,files,setFailRename:(value:boolean)=>failRename=value,setUser:(user:string)=>activeUser=user,setVersion:(value:string)=>nodeVersion=value};
+ return{entries,changes,mkdir,fs,input,run,files,setFailRename:(value:boolean)=>failRename=value,setUser:(user:string)=>activeUser=user,setVersion:(value:string)=>nodeVersion=value,setExecPath:(value:string)=>execPath=value,setExecFileSync:(fn:typeof execFileSyncImpl)=>execFileSyncImpl=fn};
 }
 
 test('server manifest records a verified installation without local registration and repeated publication is a no-op',()=>{
@@ -181,4 +183,191 @@ test('workbench onboarding reasonInfo maps all CNS_MANIFEST_* codes with actiona
   assert.ok(!info.text.includes('未收录的原因码')&&!info.text.includes('unknown reason code'),`unmapped reason code: ${code}`);
  }
  assert.match(reasonInfo('CNS_MANIFEST_UNSAFE_PATH').text,/chmod 755/);
+});
+
+test('wrapper script Node launchers publish manifests and pass rediscovery when verified',()=>{
+ const f=fixture(),data=f.input(0,true);
+ f.mkdir('/usr/local/bin',0);f.mkdir('/usr/local/lib/nodejs',0);
+ const wrapperBytes=Buffer.from('#!/bin/sh\nexec /usr/local/lib/nodejs/node "$@"\n');
+ f.entries.set('/usr/local/bin/node',{bytes:wrapperBytes,uid:0,mode:0o755});
+ f.entries.set('/usr/local/lib/nodejs/node',{bytes:Buffer.from('REAL-NODE-BINARY'),uid:0,mode:0o755});
+ data.node='/usr/local/bin/node';
+ f.setExecPath('/usr/local/lib/nodejs/node');
+ f.setVersion('v24.24.0');
+ const calls:Array<{file:string;args:string[]}>=[];
+ f.setExecFileSync((file,args)=>{
+  calls.push({file,args});
+  assert.equal(file,'/usr/local/bin/node');
+  assert.equal(args[0],'--input-type=commonjs');
+  assert.equal(args[1],'--eval');
+  return JSON.stringify({execPath:'/usr/local/lib/nodejs/node',version:'v24.24.0'})+'\n';
+ });
+ const result=f.run(data);
+ assert.equal(result.ok,true);
+ assert.equal(calls.length,1);
+ assert.equal(result.manifest.remote_node,'/usr/local/bin/node');
+ assert.equal(result.manifest.node_sha256,sha(wrapperBytes));
+ assert.equal(result.manifest.node_version,'v24.24.0');
+ assert.equal(cnsInstallationSchema.safeParse(result.manifest).success,true);
+
+ // Rediscovery with the published manifest succeeds when wrapper target execPath is safe...
+ const inspect=(execPathValue:string)=>{
+  let out='';
+  vm.runInNewContext(cnsRuntimeInspectionProgram({base:data.root,node:data.node,user:'dev',home:'/home/dev',manifest:result.manifest}),{
+   Buffer,
+   require:(name:string)=>name==='fs'?{...f.fs,existsSync:(p:string)=>f.entries.has(p)}:name==='crypto'?{createHash}:{userInfo:()=>({username:'dev',homedir:'/home/dev'})},
+   process:{platform:'linux',getuid:()=>1000,env:{HOME:'/home/dev'},execPath:execPathValue,version:'v24.24.0'},
+   console:{log:(v:string)=>out=v},
+  });
+  return parseCnsRuntimeInspection(out);
+ };
+ const discovered=inspect('/usr/local/lib/nodejs/node');
+ assert.equal(discovered.status,'runtime_base');
+ if(discovered.status==='runtime_base'){
+  assert.equal(discovered.version,'v24.24.0');
+  assert.equal(discovered.node_sha256,sha(wrapperBytes));
+ }
+ // ...and rejects as unsafe if the wrapper target directory becomes group/world-writable.
+ f.entries.get('/usr/local/lib/nodejs')!.mode=0o777;
+ assert.equal(inspect('/usr/local/lib/nodejs/node').status,'unsafe');
+});
+
+test('symlinked multi-call shim launchers preserve argv0 and still reject unsafe symlink locations',()=>{
+ // Safe symlink (like ~/.volta/bin/node -> ~/.volta/bin/volta-shim or /bin -> /usr/bin)
+ const ok=fixture(),okData=ok.input();
+ ok.mkdir('/home/dev/.volta/bin',1000);
+ ok.mkdir('/home/dev/.volta/tools/image/node/24/bin',1000);
+ ok.entries.set('/home/dev/.volta/bin/volta-shim',{bytes:Buffer.from('SHIM'),uid:1000,mode:0o755});
+ ok.entries.set('/home/dev/.volta/bin/node',{symlink:'/home/dev/.volta/bin/volta-shim',uid:1000,mode:0o777});
+ ok.entries.set('/home/dev/.volta/tools/image/node/24/bin/node',{bytes:Buffer.from('NODE24'),uid:1000,mode:0o755});
+ okData.node='/home/dev/.volta/bin/node';
+ ok.setExecPath('/home/dev/.volta/tools/image/node/24/bin/node');
+ ok.setExecFileSync(file=>{
+  // Must invoke the configured symlink so multi-call shims see argv[0] = .../node.
+  assert.equal(file,'/home/dev/.volta/bin/node');
+  return JSON.stringify({execPath:'/home/dev/.volta/tools/image/node/24/bin/node',version:'v24.22.2'});
+ });
+ const published=ok.run(okData);
+ assert.equal(published.ok,true);
+ assert.equal(published.manifest.remote_node,'/home/dev/.volta/bin/node');
+ assert.equal(published.manifest.node_sha256,sha(Buffer.from('SHIM')));
+
+ // Unsafe symlink inside a world-writable directory (/tmp/node -> /usr/local/bin/node)
+ const badDir=fixture(),badDirData=badDir.input();
+ badDir.mkdir('/usr/local/bin',0);badDir.mkdir('/usr/local/lib/nodejs',0);badDir.mkdir('/tmp',0);
+ badDir.entries.get('/tmp')!.mode=0o1777;
+ badDir.entries.set('/usr/local/bin/node',{bytes:Buffer.from('#!/bin/sh\n'),uid:0,mode:0o755});
+ badDir.entries.set('/usr/local/lib/nodejs/node',{bytes:Buffer.from('NODE'),uid:0,mode:0o755});
+ badDir.entries.set('/tmp/node',{symlink:'/usr/local/bin/node',uid:1000,mode:0o777});
+ badDirData.node='/tmp/node';
+ badDir.setExecPath('/usr/local/lib/nodejs/node');
+ badDir.setExecFileSync(()=>JSON.stringify({execPath:'/usr/local/lib/nodejs/node',version:'v24.22.2'}));
+ const badDirResult=badDir.run(badDirData);
+ assert.equal(badDirResult.ok,false);
+ assert.equal(badDirResult.code,'CNS_MANIFEST_UNSAFE_PATH');
+ assert.equal(badDir.changes.length,0);
+});
+
+test('wrapper verification still blocks unsafe target paths, non-executables, swapped binaries, and mismatched versions',()=>{
+ const cases=['unsafe-target-dir','unsafe-target-owner','non-executable','swapped-exec-path','mismatched-version','probe-error','toctou-repoint'] as const;
+ for(const kind of cases){
+  const f=fixture(),data=f.input();
+  f.mkdir('/usr/local/bin',0);f.mkdir('/usr/local/lib/nodejs',0);f.mkdir('/opt/other',0);
+  f.entries.set('/usr/local/bin/node',{bytes:Buffer.from('#!/bin/sh\nexec /usr/local/lib/nodejs/node "$@"\n'),uid:0,mode:kind==='non-executable'?0o644:0o755});
+  f.entries.set('/usr/local/lib/nodejs/node',{bytes:Buffer.from('NODE-A'),uid:kind==='unsafe-target-owner'?2000:0,mode:0o755});
+  f.entries.set('/opt/other/node',{bytes:Buffer.from('NODE-B'),uid:0,mode:0o755});
+  if(kind==='unsafe-target-dir')f.entries.get('/usr/local/lib/nodejs')!.mode=0o777;
+  data.node='/usr/local/bin/node';
+  f.setExecPath('/usr/local/lib/nodejs/node');
+  f.setExecFileSync(()=>{
+   if(kind==='probe-error')throw Error('boom');
+   if(kind==='swapped-exec-path')return JSON.stringify({execPath:'/opt/other/node',version:'v24.22.2'});
+   if(kind==='mismatched-version')return JSON.stringify({execPath:'/usr/local/lib/nodejs/node',version:'v22.0.0'});
+   if(kind==='toctou-repoint'){
+    f.entries.set('/usr/local/bin/node',{symlink:'/opt/other/node',uid:0,mode:0o777});
+    return JSON.stringify({execPath:'/usr/local/lib/nodejs/node',version:'v24.22.2'});
+   }
+   return JSON.stringify({execPath:'/usr/local/lib/nodejs/node',version:'v24.22.2'});
+  });
+  const result=f.run(data);
+  assert.equal(result.ok,false,kind);
+  assert.equal(result.code,kind.startsWith('unsafe-')?'CNS_MANIFEST_UNSAFE_PATH':'CNS_MANIFEST_NODE_CHANGED',kind);
+  assert.equal(f.changes.length,0,kind);
+  assert.equal(f.entries.has(cnsInstallationPath('/home/dev',data.root)),false,kind);
+ }
+});
+
+test('Windows shim Node launchers publish manifests when verified and reject swapped or unsafe targets',()=>{
+ const runWindows=(opts:{probeExecPath:string;probeVersion?:string;unsafeExecNode?:boolean})=>{
+  const root='C:/Users/Alice/.crossnode';
+  const filesMap=Object.fromEntries([...RUNTIME_BUNDLE_FILES].sort().map(name=>[name,Buffer.from('WIN '+name)]));
+  const hashes=Object.fromEntries(Object.keys(filesMap).sort().map(name=>[name,sha(filesMap[name])]));
+  const version=sha(JSON.stringify(hashes));
+  const bundle=root+'/runtime-bundles/'+version;
+  const entries=new Map<string,{bytes?:Buffer;directory?:boolean;symlink?:string}>();
+  const norm=(p:string)=>p.replaceAll('/','\\').toLowerCase();
+  const setDir=(p:string)=>entries.set(norm(p),{directory:true});
+  const setFile=(p:string,bytes:Buffer)=>entries.set(norm(p),{bytes});
+  setDir(root);setDir(root+'/runtime-bundles');setDir(bundle);
+  setDir('C:/Users/Alice/.local/share/crossnode-cns/installations');
+  for(const [name,bytes]of Object.entries(filesMap))setFile(bundle+'/'+name,bytes);
+  const shimBytes=Buffer.from('SCOOP-SHIM-EXE');
+  setFile('C:/Users/Alice/scoop/shims/node.exe',shimBytes);
+  if(!opts.unsafeExecNode)setFile('C:/Users/Alice/scoop/apps/nodejs/current/node.exe',Buffer.from('REAL-WIN-NODE'));
+  else setDir('C:/Users/Alice/scoop/apps/nodejs/current/node.exe');
+  setFile('C:/other/node.exe',Buffer.from('OTHER-WIN-NODE'));
+  const read=(p:string)=>{const e=entries.get(norm(p));if(!e)throw Object.assign(Error('ENOENT'),{code:'ENOENT'});return e;};
+  const fakeFs={
+   lstatSync:(p:string)=>{const e=read(p);return {size:e.bytes?.length??0,isDirectory:()=>!!e.directory,isFile:()=>!!e.bytes&&!e.symlink,isSymbolicLink:()=>!!e.symlink};},
+   realpathSync:(p:string)=>{const e=read(p);return e.symlink??p.replaceAll('/','\\');},
+   readFileSync:(p:string,enc?:string)=>{const b=read(p).bytes!;return enc?b.toString():b;},
+   openSync:(p:string)=>{entries.set(norm(p),{bytes:Buffer.alloc(0)});return p;},
+   writeFileSync:(fd:string,data:string)=>{entries.set(norm(fd),{bytes:Buffer.from(data)});},
+   fsyncSync:()=>{},closeSync:()=>{},
+   renameSync:(a:string,b:string)=>{entries.set(norm(b),read(a));entries.delete(norm(a));},
+   unlinkSync:(p:string)=>{entries.delete(norm(p));},
+  };
+  let out='';
+  const program=cnsInstallationPublishProgram({
+   root,user:'Alice',node:'C:/Users/Alice/scoop/shims/node.exe',bundle,version,platform:'windows',
+   files:Object.fromEntries(Object.keys(filesMap).sort().map(name=>[name,{sha256:hashes[name],size:filesMap[name].length}])),
+  });
+  vm.runInNewContext('(function(){'+program+'})()',{
+   Buffer,
+   require:(name:string)=>name==='fs'?fakeFs:name==='path'?path:name==='os'?{userInfo:()=>({username:'Alice',homedir:'C:\\Users\\Alice'})}:name==='child_process'?{
+    spawnSync:(_cmd:string,args:string[])=>{
+     const encoded=args[args.length-1];
+     const decoded=Buffer.from(encoded,'base64').toString('utf16le');
+     const match=decoded.match(/FromBase64String\('([^']+)'\)/);
+     const count=match&&!decoded.includes('DirectorySecurity')?JSON.parse(Buffer.from(match[1],'base64').toString('utf8')).length:1;
+     return {status:0,stdout:Array(count).fill('1').join(',')};
+    },
+    execFileSync:(file:string)=>{
+     assert.equal(file,'C:/Users/Alice/scoop/shims/node.exe');
+     return JSON.stringify({execPath:opts.probeExecPath,version:opts.probeVersion??'v24.24.0'});
+    },
+   }:{createHash,randomBytes:()=>Buffer.alloc(12,7)},
+   process:{platform:'win32',env:{SystemRoot:'C:\\Windows'},execPath:'C:\\Users\\Alice\\scoop\\apps\\nodejs\\current\\node.exe',version:'v24.24.0'},
+   console:{log:(v:string)=>out=v},
+  });
+  return {result:JSON.parse(out),shimHash:sha(shimBytes)};
+ };
+
+ const ok=runWindows({probeExecPath:'C:\\Users\\Alice\\scoop\\apps\\nodejs\\current\\node.exe'});
+ assert.equal(ok.result.ok,true);
+ assert.equal(ok.result.manifest.remote_node,'C:/Users/Alice/scoop/shims/node.exe');
+ assert.equal(ok.result.manifest.node_sha256,ok.shimHash);
+ assert.equal(cnsInstallationSchema.safeParse(ok.result.manifest).success,true);
+
+ const swapped=runWindows({probeExecPath:'C:\\other\\node.exe'});
+ assert.equal(swapped.result.ok,false);
+ assert.equal(swapped.result.code,'CNS_MANIFEST_NODE_CHANGED');
+
+ const wrongVersion=runWindows({probeExecPath:'C:\\Users\\Alice\\scoop\\apps\\nodejs\\current\\node.exe',probeVersion:'v22.0.0'});
+ assert.equal(wrongVersion.result.ok,false);
+ assert.equal(wrongVersion.result.code,'CNS_MANIFEST_NODE_CHANGED');
+
+ const unsafe=runWindows({probeExecPath:'C:\\Users\\Alice\\scoop\\apps\\nodejs\\current\\node.exe',unsafeExecNode:true});
+ assert.equal(unsafe.result.ok,false);
+ assert.equal(unsafe.result.code,'CNS_MANIFEST_UNSAFE_PATH');
 });
