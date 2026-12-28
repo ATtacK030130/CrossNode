@@ -155,6 +155,7 @@ fn main() {
             "update_restart",
             "update_reveal_checkpoint",
             "update_list_orphans",
+            "macos_notify",
         ]),
     ))
     .expect("failed to build desktop permissions");
