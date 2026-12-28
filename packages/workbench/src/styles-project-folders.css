@@ -94,7 +94,7 @@
   outline-offset: -2px;
 }
 
-/* The end of the list leads to older things: Archived and Trash of the current project. */
+/* The end of the list leads to older things: the archive of the current project. */
 .chat-list-shelf {
   display: flex;
   flex: none;
@@ -245,7 +245,7 @@
 .chat-select-bar {
   display: grid;
   flex: none;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr;
   gap: 6px;
   margin-top: 8px;
   padding: 9px 7px 7px;
@@ -308,15 +308,6 @@
   background: color-mix(in srgb, var(--ink) 12%, var(--paper));
 }
 
-.chat-select-btn[data-danger='1'] {
-  background: transparent;
-  color: var(--brick);
-}
-
-.chat-select-btn[data-danger='1']:hover:not(:disabled) {
-  background: var(--brick-tint);
-}
-
 .chat-select-btn:disabled {
   opacity: 0.45;
   cursor: default;
@@ -338,14 +329,6 @@
   color: inherit;
   font: 600 12.5px var(--sans);
   cursor: pointer;
-}
-
-.chat-select-titles {
-  margin: 0;
-  padding-left: 18px;
-  color: var(--ink-2);
-  font-size: 13px;
-  line-height: 1.7;
 }
 
 @keyframes chat-select-bar-in {

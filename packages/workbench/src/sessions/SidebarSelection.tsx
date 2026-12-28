@@ -1,19 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { mutate, read, toApiError, type Data } from '../lib-api.ts';
 import { t as tr, useLocale } from '../lib-i18n.ts';
-import { Button, Dialog } from '../ui-kit.tsx';
 import { Icon } from '../ui-icons.tsx';
 import type { ConversationLifecycleChange } from '../ui-conversation-actions.tsx';
 
-/** One picked row. Titles are read from the row at pick time for the delete confirmation. */
-export type SelectedConversation = { projectId: string; title: string };
+/** One picked row. */
+export type SelectedConversation = { projectId: string };
 export type FolderSelectState = 'none' | 'some' | 'all';
 
 const ROW = '[data-conversation-id][data-project-id]';
-
-function rowTitle(row: Element) {
-  return (row.querySelector('.top')?.textContent ?? '').trim();
-}
 
 /**
  * Multi-select for the conversation sidebar. Rows morph in place (provider mark -> checkbox of the
@@ -31,26 +26,26 @@ export function useSidebarSelection(container: () => HTMLElement | null) {
     anchor.current = null;
   }, []);
   const rowsOnScreen = () => [...(container()?.querySelectorAll<HTMLElement>(ROW) ?? [])];
-  const toggle = (id: string, projectId: string, title = '') => {
+  const toggle = (id: string, projectId: string) => {
     setActive(true);
     anchor.current = id;
     setPicked((previous) => {
       const next = new Map(previous);
       if (next.has(id)) next.delete(id);
-      else next.set(id, { projectId, title });
+      else next.set(id, { projectId });
       return next;
     });
   };
-  const range = (id: string, projectId: string, title = '') => {
+  const range = (id: string, projectId: string) => {
     const rows = rowsOnScreen();
     const from = rows.findIndex((row) => row.dataset.conversationId === anchor.current);
     const to = rows.findIndex((row) => row.dataset.conversationId === id);
-    if (from < 0 || to < 0) return toggle(id, projectId, title);
+    if (from < 0 || to < 0) return toggle(id, projectId);
     setActive(true);
     setPicked((previous) => {
       const next = new Map(previous);
       for (const row of rows.slice(Math.min(from, to), Math.max(from, to) + 1))
-        next.set(row.dataset.conversationId!, { projectId: row.dataset.projectId!, title: rowTitle(row) });
+        next.set(row.dataset.conversationId!, { projectId: row.dataset.projectId! });
       return next;
     });
   };
@@ -59,9 +54,8 @@ export function useSidebarSelection(container: () => HTMLElement | null) {
     const gesture = event.ctrlKey || event.metaKey || event.shiftKey;
     if (!active && !gesture) return false;
     event.preventDefault();
-    const title = rowTitle(event.currentTarget);
-    if (event.shiftKey && anchor.current) range(id, projectId, title);
-    else toggle(id, projectId, title);
+    if (event.shiftKey && anchor.current) range(id, projectId);
+    else toggle(id, projectId);
     return true;
   };
   const setFolder = (projectId: string, on: boolean) => {
@@ -69,7 +63,7 @@ export function useSidebarSelection(container: () => HTMLElement | null) {
     setPicked((previous) => {
       const next = new Map(previous);
       for (const row of rows) {
-        if (on) next.set(row.dataset.conversationId!, { projectId, title: rowTitle(row) });
+        if (on) next.set(row.dataset.conversationId!, { projectId });
         else next.delete(row.dataset.conversationId!);
       }
       return next;
@@ -79,7 +73,7 @@ export function useSidebarSelection(container: () => HTMLElement | null) {
     setPicked((previous) => {
       const next = new Map(previous);
       for (const row of rowsOnScreen())
-        next.set(row.dataset.conversationId!, { projectId: row.dataset.projectId!, title: rowTitle(row) });
+        next.set(row.dataset.conversationId!, { projectId: row.dataset.projectId! });
       return next;
     });
   };
@@ -208,7 +202,7 @@ async function runEach(
 
 /**
  * The action bar takes the place of the rail footer while picking. After archiving it turns into
- * a result bar with Undo for a few seconds; delete keeps a confirmation and is restorable from Trash.
+ * a result bar with Undo for a few seconds. Deleting happens on the archive page only.
  */
 export function SelectionBar({
   selection,
@@ -220,8 +214,7 @@ export function SelectionBar({
   onSettled: () => void;
 }) {
   useLocale();
-  const [busy, setBusy] = useState<null | { verb: 'archive' | 'delete' | 'undo'; done: number; total: number }>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState<null | { verb: 'archive' | 'undo'; done: number; total: number }>(null);
   const [note, setNote] = useState<string | null>(null);
   const [result, setResult] = useState<null | { text: string; undo?: [string, SelectedConversation][] }>(null);
   useEffect(() => {
@@ -233,27 +226,23 @@ export function SelectionBar({
     if (selection.active) setResult(null);
   }, [selection.active]);
   const count = selection.picked.size;
-  const run = async (verb: 'archive' | 'delete') => {
+  const archive = async () => {
     const items = [...selection.picked];
     if (!items.length || busy) return;
     setNote(null);
-    setBusy({ verb, done: 0, total: items.length });
+    setBusy({ verb: 'archive', done: 0, total: items.length });
     const outcome = await runEach(
       items,
       (chat) =>
-        verb === 'archive'
-          ? mutate('conversations.archive', { conversation_id: chat.id, expected_revision: chat.revision, archived: true },
-              tr('归档会话', 'Archive conversation'), { project_id: chat.project_id })
-          : mutate('conversations.delete', { conversation_id: chat.id, expected_revision: chat.revision },
-              tr('移入回收站', 'Move to trash'), { project_id: chat.project_id }),
+        mutate('conversations.archive', { conversation_id: chat.id, expected_revision: chat.revision, archived: true },
+          tr('归档会话', 'Archive conversation'), { project_id: chat.project_id }),
       onChanged,
-      (done) => setBusy({ verb, done, total: items.length }),
+      (done) => setBusy({ verb: 'archive', done, total: items.length }),
     );
     setBusy(null);
     onSettled();
     const doneSet = new Set(outcome.done);
-    const verbText = verb === 'archive' ? tr('已归档', 'Archived') : tr('已移入回收站', 'Moved to trash');
-    const parts = [tr('{0} {1} 个会话', '{0} {1}', { 0: verbText, 1: outcome.done.length })];
+    const parts = [tr('已归档 {0} 个会话', 'Archived {0}', { 0: outcome.done.length })];
     if (outcome.skipped) parts.push(tr('跳过 {0} 个进行中', 'skipped {0} running', { 0: outcome.skipped }));
     if (outcome.failed.size) {
       // Failed rows stay picked so they can be retried; the reason is shown in the bar.
@@ -265,7 +254,7 @@ export function SelectionBar({
     selection.exit();
     setResult({
       text: parts.join(' · '),
-      undo: verb === 'archive' && outcome.done.length ? items.filter(([id]) => doneSet.has(id)) : undefined,
+      undo: outcome.done.length ? items.filter(([id]) => doneSet.has(id)) : undefined,
     });
   };
   const undo = async () => {
@@ -302,13 +291,8 @@ export function SelectionBar({
       </div>
     );
   const progress = busy
-    ? tr('{0} {1}/{2}', '{0} {1}/{2}', {
-        0: busy.verb === 'archive' ? tr('正在归档', 'Archiving') : tr('正在删除', 'Deleting'),
-        1: busy.done,
-        2: busy.total,
-      })
+    ? tr('正在归档 {0}/{1}', 'Archiving {0}/{1}', { 0: busy.done, 1: busy.total })
     : null;
-  const titles = [...selection.picked.values()].map((item) => item.title).filter(Boolean);
   return (
     <div className="chat-select-bar" role="toolbar" aria-label={tr('批量操作', 'Bulk actions')}>
       <div className="chat-select-info" aria-live="polite">
@@ -324,49 +308,10 @@ export function SelectionBar({
                 : tr('点击会话来选择', 'Click conversations to pick them'))}
         </small>
       </div>
-      <button type="button" className="chat-select-btn" disabled={!count || !!busy} onClick={() => void run('archive')}>
+      <button type="button" className="chat-select-btn" disabled={!count || !!busy} onClick={() => void archive()}>
         <Icon name="archive" size={14} />
         {tr('归档', 'Archive')}
       </button>
-      <button
-        type="button"
-        className="chat-select-btn"
-        data-danger="1"
-        disabled={!count || !!busy}
-        onClick={() => setConfirmDelete(true)}
-      >
-        <Icon name="trash" size={14} />
-        {tr('删除', 'Delete')}
-      </button>
-      <Dialog
-        open={confirmDelete}
-        onClose={() => setConfirmDelete(false)}
-        title={tr('删除 {0} 个会话？', 'Delete {0} conversations?', { 0: count })}
-        description={tr('会话会移入回收站，之后仍可恢复。进行中的会话会跳过。', 'They move to Trash and can still be restored. Running conversations are skipped.')}
-        footer={
-          <>
-            <Button variant="quiet" onClick={() => setConfirmDelete(false)}>
-              {tr('取消', 'Cancel')}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmDelete(false);
-                void run('delete');
-              }}
-            >
-              {tr('移入回收站', 'Move to trash')}
-            </Button>
-          </>
-        }
-      >
-        <ul className="chat-select-titles">
-          {titles.slice(0, 5).map((title, index) => (
-            <li key={index}>{title}</li>
-          ))}
-          {titles.length > 5 ? <li>{tr('等 {0} 个', 'and {0} more', { 0: titles.length - 5 })}</li> : null}
-        </ul>
-      </Dialog>
     </div>
   );
 }

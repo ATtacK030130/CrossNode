@@ -706,7 +706,7 @@ export function ConversationsView({
         id: 'select',
         label: selection.isPicked(menu.entry.id) ? tr('取消选择', 'Deselect') : tr('选择', 'Select'),
         icon: menuIcon('check'),
-        onSelect: () => selection.toggle(pinId, menuProject.id, target.title),
+        onSelect: () => selection.toggle(pinId, menuProject.id),
       },
       {
         id: 'rename',
@@ -722,15 +722,6 @@ export function ConversationsView({
           : tr('归档会话…', 'Archive conversation…'),
         icon: menuIcon(target.archived ? 'undo' : 'archive'),
         onSelect: () => setManagement({ target, choice: 'archive' }),
-      },
-    ]);
-    menuGroups.push([
-      {
-        id: 'delete',
-        label: tr('删除会话…', 'Delete conversation…'),
-        icon: menuIcon('trash'),
-        danger: true,
-        onSelect: () => setManagement({ target, choice: 'delete' }),
       },
     ]);
   }
@@ -861,8 +852,6 @@ export function ConversationsView({
         [
           { id: 'archived', label: tr('已归档的会话', 'Archived conversations'), icon: <Icon name="archive" size={16} />,
             onSelect: () => { window.location.hash = href({ project: project.id, view: 'system', item: 'archive' }); } },
-          { id: 'trash', label: tr('回收站', 'Trash'), icon: <Icon name="trash" size={16} />,
-            onSelect: () => { window.location.hash = href({ project: project.id, view: 'system', item: 'trash' }); } },
         ],
       ],
       footer: nativeMenuHint(),
@@ -873,7 +862,6 @@ export function ConversationsView({
   );
   useOnChange(trashCounts.reload, [managementTick]);
   const archivedCount = trashCounts.data?.archived ?? 0;
-  const deletedCount = trashCounts.data?.deleted ?? 0;
   return (
     <div className="page chat-page">
       <h1 className="sr">{tr('会话', 'Conversations')}</h1>
@@ -1190,7 +1178,7 @@ export function ConversationsView({
             ) : null}
             </ProjectFolder>
             ))}
-            <nav className="chat-list-shelf" aria-label={tr('归档与回收站', 'Archive and trash')}>
+            <nav className="chat-list-shelf" aria-label={tr('归档', 'Archive')}>
               <a
                 href={href({ project: project.id, view: 'system', item: 'archive' })}
                 title={tr('{0} 的已归档会话', 'Archived conversations in {0}', { 0: project.name })}
@@ -1198,14 +1186,6 @@ export function ConversationsView({
                 <Icon name="archive" size={14} />
                 {tr('已归档', 'Archived')}
                 {archivedCount ? <b>{archivedCount}</b> : null}
-              </a>
-              <a
-                href={href({ project: project.id, view: 'system', item: 'trash' })}
-                title={tr('{0} 的回收站', 'Trash in {0}', { 0: project.name })}
-              >
-                <Icon name="trash" size={14} />
-                {tr('回收站', 'Trash')}
-                {deletedCount ? <b>{deletedCount}</b> : null}
               </a>
             </nav>
           </div>

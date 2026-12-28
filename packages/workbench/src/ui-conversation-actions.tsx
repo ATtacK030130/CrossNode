@@ -23,7 +23,7 @@ export interface ConversationActionTarget {
   title: string;
   archived?: boolean;
 }
-export type ConversationActionChoice = 'rename' | 'archive' | 'delete';
+export type ConversationActionChoice = 'rename' | 'archive';
 type Conversation = Data<'conversations.get'>;
 
 export function ConversationActionDialog({ target, choice, onChanged, onClose }: {
@@ -39,7 +39,8 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
   const hasBoundWorktree =
     !!checkoutId &&
     checkoutId !== 'primary' &&
-    (choice === 'delete' || (choice === 'archive' && !archived));
+    choice === 'archive' &&
+    !archived;
   const nameInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (choice === 'rename') {
@@ -54,7 +55,7 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
   const validName = name.length > 0 && name.length <= 200 && !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(name);
   const relevant = saved.filter((intent) => {
     const params = intent.params as { conversation_id?: string };
-    return ['conversations.delete', 'conversations.update', 'conversations.archive'].includes(intent.method)
+    return ['conversations.update', 'conversations.archive'].includes(intent.method)
       && params.conversation_id === conversationId;
   });
   const unresolved = relevant.filter((intent) => intent.error);
@@ -79,20 +80,16 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
     try {
       const result = await action.run(choice, async () => {
         const chat = await read('conversations.get', { conversation_id: conversationId });
-        if (chat.deleted && choice !== 'delete') throw new ApiError('CONVERSATION_DELETED', tr("会话已被删除。", "This conversation was deleted."), null, false);
+        if (chat.deleted) throw new ApiError('CONVERSATION_DELETED', tr("会话已被删除。", "This conversation was deleted."), null, false);
         if (choice === 'rename') return mutate('conversations.update',
           { conversation_id: chat.id, expected_revision: chat.revision, title: name }, tr("重命名会话", "Rename conversation"), { project_id: chat.project_id });
-        if (chat.deleted) return chat;
-        if (choice === 'archive')
-          return mutate('conversations.archive', {
-            conversation_id: chat.id,
-            expected_revision: chat.revision,
-            archived: !archived,
-          }, archived ? tr("取消归档", "Unarchive conversation") : tr("归档会话", "Archive conversation"), {
-            project_id: chat.project_id,
-          });
-        return mutate('conversations.delete', { conversation_id: chat.id, expected_revision: chat.revision },
-          tr("移入回收站", "Move to trash"), { project_id: chat.project_id });
+        return mutate('conversations.archive', {
+          conversation_id: chat.id,
+          expected_revision: chat.revision,
+          archived: !archived,
+        }, archived ? tr("取消归档", "Unarchive conversation") : tr("归档会话", "Archive conversation"), {
+          project_id: chat.project_id,
+        });
       });
       if (result) {
         if (
@@ -120,17 +117,13 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
           });
           finish(
             result,
-            result.deleted
-              ? cleaned
-                ? tr('已移入回收站并清理工作树', 'Moved to trash and removed worktree')
-                : tr('已移入回收站', 'Moved to trash')
-              : cleaned
-                ? tr('会话已归档并清理工作树', 'Conversation archived and worktree removed')
-                : tr('会话已归档', 'Conversation archived'),
+            cleaned
+              ? tr('会话已归档并清理工作树', 'Conversation archived and worktree removed')
+              : tr('会话已归档', 'Conversation archived'),
           );
           return;
         }
-        finish(result, choice === 'rename' ? tr("会话已重命名", "Conversation renamed") : result.deleted ? tr("已移入回收站", "Moved to trash") : archived ? tr("会话已恢复", "Conversation restored") : tr("会话已归档", "Conversation archived"));
+        finish(result, choice === 'rename' ? tr("会话已重命名", "Conversation renamed") : archived ? tr("会话已恢复", "Conversation restored") : tr("会话已归档", "Conversation archived"));
       }
     } finally { working.current = false; }
   };
@@ -143,21 +136,19 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
       finish(result as Conversation, tr("操作结果已确认", "Operation outcome confirmed"));
     } finally { working.current = false; }
   };
-  const label = choice === 'rename' ? tr("重命名", "Rename") : choice === 'delete' ? tr("删除会话", "Delete conversation") : archived ? tr("取消归档", "Unarchive conversation") : tr("归档会话", "Archive conversation");
-  return <Dialog open title={choice === 'delete' ? tr("移入回收站？", "Move to trash?") : label} onClose={close} onSubmit={() => void confirm()} footer={<>
+  const label = choice === 'rename' ? tr("重命名", "Rename") : archived ? tr("取消归档", "Unarchive conversation") : tr("归档会话", "Archive conversation");
+  return <Dialog open title={label} onClose={close} onSubmit={() => void confirm()} footer={<>
     <Button disabled={busy} onClick={close}>{tr("取消", "Cancel")}</Button>
-    <Button variant="primary" className={choice === 'delete' ? 'conversation-confirm-delete' : undefined}
+    <Button variant="primary"
       disabled={busy || !!unresolved.length || !!action.error?.uncertain || (choice === 'rename' && !validName)}
-      busy={busy} onClick={() => void confirm()}>{choice === 'rename' ? tr("保存", "Save") : choice === 'delete' ? tr("移入回收站", "Move to trash") : label}</Button>
+      busy={busy} onClick={() => void confirm()}>{choice === 'rename' ? tr("保存", "Save") : label}</Button>
   </>}>
     {choice === 'rename' ? <Field label={tr("会话名称", "Conversation name")}>
       <input ref={nameInput} className="input" autoFocus value={draft} maxLength={200} disabled={busy}
         onFocus={event => event.currentTarget.select()} onChange={event => setDraft(event.target.value)} />
     </Field> : <>
       <p className="conversation-action-target">{target.title || tr("新会话", "New conversation")}</p>
-      <p>{choice === 'delete'
-        ? tr("可在回收站中恢复。正在进行的回复会停止，消息和执行记录都会保留。", "You can restore it from Trash. Active replies will stop; messages and execution records are kept.")
-        : archived ? tr("恢复后可以继续对话。", "Restore to continue the conversation.") : tr("会话将收进归档列表，之后可以恢复。", "The conversation will be archived and can be restored later.")}</p>
+      <p>{archived ? tr("恢复后可以继续对话。", "Restore to continue the conversation.") : tr("会话将收进归档列表，之后可以恢复。", "The conversation will be archived and can be restored later.")}</p>
       {hasBoundWorktree ? (
         <label className="nc-worktree-row" style={{ marginTop: 10 }}>
           <input
@@ -184,7 +175,7 @@ export function ConversationActionDialog({ target, choice, onChanged, onClose }:
       {unresolved.map((intent) => <Button key={intent.requestId} small disabled={busy}
         busy={action.busy === 'reconcile'} onClick={() => void reconcile(intent)}>{tr("按原请求核对", "Check original request")}</Button>)}
     </Notice> : null}
-    {choice !== 'delete' && action.error?.code === 'CONVERSATION_BUSY' ? <Notice tone="wait" title={tr("会话正在使用中", "Conversation in use")}>
+    {action.error?.code === 'CONVERSATION_BUSY' ? <Notice tone="wait" title={tr("会话正在使用中", "Conversation in use")}>
       {tr("请先停止正在进行的回复，或处理尚未确认的结果。", "Stop the current reply or resolve unconfirmed outcomes first.")}</Notice> : action.error?.code === 'VERSION_CONFLICT' ? <Notice tone="wait" title={tr("会话刚有更新", "Conversation updated")}>
       {tr("请确认后再操作一次。", "Review the update and try again.")}</Notice> : <ErrorNote error={action.error} />}
   </Dialog>;

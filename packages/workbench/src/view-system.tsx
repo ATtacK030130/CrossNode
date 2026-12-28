@@ -141,7 +141,7 @@ const sections: Array<{ id: SettingsSection; label: string }> = liveMessages(() 
   { id: 'preferences', label: t('偏好设置', 'Preferences') },
   { id: 'mobile', label: t('手机访问', 'Mobile access') },
   { id: 'animations', label: t('角色与动画', 'Characters & animations') },
-  { id: 'archive', label: t('归档与回收站', 'Archive & Trash') },
+  { id: 'archive', label: t('归档', 'Archive') },
   { id: 'data', label: t('数据与备份', 'Data & backups') },
   { id: 'help', label: t('帮助与诊断', 'Help & diagnostics') },
   { id: 'updates', label: t('关于与更新', 'About & updates') },
@@ -204,7 +204,7 @@ function ArchiveSection({ tab }: { tab: ArchiveTab }) {
       <div className="settings-card">
         <div className="settings-card-body">
           <p className="settings-hint">
-            {t('选择项目后可查看它的已归档和已删除会话。', 'Select a project to see its archived and deleted conversations.')}
+            {t('选择项目后可查看它的已归档会话。', 'Select a project to see its archived conversations.')}
           </p>
         </div>
       </div>

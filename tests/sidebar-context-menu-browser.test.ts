@@ -111,8 +111,8 @@ test('Sidebar and split pane menus: one menu per object, Shift for the browser, 
   await menu.getByRole('menuitem', { name: '上移项目' }).click();
   assert.deepEqual(await page.locator('.chat-folder-name').allInnerTexts(), ['Beta', 'Alpha', 'Gamma']);
 
-  // Conversation rows: open, copy, arrange, then deleting on its own; in every folder.
-  const rowItems = [['在分屏中打开', '执行记录'], ['复制名称', '复制会话链接'], ['置顶会话', '选择', '重命名…', '归档会话…'], ['删除会话…']];
+  // Conversation rows: open, copy, arrange; in every folder. Deleting is on the archive page only.
+  const rowItems = [['在分屏中打开', '执行记录'], ['复制名称', '复制会话链接'], ['置顶会话', '选择', '重命名…', '归档会话…']];
   for (const id of ['chat-b1', 'chat-a2']) {
     const row = page.locator(`[data-row-id="${id}"]`);
     await row.locator('[role="treeitem"]').click({ button: 'right' });
@@ -141,9 +141,20 @@ test('Sidebar and split pane menus: one menu per object, Shift for the browser, 
     const spot = page.locator(blank).first();
     await spot.dispatchEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 40, clientY: 40 });
     assert.equal(await listMenu.getByRole('menuitem', { name: '排序方式' }).count(), 1, blank);
+    assert.equal(await listMenu.getByRole('menuitem', { name: '回收站' }).count(), 0, blank);
     assert.match(await listMenu.innerText(), /Shift \+ 右键/);
     await dismiss();
   }
+
+  assert.deepEqual(await page.locator('.chat-list-shelf a').allInnerTexts(), ['已归档']);
+
+  // Picking several conversations offers archiving, not deleting.
+  await page.locator('[data-row-id="chat-a2"] [role="treeitem"]').click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: '选择', exact: true }).click();
+  const bulk = page.getByRole('toolbar', { name: '批量操作' });
+  assert.deepEqual(await bulk.getByRole('button').allInnerTexts(), ['归档']);
+  await page.keyboard.press('Escape');
+  await bulk.waitFor({ state: 'detached' });
 
   // Split panes: the header's menu, only while the workspace is split.
   await page.locator('.solo-chat-header .pane-name').first().click({ button: 'right' });

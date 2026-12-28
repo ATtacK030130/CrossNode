@@ -49,6 +49,12 @@ test(
               case 'system.preferences.set':
                 data = { locale: req.params.locale ?? 'zh-CN', notify_mode: req.params.notify_mode ?? 'background', last_project_id: 'work' };
                 break;
+              case 'background_tasks.list':
+                data = { tasks: [] };
+                break;
+              case 'system.fonts.list':
+                data = { fonts: [], source: 'unavailable' };
+                break;
               case 'conversations.unread_counts':
                 data = [];
                 break;
@@ -161,7 +167,7 @@ test(
       });
     });
 
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, locale: 'zh-CN' });
     page.setDefaultTimeout(8000);
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -191,8 +197,8 @@ test(
       await page.screenshot({ path: path.join(screenshotDir, 'settings-2-animations-light.png') });
     }
 
-    // 3. Archive & Trash (Archived empty + Trash populated)
-    await page.getByRole('link', { name: '归档与回收站', exact: true }).click();
+    // 3. Archive (empty; chats deleted earlier keep their Trash tab)
+    await page.locator('.settings-tabs').getByRole('link', { name: '归档', exact: true }).click();
     await page.getByText('还没有归档会话', { exact: true }).waitFor();
     if (screenshotDir) {
       await page.screenshot({ path: path.join(screenshotDir, 'settings-3a-archive-empty-light.png') });
