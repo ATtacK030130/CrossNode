@@ -3,6 +3,7 @@ import { t as agentT, useLocale } from './lib-i18n.ts';
 import { mutate, read, toApiError, type ApiError, type Data, type Params } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { credentialReason, providerLabel } from './lib-labels.ts';
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import { toast } from './lib-store.ts';
 import type { NodeRecord } from './lib-types.ts';
 import { Button, Dialog, ErrorNote, Field, Notice, Pill, useAction } from './ui-kit.tsx';
@@ -501,6 +502,7 @@ export function NodeShareImportDialog({
   onImported: () => void;
 }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
   const [sourceMode, setSourceMode] = useState<ImportSourceMode>('paste');
   const [raw, setRaw] = useState('');
   const [fileName, setFileName] = useState<string | null>(null);
@@ -1536,7 +1538,7 @@ export function NodeShareImportDialog({
                                 className="input mono"
                                 value={privateKeyFile}
                                 onChange={(e) => setPrivateKeyFile(e.target.value)}
-                                placeholder="C:\\Users\\me\\.ssh\\id_ed25519"
+                                placeholder={localPaths.sshPrivateKey}
                               />
                             </Field>
                             <Field

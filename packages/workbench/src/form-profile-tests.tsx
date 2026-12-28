@@ -26,6 +26,7 @@ import type { NodeRecord, Profile } from "./lib-types.ts";
 import { describeAgentInstallation, recommendAgentInstallations } from "./lib-agent-installations.ts";
 import './styles-agent-installations.css';
 import { isAbsolutePath, lines } from "./ui-forms.tsx";
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import { Button, Notice, Pill } from "./ui-kit.tsx";
 import { Icon } from "./ui-icons.tsx";
 import { Select } from './ui-select.tsx';
@@ -111,6 +112,8 @@ export function LocalDiscovery({
   knownProfiles?: readonly Profile[];
 }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
+  const remoteExampleDir = remotePlatform === 'windows' ? examplePaths('win32').agentInstallDir : '/home/dev/agents';
   const feature = useFeature('local_agent_discovery');
   const jobsFeature = useFeature('agent_discovery_jobs');
   const [job, setJob] = useState<DiscoveryJob<Discovery> | null>(null);
@@ -434,8 +437,8 @@ export function LocalDiscovery({
             onChange={(e) => setDirectories(e.target.value)}
             placeholder={
               remote
-                ? agentT("每行一个服务器目录，例如 /home/dev/agents", "One server directory per line, e.g. /home/dev/agents")
-                : agentT("每行一个安装目录，例如 D:\\Tools\\agents", "One installation directory per line, e.g. D:\\Tools\\agents")
+                ? agentT(`每行一个服务器目录，例如 ${remoteExampleDir}`, `One server directory per line, e.g. ${remoteExampleDir}`)
+                : agentT(`每行一个安装目录，例如 ${localPaths.agentInstallDir}`, `One installation directory per line, e.g. ${localPaths.agentInstallDir}`)
             }
             aria-label={agentT("补充安装目录", "Additional installation directories")}
             disabled={disabled}

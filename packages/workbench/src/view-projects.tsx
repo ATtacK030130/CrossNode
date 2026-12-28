@@ -2,6 +2,7 @@ import { useLocale, t } from './lib-i18n.ts';
 import { useState } from 'react';
 import { mutate, newId, read } from './lib-api.ts';
 import { useFeature } from './lib-caps.ts';
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import type { Project } from './lib-types.ts';
 import { isAbsolutePath } from './ui-forms.tsx';
 import { Pebble } from './ui-avatar.tsx';
@@ -91,6 +92,7 @@ export function ProjectsView() {
 
 function OpenProjectDialog({ onClose, onDone }: { onClose: () => void; onDone: (id: string) => void }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
   const [projectId] = useState(() => newId('project'));
   const [root, setRoot] = useState('');
   const [name, setName] = useState('');
@@ -114,7 +116,7 @@ function OpenProjectDialog({ onClose, onDone }: { onClose: () => void; onDone: (
   </>}>
     <div className="stack">
       <Field label={t("项目文件夹", "Project folder")} error={root.trim() && !absolute ? t("请输入文件夹的完整路径", "Enter the full folder path") : undefined}>
-        <input className="input mono" value={root} onChange={event => setRoot(event.target.value)} placeholder="D:\Projects\my-project" autoFocus disabled={!!action.busy || !!action.error?.uncertain} />
+        <input className="input mono" value={root} onChange={event => setRoot(event.target.value)} placeholder={localPaths.projectFolder} autoFocus disabled={!!action.busy || !!action.error?.uncertain} />
       </Field>
       {picker.flag === true && <Button className="project-folder-browse" icon="search" busy={action.busy === 'browse'} disabled={!!action.busy || !!action.error?.uncertain} onClick={() => void browse()}>{t("选择文件夹", "Choose folder")}</Button>}
       <Field label={t("项目名称（可选）", "Project name (optional)")}>
