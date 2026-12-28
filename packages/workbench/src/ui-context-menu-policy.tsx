@@ -1,7 +1,43 @@
 import { useEffect } from 'react';
 import { useEventCallback } from './lib-store.ts';
-import { selectionAt, useContextMenuState, wantsNativeMenu, isEditableTarget, isContextMenuClaimed } from './ui-context-menu.tsx';
+import { selectionAt, useContextMenuState, wantsNativeMenu, isEditableTarget, isContextMenuClaimed, isMac } from './ui-context-menu.tsx';
 import { linkMenu, selectionMenu } from './ui-menu-items.tsx';
+
+/**
+ * On a Mac, a right-click selects the word under the pointer just before `contextmenu`, so every
+ * menu would open as the selected text's. Preventing `mousedown` does not stop that; cancelling
+ * `selectstart` does. Text fields, the terminal and the browser's own menu keep the selection.
+ */
+function useNoWordSelectionOnMenuPress() {
+  useEffect(() => {
+    if (!isMac) return;
+    let press: MouseEvent | null = null;
+    const onMouseDown = (event: MouseEvent) => {
+      const opensMenu = event.button === 2 || (event.button === 0 && event.ctrlKey);
+      const keepsSelection = wantsNativeMenu(event) || isEditableTarget(event.target)
+        || (event.target instanceof Element && !!event.target.closest('.xterm'));
+      press = opensMenu && !keepsSelection ? event : null;
+    };
+    const onSelectStart = (event: Event) => {
+      if (!press) return;
+      event.preventDefault();
+      // The cancelled selection would have replaced an older one elsewhere on the page.
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && !selectionAt(press.clientX, press.clientY)) selection.removeAllRanges();
+    };
+    const onPressDone = () => { press = null; };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('selectstart', onSelectStart, true);
+    window.addEventListener('contextmenu', onPressDone, true);
+    window.addEventListener('mouseup', onPressDone, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('selectstart', onSelectStart, true);
+      window.removeEventListener('contextmenu', onPressDone, true);
+      window.removeEventListener('mouseup', onPressDone, true);
+    };
+  }, []);
+}
 
 /**
  * What a right-click does where no region has a menu of its own. The browser's menu belongs to
@@ -10,6 +46,7 @@ import { linkMenu, selectionMenu } from './ui-menu-items.tsx';
  */
 export function ContextMenuPolicy() {
   const menu = useContextMenuState();
+  useNoWordSelectionOnMenuPress();
   const handle = useEventCallback((event: MouseEvent) => {
     if (isContextMenuClaimed(event) || wantsNativeMenu(event) || isEditableTarget(event.target)) return;
     event.preventDefault();

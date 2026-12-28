@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -63,9 +63,7 @@ async function app() {
   return (extension: string) => bundle.outputFiles.find(file => file.path.endsWith(extension))!.contents;
 }
 
-test('right-click policy: one menu per target, the browser menu only for text fields and Shift', { timeout: 60000 }, async t => {
-  const browser = await testBrowser(t);
-  if (!browser) return;
+async function serve(t: TestContext) {
   const file = await app();
   const server = createServer((request, response) => {
     if (request.url === '/app.js') return void response.setHeader('Content-Type', 'text/javascript').end(file('.js'));
@@ -74,7 +72,81 @@ test('right-click policy: one menu per target, the browser menu only for text fi
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
-  const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  return 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+}
+
+/**
+ * What WebKit and Chrome do on a Mac: after `mousedown`, prevented or not, a right-click outside the
+ * selection selects the word under it, unless `selectstart` is cancelled; `contextmenu` follows.
+ * Other systems send `contextmenu` after `mouseup`, so that is where the word is selected here.
+ */
+function emulateMacWordSelection() {
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+  window.addEventListener('mouseup', event => {
+    if (event.button !== 2 && !(event.button === 0 && event.ctrlKey)) return;
+    const { clientX: x, clientY: y } = event;
+    const selection = getSelection()!;
+    if (!selection.isCollapsed && Array.from(selection.getRangeAt(0).getClientRects()).some(rect =>
+      x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom)) return;
+    const caret = document.caretRangeFromPoint(x, y);
+    if (caret?.startContainer.nodeType !== Node.TEXT_NODE) return;
+    if (!event.target!.dispatchEvent(new Event('selectstart', { bubbles: true, cancelable: true }))) return;
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    selection.modify('move', 'backward', 'word');
+    selection.modify('extend', 'forward', 'word');
+  }, true);
+}
+
+test('on a Mac, a right-click opens the menu of what is under it without selecting a word', { timeout: 60000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  const url = await serve(t);
+  for (const release of [false, true]) {
+    const page: Page = await browser.newPage({ viewport: { width: 900, height: 700 } });
+    if (process.platform !== 'darwin') await page.addInitScript(emulateMacWordSelection);
+    if (release) await page.addInitScript(bridge);
+    await page.goto(url);
+    await page.locator('#region').waitFor();
+    const name = release ? 'release build: ' : 'normal build: ';
+    const selected = () => page.evaluate(() => String(getSelection()));
+    const select = (selector: string) => page.evaluate(value => getSelection()!.selectAllChildren(document.querySelector(value)!), selector);
+    /** Clicks on the first word and reports our menu's name and the selected text. */
+    const press = async (selector: string, options: { button?: 'left' | 'right'; modifiers?: ('Shift' | 'Control')[] } = {}) => {
+      await page.keyboard.press('Escape');
+      await page.locator(selector).click({ button: 'right', position: { x: 12, y: 10 }, ...options });
+      await page.waitForTimeout(60);
+      const menu = page.locator('.context-menu');
+      return { ours: await menu.count() ? await menu.first().getAttribute('aria-label') : null, text: await selected() };
+    };
+    const reply = '#log .reply p';
+    assert.deepEqual(await press(reply), { ours: 'Reply', text: '' }, name + 'message');
+    assert.deepEqual(await press('#plain'), { ours: null, text: '' }, name + 'plain text');
+    assert.deepEqual(await press('#log a'), { ours: '链接', text: '' }, name + 'link');
+    assert.equal((await press('#plain', { button: 'left', modifiers: ['Control'] })).text, '', name + 'Ctrl + click');
+
+    await select('#plain');
+    assert.deepEqual(await press(reply), { ours: 'Reply', text: '' }, name + 'an older selection elsewhere goes away');
+    await select(reply);
+    const kept = await selected();
+    assert.deepEqual(await press(reply), { ours: '选中文字', text: kept }, name + 'selected text under the pointer stays');
+
+    // Only the press that opens a menu is affected.
+    await page.keyboard.press('Escape');
+    await page.locator('#plain').dblclick({ position: { x: 12, y: 10 } });
+    assert.equal((await selected()).trim(), 'Nothing', name + 'a double-click still selects');
+    if (!release) {
+      await page.evaluate(() => getSelection()!.removeAllRanges());
+      assert.notEqual((await press(reply, { modifiers: ['Shift'] })).text, '', name + 'the browser menu keeps its selection');
+    }
+    await page.close();
+  }
+});
+
+test('right-click policy: one menu per target, the browser menu only for text fields and Shift', { timeout: 60000 }, async t => {
+  const browser = await testBrowser(t);
+  if (!browser) return;
+  const url = await serve(t);
 
   for (const release of [false, true]) {
     const page: Page = await browser.newPage({ viewport: { width: 900, height: 700 } });

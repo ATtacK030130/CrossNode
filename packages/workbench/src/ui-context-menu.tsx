@@ -50,7 +50,7 @@ export interface ContextMenuProps {
   footer?: string;
 }
 
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** `shortcut('Mod+C')` reads `Ctrl+C`, or `⌘C` on a Mac. */
 export function shortcut(keys: string) {
