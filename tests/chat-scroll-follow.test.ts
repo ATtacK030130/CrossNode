@@ -177,13 +177,13 @@ test('an upward trackpad swipe that drifts sideways still detaches', () => {
   );
 });
 
-test('offscreen turns are skipped only where the browser supports scroll anchoring', () => {
+test('offscreen turns are skipped only where the browser supports scroll anchoring outside WebKit', () => {
   const css = fs.readFileSync(
     new URL('../packages/workbench/src/styles-chat.css', import.meta.url),
     'utf8',
   );
   const guarded =
-    /@supports \(overflow-anchor: auto\) \{\s*\.chat-turn:has\(~ \.chat-turn\) \{\s*content-visibility: auto;\s*\}\s*\}/;
+    /@supports \(overflow-anchor: auto\) and \(not \(-webkit-hyphens: none\)\) \{\s*\.chat-turn:has\(~ \.chat-turn\) \{\s*content-visibility: auto;\s*\}\s*\}/;
   assert.match(css, guarded);
   assert.doesNotMatch(css.replace(guarded, ''), /\.chat-turn[^{}]*\{[^}]*content-visibility: auto/);
 });
