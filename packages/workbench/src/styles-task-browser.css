@@ -38,6 +38,7 @@
 .task-browser-dock-bar .btn.icon:hover { color: var(--ink); }
 .task-browser-subhead { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 12px; min-height: 36px; border-bottom: 1px solid var(--line); background: var(--paper); flex: none; }
 .task-browser-subhead .btn { min-height: 26px; font-size: 12px; padding: 3px 7px; white-space: nowrap; }
+.task-browser-subhead .task-browser-add { width: 28px; min-width: 28px; height: 28px; padding: 0; flex: none; }
 .task-browser-panel[data-active-tool='side_questions'] .task-browser-panel-head { min-height: 38px; padding: 5px 10px 5px 12px; }
 .task-browser-panel-head .conversation-tool-tabs { overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-panel-head .conversation-tool-tabs::-webkit-scrollbar { display: none; }
@@ -46,14 +47,21 @@
 .task-browser-panel-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .task-browser-pills { display: flex; align-items: center; flex: 1 1 0; min-width: 0; gap: 4px; overflow-x: auto; overflow-y: clip; overscroll-behavior-x: contain; scrollbar-width: none; }
 .task-browser-pills::-webkit-scrollbar { display: none; }
-.task-browser-pill { display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 0; max-width: 240px; height: 28px; border-radius: 7px; padding-right: 4px; background: transparent; transition: background 120ms ease; }
+.task-browser-pills[data-more-before] { mask-image: linear-gradient(to right, transparent, #000 20px); }
+.task-browser-pills[data-more-after] { mask-image: linear-gradient(to left, transparent, #000 20px); }
+.task-browser-pills[data-more-before][data-more-after] { mask-image: linear-gradient(to right, transparent, #000 20px, #000 calc(100% - 20px), transparent); }
+/* Equal shares, never wider than the title needs. Below the minimum the row scrolls instead of squeezing titles away. */
+.task-browser-pill { display: inline-flex; align-items: center; flex: 1 1 0; min-width: 104px; max-width: max-content; height: 28px; border-radius: 7px; padding-right: 4px; background: transparent; transition: background 120ms ease; }
 .task-browser-pill:hover, .task-browser-pill[data-menu-open] { background: var(--hover); }
 .task-browser-pill[data-selected='true'] { background: var(--paper-3); }
 .task-browser-pill > button { border: 0; background: transparent; color: var(--ink-2); font: inherit; cursor: pointer; }
-.task-browser-pill > [role='tab'] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; padding: 4px 6px 4px 10px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
+.task-browser-pill > [role='tab'] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 216px; flex: 1 1 auto; padding: 4px 6px 4px 10px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12.5px; }
 .task-browser-tab > [role='tab'] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 1; padding: 7px 7px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
 .task-browser-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-browser-tab-origin { flex: none; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 10px var(--mono); padding: 1px 5px; border-radius: 4px; background: var(--paper-2); border: 1px solid var(--line); color: var(--ink-3); }
+/* The title comes first: an origin that no longer fits beside it wraps to a second line, which is clipped. */
+:is(.task-browser-pill, .task-browser-tab) > [role='tab']:has(> .task-browser-tab-origin) { flex-wrap: wrap; align-content: flex-start; height: 28px; padding-block: 0; }
+:is(.task-browser-pill, .task-browser-tab) > [role='tab']:has(> .task-browser-tab-origin) > .task-browser-tab-label { flex: 1 1 60px; max-width: max-content; line-height: 28px; }
 .task-browser-tab-origin[data-forward-status='forwarded'] { color: var(--ink-2); border-color: color-mix(in srgb, var(--persimmon) 38%, var(--line)); }
 .task-browser-tab-origin[data-forward-status='disconnected'] { color: var(--brick); background: var(--brick-tint); border-color: color-mix(in srgb, var(--brick) 35%, var(--line)); }
 .task-browser-pill[data-selected='true'] > [role='tab'] { color: var(--ink); font-weight: 500; }

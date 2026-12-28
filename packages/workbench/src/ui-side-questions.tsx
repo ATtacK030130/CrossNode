@@ -54,6 +54,7 @@ import {
 import { Icon } from './ui-icons.tsx';
 import { InterleavedReply } from './ui-interleaved-reply.tsx';
 import { Button, ErrorNote, Notice, useAction } from './ui-kit.tsx';
+import { TabStrip } from './ui-tab-strip.tsx';
 import {
   captureMessageSelection,
   InlineQuoteInput,
@@ -859,10 +860,9 @@ export function SideQuestionsPane({
       {!viewer ? (
         <header className="task-browser-panel-head">
           {allTabs.length ? (
-            <div
+            <TabStrip
               className="task-browser-pills"
-              role="tablist"
-              aria-label={tr('旁路提问标签页', 'Side question tabs')}
+              label={tr('旁路提问标签页', 'Side question tabs')}
             >
               {allTabs.map((tab, index) => (
                 <div
@@ -907,7 +907,7 @@ export function SideQuestionsPane({
                   </button>
                 </div>
               ))}
-            </div>
+            </TabStrip>
           ) : (
             <span className="task-browser-panel-title">
               <Icon name="sideQuestion" size={14} />

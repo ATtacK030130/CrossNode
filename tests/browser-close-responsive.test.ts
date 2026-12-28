@@ -126,6 +126,54 @@ test('pending display removal does not invent free browser capacity or close the
   assert.equal(f.closeCount(),1,'Collapsing the panel must not close the remaining underlying pages');
 });
 
+const strip=(f:{page:any})=>f.page.evaluate(()=>{
+  const row=document.querySelector('.task-browser-pills')!,view=row.getBoundingClientRect(),panel=document.querySelector('.task-browser-panel')!.getBoundingClientRect(),add=document.querySelector('.task-browser-add')!.getBoundingClientRect();
+  return{scrollLeft:row.scrollLeft,hidden:row.scrollWidth-row.clientWidth,before:row.hasAttribute('data-more-before'),after:row.hasAttribute('data-more-after'),addInside:add.width>0&&add.right<=panel.right,
+    tabs:[...row.querySelectorAll('.task-browser-pill')].map(tab=>{const box=tab.getBoundingClientRect(),label=tab.querySelector('.task-browser-tab-label')!,origin=tab.querySelector('.task-browser-tab-origin')?.getBoundingClientRect();
+      return{width:box.width,label:label.clientWidth,cut:label.scrollWidth>label.clientWidth,inView:box.left>=view.left-1&&box.right<=view.right+1,origin:!!origin&&origin.bottom<=box.bottom};})};
+});
+const long='fix(workbench): prevent macOS chat scroll from bouncing back';
+
+test('long titles share the row and never squeeze short titles away',{timeout:20000},async t=>{
+  const f=await fixture(t,5);if(!f)return;const {page}=f;
+  [long,long,long,'macOS','r'].forEach((title,index)=>{f.tabs.a[index].title=title;});
+  await page.reload();await page.locator('[data-fixture-native="A0"]').waitFor();
+  const crowded=await strip(f);t.diagnostic(JSON.stringify(crowded));
+  await fs.mkdir('.scratch/browser-tab-strip',{recursive:true});await page.locator('.task-browser-panel').screenshot({path:'.scratch/browser-tab-strip/five.png'});
+  for(const tab of crowded.tabs){assert.ok(tab.width>=103,'tab '+tab.width);assert.ok(!tab.cut||tab.label>=50,'label '+tab.label);}
+  assert.equal(crowded.tabs[3].cut,false);assert.equal(crowded.tabs[4].cut,false);assert.equal(crowded.addInside,true);
+  f.tabs.a.splice(2);Object.assign(f.tabs.a[1],{title:'Example',source:'local',preview:{kind:'terminal_local',node_label:'Local',original_port:5173,original_origin:'http://localhost:5173',forwarded:false}});
+  await page.reload();await page.locator('[data-fixture-native="A0"]').waitFor();
+  const roomy=await strip(f);
+  assert.equal(roomy.hidden,0);assert.equal(roomy.before||roomy.after,false);assert.equal(roomy.tabs[1].cut,false);
+  assert.ok(roomy.tabs[0].width>200&&roomy.tabs[0].width<=240,'a lone long title may use its full width: '+roomy.tabs[0].width);
+  assert.equal(roomy.tabs[1].origin,true,'the origin shows when there is room');
+  assert.ok(roomy.tabs[1].width<200,'a short title does not stretch: '+roomy.tabs[1].width);
+  await page.locator('.task-browser-panel').screenshot({path:'.scratch/browser-tab-strip/two.png'});
+  assert.deepEqual(f.errors,[]);
+});
+
+test('tabs that no longer fit scroll, and the selected one is brought into view',{timeout:20000},async t=>{
+  const f=await fixture(t,8);if(!f)return;const {page}=f;
+  f.tabs.a.forEach((tab,index)=>{tab.title=index%2?'Page '+index:long;});
+  Object.assign(f.tabs.a[2],{source:'local',preview:{kind:'terminal_local',node_label:'Local',original_port:5173,original_origin:'http://localhost:5173',forwarded:false}});
+  await page.reload();await page.locator('[data-fixture-native="A0"]').waitFor();
+  const start=await strip(f);t.diagnostic(JSON.stringify(start));
+  assert.ok(start.hidden>0);assert.equal(start.before,false);assert.equal(start.after,true);assert.equal(start.addInside,true);assert.equal(start.tabs[7].inView,false);
+  for(const tab of start.tabs)assert.ok(!tab.cut||tab.label>=50,'label '+tab.label);
+  assert.equal(start.tabs[2].origin,false,'the origin gives way to the title in a narrow tab');
+  await page.locator('.task-browser-pills').hover();await page.mouse.wheel(0,60);
+  await page.waitForFunction(()=>document.querySelector('.task-browser-pills')!.scrollLeft>0);
+  assert.equal((await strip(f)).before,true);
+  await page.locator('.task-browser-panel').screenshot({path:'.scratch/browser-tab-strip/eight-middle.png'});
+  await page.getByRole('tab',{selected:true}).focus();await page.keyboard.press('ArrowLeft');
+  await page.locator('[data-fixture-native="A7"]').waitFor();
+  await page.waitForFunction(()=>!document.querySelector('.task-browser-pills')!.hasAttribute('data-more-after'));
+  const end=await strip(f);assert.equal(end.tabs[7].inView,true);assert.equal(end.before,true);assert.equal(end.after,false);
+  await page.locator('.task-browser-panel').screenshot({path:'.scratch/browser-tab-strip/eight-end.png'});
+  assert.deepEqual(f.errors,[]);
+});
+
 test('closing the last active browser tab automatically collapses the tools sidebar',{timeout:15000},async t=>{
   const f=await fixture(t,1);if(!f)return;
   assert.equal(await f.page.locator('.task-browser-workspace').getAttribute('data-open'),'true');

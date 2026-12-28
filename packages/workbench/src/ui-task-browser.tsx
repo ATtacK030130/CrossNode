@@ -38,6 +38,7 @@ import { browserDockBridge, mergeBrowserRevealed, newlyReadyBrowserTabs, useBrow
 import { lazyView } from './ui-lazy-view.tsx';
 const LiveBrowser = lazyView(async () => ({ default: (await import('./ui-browser-live.tsx')).LiveBrowser }));
 const TerminalPane = lazyView(async () => ({ default: (await import('./ui-terminal.tsx')).TerminalPane }));
+import { TabStrip } from './ui-tab-strip.tsx';
 import { Tip } from './ui-tip.tsx';
 import { useContextMenuState } from './ui-context-menu.tsx';
 import { copyLinkItem, fileMenu, menuIcon } from './ui-menu-items.tsx';
@@ -2105,7 +2106,7 @@ export function TaskBrowserWorkspace({
   };
 
   const fileTabStrip = fileTabs.length ? (
-    <div className={viewer ? 'task-browser-tabs' : 'task-browser-pills'} role="tablist" aria-label={tr('打开的文件', 'Open files')}>
+    <TabStrip className={viewer ? 'task-browser-tabs' : 'task-browser-pills'} label={tr('打开的文件', 'Open files')}>
       {fileTabs.map((tab, index) => (
         <div key={tab.path} className={viewer ? 'task-browser-tab' : 'task-browser-pill'} data-selected={currentFile?.path === tab.path}
           onContextMenu={(event) => {
@@ -2136,11 +2137,11 @@ export function TaskBrowserWorkspace({
           </button>
         </div>
       ))}
-    </div>
+    </TabStrip>
   ) : null;
 
   const browserTabStrip = activeTabs.length || pendingOpens.length ? (
-    <div className={viewer ? 'task-browser-tabs' : 'task-browser-pills'} role="tablist" aria-label={tr('浏览器标签页', 'Browser tabs')}>
+    <TabStrip className={viewer ? 'task-browser-tabs' : 'task-browser-pills'} label={tr('浏览器标签页', 'Browser tabs')}>
       {pendingOpens.map((entry) => (
         <div key={entry.id} className={`${viewer ? 'task-browser-tab' : 'task-browser-pill'} task-browser-pill-pending`}
           data-selected={selected === entry.id} data-pending-open={entry.id} data-pending-status={entry.status}>
@@ -2222,7 +2223,7 @@ export function TaskBrowserWorkspace({
           </div>
         );
       })}
-    </div>
+    </TabStrip>
   ) : null;
 
   const panel = <>
@@ -2287,7 +2288,8 @@ export function TaskBrowserWorkspace({
           ) : !viewer && tool === 'browser' ? (
             <div className="task-browser-subhead">
               {browserTabStrip ?? <span className="task-browser-panel-title"><Icon name="globe" size={14} /><span>Browser</span></span>}
-              <Button small variant="quiet" icon="plus" disabled={!!busy || (!projectLogin && activeCount >= 8)}
+              <Button small variant="quiet" icon="plus" iconOnly className="task-browser-add" title={tr('新标签', 'New tab')}
+                disabled={!!busy || (!projectLogin && activeCount >= 8)}
                 onClick={() => setAdding((value) => !value)}>{tr("新标签", "New tab")}</Button>
             </div>
           ) : null}
