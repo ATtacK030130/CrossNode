@@ -120,6 +120,32 @@ test('right-click policy: one menu per target, the browser menu only for text fi
     assert.equal(await page.evaluate(() => (window as any).__quoted), true);
     await select('#plain');
     assert.equal((await probe('#plain')).ours, '选中文字', name + 'selection anywhere');
+
+    // On macOS, right-click mousedown on non-editable text is prevented so WebKit does not
+    // auto-select the word under the cursor, while editable fields and Shift+right-click (dev) stay native.
+    const mouseDownCheck = await page.evaluate((isRelease) => {
+      Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+      const fire = (selector: string, init: MouseEventInit) => {
+        const el = document.querySelector(selector)!;
+        const event = new MouseEvent('mousedown', { bubbles: true, cancelable: true, ...init });
+        el.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      return {
+        plainRight: fire('#plain', { button: 2 }),
+        plainCtrlLeft: fire('#plain', { button: 0, ctrlKey: true }),
+        plainLeft: fire('#plain', { button: 0 }),
+        fieldRight: fire('#field', { button: 2 }),
+        shiftRight: fire('#plain', { button: 2, shiftKey: true }),
+        isRelease,
+      };
+    }, release);
+    assert.equal(mouseDownCheck.plainRight, true, name + 'macOS right-click mousedown prevented on plain text');
+    assert.equal(mouseDownCheck.plainCtrlLeft, true, name + 'macOS Ctrl+left-click mousedown prevented on plain text');
+    assert.equal(mouseDownCheck.plainLeft, false, name + 'normal left-click mousedown untouched');
+    assert.equal(mouseDownCheck.fieldRight, false, name + 'editable text field right-click mousedown untouched');
+    assert.equal(mouseDownCheck.shiftRight, release, name + 'Shift+right-click mousedown follows native-menu policy');
+
     assert.deepEqual(errors, []);
     await page.close();
   }
