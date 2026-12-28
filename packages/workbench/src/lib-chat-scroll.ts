@@ -136,7 +136,8 @@ export function resolveChatWheel(
     event.metaKey ||
     event.shiftKey ||
     event.deltaY === 0 ||
-    Math.abs(event.deltaX ?? 0) > Math.abs(event.deltaY)
+    // Trackpad swipes drift sideways; only a clearly horizontal one is not a vertical scroll.
+    Math.abs(event.deltaX ?? 0) > Math.abs(event.deltaY) * 1.5
   ) {
     return stayAtBottom;
   }

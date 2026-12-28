@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   resolveChatScroll,
   resolveChatWheel,
@@ -163,6 +164,28 @@ test('wheel guards ignore non-scrollable views, zoom modifiers, and horizontal s
     ),
     true,
   );
+});
+
+test('an upward trackpad swipe that drifts sideways still detaches', () => {
+  assert.equal(
+    resolveChatWheel(
+      { scrollTop: 1200, scrollHeight: 2000, clientHeight: 800 },
+      { deltaY: -3, deltaX: 4, ctrlKey: false, metaKey: false },
+      true,
+    ),
+    false,
+  );
+});
+
+test('offscreen turns are skipped only where the browser supports scroll anchoring', () => {
+  const css = fs.readFileSync(
+    new URL('../packages/workbench/src/styles-chat.css', import.meta.url),
+    'utf8',
+  );
+  const guarded =
+    /@supports \(overflow-anchor: auto\) \{\s*\.chat-turn:has\(~ \.chat-turn\) \{\s*content-visibility: auto;\s*\}\s*\}/;
+  assert.match(css, guarded);
+  assert.doesNotMatch(css.replace(guarded, ''), /\.chat-turn[^{}]*\{[^}]*content-visibility: auto/);
 });
 
 test('native scroll-anchor compensation above viewport does not falsely re-attach stayAtBottom', () => {

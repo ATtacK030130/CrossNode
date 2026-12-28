@@ -144,8 +144,12 @@
 .chat-turn {
   contain-intrinsic-size: auto 240px;
 }
-.chat-turn:has(~ .chat-turn) {
-  content-visibility: auto;
+/* Only with scroll anchoring: without it (WebKit), a turn above the viewport that lays out at
+ * its real height pushes the reader back down while they scroll up. */
+@supports (overflow-anchor: auto) {
+  .chat-turn:has(~ .chat-turn) {
+    content-visibility: auto;
+  }
 }
 .msg-user {
   container: msg-user / inline-size;
