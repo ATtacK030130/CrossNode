@@ -4,6 +4,7 @@ import { href, useResource } from './lib-hooks.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { t } from './lib-i18n.ts';
 import { mobileQr } from './lib-mobile-qr.ts';
+import { examplePaths } from './lib-platform-paths.ts';
 import { toast } from './lib-store.ts';
 import { Button, Field, ErrorNote, Loading, useAction } from './ui-kit.tsx';
 import { useApp } from './view-shell.tsx';
@@ -37,6 +38,9 @@ export function MobileSettings() {
     );
   const { enabled, ...saved } = info.config;
   const config = { ...saved, ...edits };
+  const relayPlatform =
+    nodes.data?.find((node) => node.id === config.node_id)?.remote_platform ?? 'linux';
+  const relayPaths = examplePaths(relayPlatform);
   const patch = (change: Params<'mobile.configure'>) => setEdits((old) => ({ ...old, ...change }));
   const apply = () =>
     action.run('apply', async () => {
@@ -150,7 +154,7 @@ export function MobileSettings() {
                   <Field label={t('服务器证书路径', 'Certificate path on server')}>
                     <input
                       className="input"
-                      placeholder="/etc/certs/fullchain.pem"
+                      placeholder={relayPaths.tlsCertFile}
                       value={config.tls_cert_path}
                       onChange={(e) => patch({ tls_cert_path: e.target.value })}
                     />
@@ -158,7 +162,7 @@ export function MobileSettings() {
                   <Field label={t('服务器私钥路径', 'Key path on server')}>
                     <input
                       className="input"
-                      placeholder="/etc/certs/privkey.pem"
+                      placeholder={relayPaths.tlsKeyFile}
                       value={config.tls_key_path}
                       onChange={(e) => patch({ tls_key_path: e.target.value })}
                     />

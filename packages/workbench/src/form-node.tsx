@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { t as agentT, useLocale } from './lib-i18n.ts';
 import { ID_PATTERN, read, toApiError } from './lib-api.ts';
 import { localizeBackendErrorMessage } from './lib-labels.ts';
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import type { NodeRecord } from './lib-types.ts';
 import { Button, Field } from './ui-kit.tsx';
 import { Select } from './ui-select.tsx';
@@ -146,6 +147,7 @@ export function NodeFields({
   idLocked?: boolean;
 }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probeHint, setProbeHint] = useState<string | null>(null);
@@ -252,7 +254,7 @@ export function NodeFields({
           </div>
         </Field>
         <Field label={agentT("私钥文件（本机路径，可选）", "Private key file (local path, optional)")} hint={agentT("只保存路径引用；留空则用密码认证。密码或口令在连接时提供，可选择在此电脑加密保存", "Only the path is stored. Leave blank for password authentication. Credentials can be encrypted on this computer when connecting.")}>
-          <input className="input mono" value={draft.private_key_file} onChange={set('private_key_file')} placeholder="C:\Users\me\.ssh\id_ed25519" />
+          <input className="input mono" value={draft.private_key_file} onChange={set('private_key_file')} placeholder={localPaths.sshPrivateKey} />
         </Field>
       </div>
       <span className="h3">{agentT("服务器上的运行路径", "Execution paths on the server")}</span>
@@ -269,7 +271,7 @@ export function NodeFields({
           <input className="input mono" value={draft.remote_node} onChange={set('remote_node')} />
         </Field>
         <Field label={agentT("Claude Code（可选）", "Claude Code (optional)")} hint={agentT("档案的可执行文件留空时继承这里", "Inherited when the profile executable is blank")}>
-          <input className="input mono" value={draft.remote_claude} onChange={set('remote_claude')} placeholder="/usr/local/bin/claude" />
+          <input className="input mono" value={draft.remote_claude} onChange={set('remote_claude')} placeholder={examplePaths(draft.remote_platform).claudeExecutable} />
         </Field>
         <Field label={agentT("Codex（可选）", "Codex (optional)")}>
           <input className="input mono" value={draft.remote_codex} onChange={set('remote_codex')} />

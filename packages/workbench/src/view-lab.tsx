@@ -13,6 +13,7 @@ import { CommandOutput } from './view-review.tsx';
 import { useApp } from './view-shell.tsx';
 import { BROWSER_STATUS, BrowserHistory } from './view-lab-browsers.tsx';
 import { Select } from './ui-select.tsx';
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import { WorktreeDialog } from './sessions/WorktreeDialog.tsx';
 import { deleteWorktree } from './sessions/worktree-delete.ts';
 
@@ -841,6 +842,7 @@ function WorktreePolicySettings({ project }: { project: Project }) {
 
 function CreateWorkspaceDialog({ project, onClose, onDone }: { project: Project; onClose: () => void; onDone: () => void }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
   const [id, setId] = useState(() => newId('wt').slice(0, 20));
   const [root, setRoot] = useState('');
   const [ref, setRef] = useState('HEAD');
@@ -881,7 +883,7 @@ function CreateWorkspaceDialog({ project, onClose, onDone }: { project: Project;
         <input className="input mono" value={id} onChange={(e) => setId(e.target.value)} />
       </Field>
       <Field label={tr("目录（可选，执行节点上的绝对路径）", "Directory (optional, absolute path on execution node)")} hint={tr("留空时自动放在项目旁边的 .crossnode-worktrees 里", "When empty, it goes under .crossnode-worktrees next to the project")}>
-        <input className="input mono" value={root} onChange={(e) => setRoot(e.target.value)} placeholder="D:\worktrees\feature-a" />
+        <input className="input mono" value={root} onChange={(e) => setRoot(e.target.value)} placeholder={localPaths.worktreeFolder} />
       </Field>
       <Field label={tr("提交或引用", "Commit or ref")} hint={tr("例如 HEAD、main、提交哈希", "For example HEAD, main, or a commit hash")}>
         <input className="input mono" value={ref} maxLength={200} onChange={(e) => setRef(e.target.value)} />

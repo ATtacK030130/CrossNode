@@ -20,6 +20,7 @@ import {
   type StartParams,
 } from './lib-onboarding.ts';
 import { toast } from './lib-store.ts';
+import { examplePaths, useLocalPlatform } from './lib-platform-paths.ts';
 import type { NodeRecord, PresenceState } from './lib-types.ts';
 import { SCENARIOS, createSimulator, type Scenario } from './onboarding-sim.ts';
 import { Pebble } from './ui-avatar.tsx';
@@ -1089,6 +1090,7 @@ function FormStage({
   secretOptional: boolean;
 }) {
   useLocale();
+  const localPaths = examplePaths(useLocalPlatform());
   const onText = (key: keyof Form) => (e: { target: { value: string } }) => set({ [key]: e.target.value } as Partial<Form>);
   const hasSecret = form.method === 'password' ? Boolean(form.password) : Boolean(form.passphrase);
   return (
@@ -1143,7 +1145,7 @@ function FormStage({
           ) : (
             <div className="ob-credential-grid">
               <Field label={agentT("私钥文件（这台电脑上的路径）", "Private key file (path on this computer)")} hint={agentT("只保存路径引用，不复制私钥内容。", "Only the path is stored; the key content is not copied.")}>
-                <input className="input mono" value={form.keyFile} onChange={onText('keyFile')} placeholder={'C:\\Users\\me\\.ssh\\id_ed25519'} spellCheck={false} />
+                <input className="input mono" value={form.keyFile} onChange={onText('keyFile')} placeholder={localPaths.sshPrivateKey} spellCheck={false} />
               </Field>
               {savedCard ?? (
                 <Field label={agentT("私钥口令（没有可留空）", "Key passphrase (leave blank if none)")}>
@@ -1177,7 +1179,7 @@ function FormStage({
         <div className="ob-stack" style={{ marginTop: 10 }}>
           {form.remotePlatform==='linux'?<p className="ob-fine">{agentT('连接成功后会读取服务器账户，供你选择 CNS 和 Agent 的执行用户。','After signing in, Crossnode lists server accounts so you can choose the user for CNS and Agents.')}</p>:null}
           <Field label={agentT("额外检测的目录（每行一个）", "Additional search directories (one per line)")} hint={agentT("如果你记得自己在其他位置装过，可以列在这里；不记得也没关系，软件会检查标准位置。", "List other known installation locations. Standard locations are checked automatically.")}>
-            <textarea className="input mono" rows={2} value={form.searchDirs} onChange={onText('searchDirs')} placeholder={form.remotePlatform === 'windows' ? 'C:/Users/username/.crossnode' : '/srv/crossnode'} spellCheck={false} />
+            <textarea className="input mono" rows={2} value={form.searchDirs} onChange={onText('searchDirs')} placeholder={examplePaths(form.remotePlatform).remoteSearchDir} spellCheck={false} />
           </Field>
         </div>
       </details>
