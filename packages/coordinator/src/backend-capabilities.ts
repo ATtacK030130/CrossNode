@@ -6,6 +6,8 @@ export function buildBackendCapabilities(options: { dashboardQuotas: boolean }) 
   const sandbox = detectSandboxCapabilities();
   return {
     api_version: '1',
+    /** OS the Host runs on; the browser may be on another machine. */
+    platform: process.platform,
     schema: apiSchema(),
     providers: allProviderCapabilities(),
     features: {

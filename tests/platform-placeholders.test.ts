@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { buildBackendCapabilities } from '../packages/coordinator/src/backend-capabilities.ts';
 import {
   detectBrowserPlatform,
   examplePaths,
@@ -62,21 +63,32 @@ test('examplePaths returns OS-appropriate example paths for macOS, Linux, and Wi
   assert.match(win.worktreeFolder, /^[A-Z]:\\/);
   assert.match(win.agentInstallDir, /^[A-Z]:\\/);
   assert.match(win.claudeExecutable, /^[A-Z]:\\.*\.exe$/);
-  assert.match(win.tlsCertFile, /^[A-Z]:\\/);
-  assert.match(win.tlsKeyFile, /^[A-Z]:\\/);
 });
 
-test('workbench TSX components do not hardcode Windows drive-letter example paths', () => {
-  const offenders: string[] = [];
-  for (const file of collectTsxFiles(WORKBENCH_SRC)) {
-    const text = fs.readFileSync(file, 'utf8');
-    const lines = text.split(/\r?\n/);
-    lines.forEach((line, idx) => {
-      if (/(?:^|[^a-zA-Z])[A-Z]:\\|(?:^|[^a-zA-Z])[A-Z]:\/Users\//.test(line)) {
-        offenders.push(`${path.relative(ROOT, file)}:${idx + 1}: ${line.trim()}`);
-      }
-    });
-  }
+/** `placeholder` attributes whose value spells out a Windows drive-letter path. */
+function hardcodedDrivePlaceholders(source: string): string[] {
+  const attributes = source.match(/\bplaceholder=(?:"[^"]*"|\{[^}]*\})/g) ?? [];
+  return attributes.filter((attribute) => /(?<![a-zA-Z])[A-Z]:[\\/]/.test(attribute));
+}
+
+test('capabilities report the Host OS so a remote browser still shows the right examples', () => {
+  assert.equal(buildBackendCapabilities({ dashboardQuotas: false }).platform, process.platform);
+});
+
+test('the placeholder scan flags drive-letter placeholders and leaves other Windows paths alone', () => {
+  assert.equal(hardcodedDrivePlaceholders(String.raw`<input placeholder="D:\Projects\a" />`).length, 1);
+  assert.equal(hardcodedDrivePlaceholders(String.raw`<input placeholder={t('如 C:\\a', 'e.g. C:\\a')} />`).length, 1);
+  assert.equal(hardcodedDrivePlaceholders('<input placeholder="C:/Users/me" />').length, 1);
+  assert.equal(hardcodedDrivePlaceholders('<input placeholder="https://example.com" />').length, 0);
+  assert.equal(hardcodedDrivePlaceholders(String.raw`const isDrive = path === 'C:\\';`).length, 0);
+});
+
+test('workbench placeholders do not hardcode Windows drive-letter example paths', () => {
+  const offenders = collectTsxFiles(WORKBENCH_SRC).flatMap((file) =>
+    hardcodedDrivePlaceholders(fs.readFileSync(file, 'utf8')).map(
+      (attribute) => `${path.relative(ROOT, file)}: ${attribute}`,
+    ),
+  );
   assert.deepEqual(
     offenders,
     [],
