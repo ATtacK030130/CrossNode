@@ -201,6 +201,12 @@
           "markdownDescription": "Enables the get_browser_dock command without any pre-configured scope."
         },
         {
+          "description": "Enables the macos_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-macos-notify",
+          "markdownDescription": "Enables the macos_notify command without any pre-configured scope."
+        },
+        {
           "description": "Enables the release_browser_view command without any pre-configured scope.",
           "type": "string",
           "const": "allow-release-browser-view",
@@ -301,6 +307,12 @@
           "type": "string",
           "const": "deny-get-browser-dock",
           "markdownDescription": "Denies the get_browser_dock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the macos_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-macos-notify",
+          "markdownDescription": "Denies the macos_notify command without any pre-configured scope."
         },
         {
           "description": "Denies the release_browser_view command without any pre-configured scope.",

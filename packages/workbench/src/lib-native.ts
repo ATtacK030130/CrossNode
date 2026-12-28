@@ -31,6 +31,8 @@ export function notifyNative(title: string, body: string): void {
       browserNotification(title, body),
     );
   if (/Mac/i.test(window.navigator.platform)) {
+    // Resolves when macOS accepted it, the user turned notifications off, or the first-launch
+    // prompt is still open. It rejects only on a system failure or in a shell without the command.
     void invoke('macos_notify', { title, body }).catch(fallback);
   } else {
     void fallback();

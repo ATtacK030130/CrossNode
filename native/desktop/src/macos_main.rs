@@ -52,16 +52,17 @@ fn owner(webview: &tauri::Webview, expected: &str) -> Result<(), Value> {
     Ok(())
 }
 #[tauri::command]
-fn macos_notify(
+async fn macos_notify(
     webview: tauri::Webview,
-    origin: tauri::State<OwnerOrigin>,
+    origin: tauri::State<'_, OwnerOrigin>,
     title: String,
     body: String,
-) -> Result<(), Value> {
+) -> Result<&'static str, Value> {
     owner(&webview, &origin.inner().0)?;
     #[cfg(target_os = "macos")]
     {
-        crate::macos_notifications::deliver_notification(&title, &body)
+        crate::macos_notifications::deliver_notification(&title, &body).await
+            .map(crate::macos_notifications::Delivery::as_str)
             .map_err(|message| json!({"code":"NOTIFICATION_UNAVAILABLE","message":message}))
     }
     #[cfg(not(target_os = "macos"))]
@@ -370,7 +371,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             });
             if !smoke {
                 #[cfg(target_os = "macos")]
-                crate::macos_notifications::install_notification_delegate(app.handle().clone());
+                crate::macos_notifications::install_notification_delegate(
+                    app.handle().clone(), shell.control.join("desktop-host.log"));
                 window.show()?;
                 if saved.is_some_and(|size| size.maximized) { window.maximize()?; }
                 window.set_focus()?;

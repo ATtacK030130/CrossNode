@@ -128,6 +128,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
           key: macos-x64-cargo-${{ hashFiles('native/**/Cargo.lock') }}
+      - name: Run native macOS unit tests
+        run: CROSSNODE_NODE="$(command -v node)" cargo test --locked --manifest-path native/desktop/Cargo.toml
       - name: Build ad-hoc signed macOS preview app (.app.zip)
         run: npm run build:macos -- --arch x64 --out "$RUNNER_TEMP/crossnode-macos"
       - uses: actions/cache/save@v4
