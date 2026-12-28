@@ -70,6 +70,12 @@
 - 空闲退休协议超时返回 `'unknown'`，不返回 `'stopped'`。
 - 停止校验遇到确定性的拒绝（平台不支持、`EACCES` 或 `EPERM`）只复查一次就失败。进程仍在或状态不确定时，按 100、250、500、1000、2000 ms 退避，轮询到调用方的截止时间，并保留原来的归属记录。
 
+### LC-11 跨机器的有效期用“剩余时长”，不比较两台机器的墙钟
+- 要求：Host 写给 worker 的控制请求和停止请求，由 Host 带上 `ttl_ms`（序列化时的剩余毫秒数），worker 用请求文件在本机的修改时间加 `ttl_ms` 得到截止时间。唯一的换算在 `packages/agent-host/src/runtime-control-deadline.ts`，新增请求不要自己写 `expires_at` 比较。
+- 反例：Host 发 `expires_at = Date.now() + 5000`，worker 用自己的 `Date.now()` 比较。两台机器只差 5.8 秒，标题、账号、MCP 状态和模型目录的读取就全部到达即过期，而且没有任何报错。
+- 兼容：旧 worker 严格校验字段，收到 `ttl_ms` 会丢弃整条请求。只有就绪帧声明了 `control_ttl` 才发送；`expires_at` 继续保留。
+- 已知边界：剩余时长从文件写到 worker 那台机器时开始算，不包含网络传输的时间。迟到的请求仍受 lease、会话和当前轮次校验约束，Host 侧到点后按 `unknown` 处理并删除请求文件。
+
 ## 3. 必须保留的防线
 
 - 退休守卫（`remote-durable-retirement.ts`）：
@@ -98,11 +104,13 @@
 | 内存只差 81 MiB，节点永远启动不了 | 内存门槛加无限重试 | 整套删除（LC-9） | `docs/CNS_MEMORY_OPTIMIZATION_REMOVAL_20261113.md` |
 | 后台命令续接到第 4 轮就停 | 固定轮数上限 | 改为由用户可见的事件终止（LC-8） | `docs/RESTRICTIONS_REVIEW.md` |
 | 委派任务 10 分钟就被终止 | 默认总时长 10 分钟 | 默认运行到完成，空闲只提醒（LC-7） | `docs/LONG_RUNNING_SESSIONS.md` |
+| Host 时钟慢 5.8 秒，所有 Claude 会话一直显示「新会话」 | worker 用本机时钟比较 Host 的 `expires_at`（`runtime-control.ts`、`runtime-interrupt.ts`） | 改传剩余时长 `ttl_ms`；在收件箱里放过期的请求仍报 `CONTROL_EXPIRED`（LC-11） | 2026-12-28，`tests/runtime-control-clock-skew.test.ts` |
 
 ## 5. 现存疑点和待决策
 
 1. **各入口的会话时限默认值不一致。** `docs/GPT_LEGACY_AUDIT_20261201.md` 记录：`session-time-limit.ts` 在会话省略时长时取 600000 ms，而对话、编队、Swarm 默认是 `null`。维护会话时限时，先核实哪些入口仍会在 10 分钟后终止用户任务。（状态：未核实代码）
 2. **空闲退休请求文件的 5 秒过期窗口。** 繁忙的远端上可能偏短。不过超时只会回到 `unknown`，不会误杀进程，所以优先级低。没有数据之前不要改。
+3. **预热请求仍用 Host 的绝对时间。** `runtime-prewarm.ts` 的 `expires_at` 有效期约 5 分钟，时钟相差超过 5 分钟时预热会立即过期，只损失预热、不影响正式任务。（状态：2026-12-28 已确认写法，暂未改）
 
 ## 6. 测试要求
 

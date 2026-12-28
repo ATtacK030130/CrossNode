@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { modelCatalogSchema, type ModelCatalog } from './model-catalog.ts';
 import { RuntimeMcpInbox, type RuntimeMcpCallbacks } from './runtime-mcp-inbox.ts';
+import { controlTtlSchema, localControlDeadline } from './runtime-control-deadline.ts';
 import { quotaReaderResultSchema, type QuotaReaderResult } from './quota-reader-contract.ts';
 import type {
   NativeInterjectionCapability,
@@ -39,6 +40,7 @@ export const runtimeControlRequest = z
     native_id: z.string().min(1).optional(),
     attempt_id: z.string().min(1).max(200).optional(),
     expires_at: z.number().int().positive(),
+    ttl_ms: controlTtlSchema.optional(),
     sequence: z.number().int().positive(),
   })
   .strict().refine(value => value.action === 'stop_subagent' ? !!value.native_id : value.native_id === undefined)
@@ -456,7 +458,8 @@ export class RuntimeControlInbox {
           stat.nlink !== 1
         )
           continue;
-        const request = runtimeControlRequest.parse(JSON.parse(await fs.readFile(file, 'utf8')));
+        const request = localControlDeadline(
+          runtimeControlRequest.parse(JSON.parse(await fs.readFile(file, 'utf8'))), stat.mtimeMs);
         if (
           request.lease !== this.options.lease ||
           controlFilename(request.lease, request.id) !== name

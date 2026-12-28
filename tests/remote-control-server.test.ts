@@ -12,6 +12,7 @@ import {startRemoteControlService,remoteControlPaths,controlEnvironmentHash} fro
 import {RemoteControlRuntime} from '../packages/agent-host/src/remote-control-runtime.ts';
 import {DurableRuntimeJournal,durableLeaseDigest} from '../packages/agent-host/src/durable-runtime.ts';
 import {runtimeInterruptFilename} from '../packages/agent-host/src/runtime-interrupt.ts';
+import {controlFilename} from '../packages/agent-host/src/runtime-control.ts';
 import { RUNTIME_BUNDLE_FILES } from '../packages/coordinator/src/runtime-bundle-files.ts';
 
 test('fused CNS start verifies all component bytes before invoking worker startup',async t=>{
@@ -35,7 +36,14 @@ test('controller interrupt publication accepts only its exact lease and current 
  assert.throws(()=>f.runtime.write(f.record,name,Buffer.from(JSON.stringify({...request,session_id:'another-turn'}))),{code:'SCOPE_DENIED'});
  assert.deepEqual(f.runtime.write(f.record,name,Buffer.from(JSON.stringify(request))),{published:true});
  assert.equal(JSON.parse(await fs.readFile(path.join(f.directory,name),'utf8')).session_id,'active-turn');
+ // The controller forwards the remaining lifetime unchanged; only the worker converts it.
+ assert.deepEqual(f.runtime.write(f.record,name,Buffer.from(JSON.stringify({...request,ttl_ms:12000}))),{published:true});
+ assert.equal(JSON.parse(await fs.readFile(path.join(f.directory,name),'utf8')).ttl_ms,12000);
  assert.deepEqual(f.runtime.remove(f.record,name),{removed:true});
+ const steer={lease:f.lease,session_id:'active-turn',id:'steer',text:'hello',expires_at:Date.now()+10000,ttl_ms:9000,sequence:1};
+ const steerName=controlFilename(f.lease,'steer');
+ assert.deepEqual(f.runtime.write(f.record,steerName,Buffer.from(JSON.stringify(steer))),{published:true});
+ assert.deepEqual(JSON.parse(await fs.readFile(path.join(f.directory,steerName),'utf8')),steer);
 });
 async function fixture(t:TestContext){
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'crossnode-control-test-'));await fs.chmod(root,0o700);

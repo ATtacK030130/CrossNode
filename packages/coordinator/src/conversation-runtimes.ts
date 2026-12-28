@@ -87,6 +87,7 @@ import {
   runtimeControlCapability,
   runtimeControlResult,
 } from '../../agent-host/src/runtime-control.ts';
+import { controlExpiry } from '../../agent-host/src/runtime-control-deadline.ts';
 import type {
   NativeInterjectionCapability,
   NativeInterjectionResult,
@@ -641,6 +642,8 @@ interface Entry {
   initialContextSupported?: boolean;
   initialContextReadyAt?: number;
   metadataSupported?:boolean;
+  /** The worker accepts `ttl_ms`; older strict workers drop unknown fields. */
+  controlTtlSupported?: boolean;
   metadataRequests?:Map<string,{sessionId:string;nativeId:string;finish:(value:NativeMetadata|null)=>void}>;
   prewarm?: Omit<RuntimePrewarm, 'mcp'>;
   prewarmState?: string;
@@ -2037,7 +2040,7 @@ export class ConversationRuntimes {
     entry.lastIdleTouch = now;
     void entry.transport.write(filename,JSON.stringify({
       lease:entry.lease, session_id:entry.lastSessionId, expected_native_session_id:entry.completedNativeId,
-      id, action:'idle_touch', text:'', sequence:1, expires_at:now+15_000,
+      id, action:'idle_touch', text:'', sequence:1, ...controlExpiry(now+15_000, entry.controlTtlSupported),
     }),true).catch(()=>{});
   }
 
@@ -2459,7 +2462,7 @@ export class ConversationRuntimes {
     const publication = (entry.controlPublication ?? Promise.resolve()).then(async () => {
       if (settled) return;
       await transport.write(filename, JSON.stringify({ lease: entry.lease, session_id: sessionId,
-        id, text: '', action: 'model_catalog', expires_at: expires, sequence }), true, () => {
+        id, text: '', action: 'model_catalog', ...controlExpiry(expires, entry.controlTtlSupported), sequence }), true, () => {
         if (settled || signal.aborted || Date.now() >= expires || !entry.alive || entry.closing ||
             entry.lastSessionId !== sessionId)
           fail('CANCELLED', 'Resident model metadata request expired.');
@@ -2540,7 +2543,7 @@ export class ConversationRuntimes {
             action: 'fork_session',
             expected_native_session_id: input.sourceNativeSessionId,
             fork_cwd: input.forkCwd,
-            expires_at: expires,
+            ...controlExpiry(expires, entry.controlTtlSupported),
             sequence,
           }),
           true,
@@ -2606,7 +2609,7 @@ export class ConversationRuntimes {
     const publication = (entry.controlPublication ?? Promise.resolve()).then(async () => {
       if (settled) return;
       await transport.write(filename, JSON.stringify({ lease: entry.lease, session_id: sessionId,
-        id, text: '', action: title?'native_metadata_title':'native_metadata',expected_native_session_id:nativeId, expires_at: expires, sequence }), true, () => {
+        id, text: '', action: title?'native_metadata_title':'native_metadata',expected_native_session_id:nativeId, ...controlExpiry(expires, entry.controlTtlSupported), sequence }), true, () => {
         if (settled || signal.aborted || Date.now() >= expires || !entry.alive || entry.closing ||
             entry.lastSessionId !== sessionId)
           fail('CANCELLED', 'Resident model metadata request expired.');
@@ -2630,7 +2633,7 @@ export class ConversationRuntimes {
     const cancel=()=>finish(null),timer=setTimeout(cancel,5000);
     (entry.accountRequests??=new Map()).set(id,{sessionId,finish});signal.addEventListener('abort',cancel,{once:true});if(signal.aborted)cancel();
     const sequence=entry.controlSequence=(entry.controlSequence??0)+1;
-    void transport.write(filename,JSON.stringify({lease:entry.lease,session_id:sessionId,id,text:'',action:'account_info',sequence,expires_at:expires}),true,()=>{
+    void transport.write(filename,JSON.stringify({lease:entry.lease,session_id:sessionId,id,text:'',action:'account_info',sequence,...controlExpiry(expires,entry.controlTtlSupported)}),true,()=>{
       if(settled||signal.aborted||!entry.alive||entry.closing||entry.lastSessionId!==sessionId)fail('CANCELLED','Account request expired.');
     }).catch(cancel);
     return promise;
@@ -2713,7 +2716,7 @@ export class ConversationRuntimes {
             id,
             text: '',
             action: 'quota_read',
-            expires_at: expires,
+            ...controlExpiry(expires, entry.controlTtlSupported),
             sequence,
           }),
           true,
@@ -2874,7 +2877,7 @@ export class ConversationRuntimes {
       if(!owned())throw new Error('Runtime changed');
       mayHavePublished=true;
       await transport.write(filename,JSON.stringify({lease:entry.lease,session_id:sessionId,id,text:'',action,
-        expected_native_session_id:nativeId,...(serverName===undefined?{}:{server_name:serverName}),expires_at:expires,sequence}),true,()=>{
+        expected_native_session_id:nativeId,...(serverName===undefined?{}:{server_name:serverName}),...controlExpiry(expires,entry.controlTtlSupported),sequence}),true,()=>{
         if(settled||signal.aborted||!owned())fail('CANCELLED','The native connection request expired.');
         assertAuthorized?.();
       });
@@ -2989,7 +2992,7 @@ export class ConversationRuntimes {
           ...(hasContexts ? { embedded_contexts: input.embeddedContexts } : {}),
           ...(input.subagent_id ? {action:'stop_subagent',native_id:input.subagent_id,...(input.subagent_attempt_id ? {attempt_id:input.subagent_attempt_id} : {})} : {}),
           ...(input.goal_action ? {action:'goal_control',goal_action:input.goal_action,...(input.goal_interrupt===false?{goal_interrupt:false}:{})} : {}),
-          expires_at: expires,
+          ...controlExpiry(expires, entry.controlTtlSupported),
           sequence,
         });
         if (Buffer.byteLength(payload, 'utf8') > RUNTIME_CONTROL_MAX_FILE_BYTES) {
@@ -3083,7 +3086,7 @@ export class ConversationRuntimes {
     // Keep the fixed stop inbox until worker retirement: delayed cleanup must
     // never remove a newer turn's stop request from the same live worker.
     void transport.write(runtimeInterruptFilename(entry.lease), JSON.stringify({
-      version: 1, action: 'interrupt', lease: entry.lease, session_id: sessionId, id, expires_at: expires,
+      version: 1, action: 'interrupt', lease: entry.lease, session_id: sessionId, id, ...controlExpiry(expires, entry.controlTtlSupported),
     }), true, () => {
       if (!request.pending || Date.now() >= expires || !entry.alive || entry.closing || entry.active !== turn)
         fail('CANCELLED', 'The interruption target ended before publication.');
@@ -3622,6 +3625,7 @@ export class ConversationRuntimes {
           entry.interruptSupported = entry.controlVersion === 3 && frame.native_interrupt === true;
           entry.nativeMcpSupported = entry.controlVersion === 3 && frame.native_mcp === true;
           entry.metadataSupported=entry.controlVersion===3&&frame.native_metadata===true;
+          entry.controlTtlSupported=entry.controlVersion===3&&frame.control_ttl===true;
           entry.initialContextSupported=entry.controlVersion===3&&frame.claude_initial_context===true;
           entry.idleRetirementSupported=entry.controlVersion===3&&frame.idle_retirement===true;
           entry.idleTouchSupported=entry.controlVersion===3&&frame.idle_touch===true;

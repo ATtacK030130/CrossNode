@@ -52,9 +52,9 @@ createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line)
       runtime:{web_search:'disabled',environment_keys:[],native_config:{kind:'claude',config_dir:config}}}}));await fs.rename(command+'.tmp',command);
     await until(()=>frames.some(f=>f.id===id&&f.event?.method==='crossnode/promptAnchor'));
   };
-  const interrupt = async (session:string,id:string) => {
+  const interrupt = async (session:string,id:string,fields:Record<string,unknown>={}) => {
     const file=path.join(directory,runtimeInterruptFilename(lease));
-    await fs.writeFile(file+'.tmp',JSON.stringify({version:1,action:'interrupt',lease,session_id:session,id,expires_at:Date.now()+15000}));await fs.rename(file+'.tmp',file);
+    await fs.writeFile(file+'.tmp',JSON.stringify({version:1,action:'interrupt',lease,session_id:session,id,expires_at:Date.now()+15000,...fields}));await fs.rename(file+'.tmp',file);
   };
   const done = async (id:string) => {await until(()=>frames.some(f=>f.type==='crossnode.runtime.done'&&f.id===id));return frames.find(f=>f.type==='crossnode.runtime.done'&&f.id===id);};
   return{directory,frames,send,interrupt,done,until,calls:async()=> (await fs.readFile(log,'utf8')).trim().split('\n').map(x=>JSON.parse(x))};
@@ -73,6 +73,12 @@ test('worker native stop retains exactly one CLI and context, fences an old stop
  const calls=await f.calls();assert.equal(calls.filter(c=>c.type==='boot').length,1);
  assert.equal(calls.filter(c=>c.type==='user').length,3);assert.equal(calls.filter(c=>c.request?.subtype==='interrupt').length,2);
  assert.equal(calls.filter(c=>c.request?.subtype==='set_permission_mode').length,3,'each later turn reconfirms its own permission mode');
+});
+
+test('worker announces relative deadlines and stops although the Host clock is an hour behind',{timeout:20000},async t=>{
+ const f=await fixture(t);assert.equal(f.frames[0].control_ttl,true);
+ await f.send('first');await f.interrupt('first','stop-first',{expires_at:Date.now()-3_600_000,ttl_ms:12000});
+ const first=await f.done('first');assert.equal(first.status,'cancelled');assert.equal(first.reusable,true);
 });
 
 for(const mode of ['legacy','reject'])test('worker closes unconfirmed native interruption before an explicit resumed turn: '+mode,{timeout:20000},async t=>{

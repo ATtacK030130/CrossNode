@@ -3,12 +3,14 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { runtimeControlId } from './runtime-control.ts';
+import { controlTtlSchema, localControlDeadline } from './runtime-control-deadline.ts';
 import { RuntimeDirectorySignal } from './runtime-directory-signal.ts';
 
 export const runtimeInterruptRequestSchema = z.object({
   version: z.literal(1), action: z.literal('interrupt'),
   lease: z.string().regex(/^[a-f0-9]{48}$/), session_id: runtimeControlId,
   id: runtimeControlId, expires_at: z.number().int().positive(),
+  ttl_ms: controlTtlSchema.optional(),
 }).strict();
 export type RuntimeInterruptRequest = z.infer<typeof runtimeInterruptRequestSchema>;
 export const runtimeInterruptResultSchema = z.object({
@@ -68,7 +70,8 @@ export class RuntimeInterruptInbox {
             stat.size <= 4096 && (!process.getuid || stat.uid === process.getuid())) {
           this.signature = signature;
           const parsed = runtimeInterruptRequestSchema.safeParse(JSON.parse(await fs.readFile(this.file, 'utf8')));
-          if (parsed.success && parsed.data.lease === this.options.lease) request = parsed.data;
+          if (parsed.success && parsed.data.lease === this.options.lease)
+            request = localControlDeadline(parsed.data, stat.mtimeMs);
         }
       } catch { /* Invalid or missing private requests select no execution. */ }
       if (request && !this.stopped.signal.aborted) {
