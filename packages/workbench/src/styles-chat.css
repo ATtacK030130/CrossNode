@@ -144,9 +144,11 @@
 .chat-turn {
   contain-intrinsic-size: auto 240px;
 }
-/* Only with scroll anchoring: without it (WebKit), a turn above the viewport that lays out at
- * its real height pushes the reader back down while they scroll up. */
-@supports (overflow-anchor: auto) {
+/* Only where scroll anchoring actually stabilizes `content-visibility: auto`:
+ * older WebKit lacks `overflow-anchor`, and newer macOS WebKit (22625+) parses
+ * `overflow-anchor: auto` yet still shifts the viewport when skipped turns above
+ * re-measure. `-webkit-hyphens` is WebKit-only (Blink and Gecko use `hyphens`). */
+@supports (overflow-anchor: auto) and (not (-webkit-hyphens: none)) {
   .chat-turn:has(~ .chat-turn) {
     content-visibility: auto;
   }
