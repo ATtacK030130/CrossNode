@@ -256,10 +256,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     ""
                 })
                 .on_new_window(crate::external_links::new_window_shared(allowed_origin.clone()))
-                .on_navigation(move |url| match nav_origin.get() {
-                    Some(origin) => url.origin().ascii_serialization() == *origin,
-                    None => url.as_str() == "about:blank",
-                })
+                .on_navigation(crate::external_links::navigation_shared(nav_origin))
                 .on_page_load(move |webview, payload| {
                     if smoke
                         && load_origin.get().is_some_and(|origin| payload.url().origin().ascii_serialization() == *origin)
