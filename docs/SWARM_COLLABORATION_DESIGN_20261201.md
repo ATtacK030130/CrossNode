@@ -536,8 +536,13 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
   1. **`Overview`（总览与人工介入中心）**：顶部 **Needs you** 介入区（聚合预算耗尽一键 `+20` 续杯、`failed` 成员重试、`unknown` 局部屏障核对 `stopped / kill+keep_branch`、`held_for_user` 合流确认/中止、合并冲突文件列表、熔断边跳转）+ **目标** + **可折叠的任务列表**（状态图标与执行计划相同，点击负责人跳 Board 过滤）+ **成员聚光灯与头像切换条** + **Decisions & Landings 列表**。
   2. **`Board`（1 级扁平留言板）**：支持关键词搜索（`#seq`/发送方/提及/类型/正文/改动路径）、`All / Attention` 筛选、`@member` 胶囊过滤、历史分页加载（`swarm.board_read`）、超长正文自动折叠（>158px），以及可展开的 **Host 认证证据抽屉**（显示 `Host-verified` / `Evidence stale`、操作 `exit_code`/`op_id` 与可点击文件芯片）。
   3. **`Members`（成员运维列表）**：展示 Epoch 预算条与按深度排序的名册行（角色/模型/双轴状态/错误/工作区模式/权限/派生父级），提供确定性运维按钮：**Board**、**Retry**（`swarm.resume`）、**Stop turn**（`swarm.member_cancel`）、**Remove**（`swarm.member_kill` 附带 `keep_branch / require_landed / force_discard` 三选）。
-  4. **`Graph`（三层 SVG 派生拓扑图）**：按 `depth 0 / 1 / 2` 分层渲染 Bezier 连线与状态着色节点，点击任意节点直接跳至该成员的 Board 过滤视图。
-- **外观**：面板、成员对话和「状态」浮层的头部沿用 Overview 面板的写法（[styles-overview.css](../packages/workbench/src/styles-overview.css)：平铺分区、细分隔线、同一套标题、文字链接、搜索与筛选），成员对话里的步骤和回复沿用主对话的样式。[styles-swarm.css](../packages/workbench/src/styles-swarm.css) 只写 Swarm 特有的头像、看板和协作图，三处共用的部件在 [ui-swarm-parts.tsx](../packages/workbench/src/ui-swarm-parts.tsx)。
+  4. **`Graph`（协作图，[ui-swarm-graph.tsx](../packages/workbench/src/ui-swarm-graph.tsx)，2026-12-28 用户确认的设计）**：
+     - 一行放得下时（默认宽度下 6 个成员以内）是树状图：主控在上、成员在下，成员之间的来往画成下方的弧线并写明次数。
+     - 放不下时改为“一批一行”：同一次启动的成员（`<名字>-1`、`<名字>-2`…）排在一行，左侧写这一批最要紧的两种状态和人数；单独起名的成员带名字排在最后。不横向滚动，头像用静态图。
+     - 来往取自 `active_loop_edges`（本轮互相唤醒的次数）。平时只画被防循环机制暂停的一对；点一个成员或一批，才画它们和谁有来往。主控和所有人都有来往，只在被暂停时画线。
+     - 状态筛选让其余成员变暗，不移动位置；“需处理”包含失败、失联和被暂停的一对。整批都已待命时收进“往期”。
+     - 点成员在底部显示简介、来往和对话／状态／切换模型／查看消息；右键菜单与别处相同。
+- **外观**：面板、成员对话和「状态」浮层的头部沿用 Overview 面板的写法（[styles-overview.css](../packages/workbench/src/styles-overview.css)：平铺分区、细分隔线、同一套标题、文字链接、搜索与筛选），成员对话里的步骤和回复沿用主对话的样式。[styles-swarm.css](../packages/workbench/src/styles-swarm.css) 只写 Swarm 特有的头像和看板，协作图的样式在 [styles-swarm-graph.css](../packages/workbench/src/styles-swarm-graph.css)，三处共用的部件在 [ui-swarm-parts.tsx](../packages/workbench/src/ui-swarm-parts.tsx)。
 - **Worker 自带 subagent 的显示（[ui-swarm-subagents.tsx](../packages/workbench/src/ui-swarm-subagents.tsx)，2026-12-24 用户确认的设计）**：subagent 不是 Swarm 成员，不进成员列表、看板和关系图。
   - Overview：成员头像角标显示运行中数量（最多 `99+`）；聚焦卡片一行显示“N 个子任务运行中”，1 个直接进入它的对话，2–5 个原地展开，更多时只列最近 5 个，其余到成员对话中查看。
   - 成员对话：轮次最新在最上；每轮标题显示总数、运行中、失败、待核对，展开后默认 5 行，失败与待核对优先；点击后原位切换为该 subagent 的完整对话，运行中的可单独停止。跨轮续用的 subagent 只算在最近一轮。
@@ -559,6 +564,7 @@ CREATE TABLE IF NOT EXISTS swarm_start_intents (
 | **Batch C · Worktree 与合流** | [swarm-batch-c.test.ts](../tests/swarm-batch-c.test.ts) | 独立 Worktree 隔离、多分支 `swarm_land_plan/execute`、`wt_integrate` 冲突保留与续跑、验证新鲜度拦截、主目录草稿保护与 `held_for_user` 确认/中止 |
 | **Batch D · 容错与调度** | [swarm-batch-d.test.ts](../tests/swarm-batch-d.test.ts)、[swarm-watchdog-activity.test.ts](../tests/swarm-watchdog-activity.test.ts)、[swarm-worker-resilience.test.ts](../tests/swarm-worker-resilience.test.ts) | 0-Token Watchdog 三类异常与静默唤醒、重启 6 规则与双证明自动减震、`P0–P3` 调度控制面预留、账号级 429 冷却、Worker 异常容错 |
 | **Worker 的 subagent** | [swarm-subagents.test.ts](../tests/swarm-subagents.test.ts)、[swarm-subagents-browser.test.ts](../tests/swarm-subagents-browser.test.ts) | 归属与计数、跨轮续用、分批读取、角标与聚焦卡片、成员对话内的筛选与直达、单独停止、后台任务跳转 |
+| **协作图** | [swarm-graph.test.ts](../tests/swarm-graph.test.ts)、[swarm-graph-browser.test.ts](../tests/swarm-graph-browser.test.ts) | 分批与来往统计、小队树状图、上百成员不横向滚动、选中成员或整批的连线、状态筛选、往期折叠、右键菜单 |
 | **前端与抽屉持久化** | [swarm-frontend-readiness.test.ts](../tests/swarm-frontend-readiness.test.ts)、[swarm-workbench.test.ts](../tests/swarm-workbench.test.ts)、[task-browser-swarm-persist.test.ts](../tests/task-browser-swarm-persist.test.ts) | MCP JSON Schema 兼容与端到端前后端就绪契约、`/swarm` 槽位解析与 Call 提升、Board 过滤与静默待命判断、`TaskBrowser` Swarm 抽屉无闪烁恢复 |
 
 ### 8.2 待实机验证与演进台账

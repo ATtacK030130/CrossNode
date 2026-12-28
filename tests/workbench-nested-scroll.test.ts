@@ -434,7 +434,6 @@ test('horizontal-only wrappers cannot compute overflow-y:auto in the workbench s
     ['styles-chat.css', '.md-pre pre'],
     ['styles-swarm.css', '.swarm-roster-strip'],
     ['styles-swarm.css', '.swarm-post-body .md-table'],
-    ['styles-swarm.css', '.swarm-graph-wrap', true],
     ['styles-extra.css', '.seg'],
     ['styles-terminal.css', '.terminal-tabs'],
     ['styles-task-browser.css', '.task-browser-dock-bar-tools'],

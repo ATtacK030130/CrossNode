@@ -1062,87 +1062,6 @@ button.swarm-post-avatar:is(:hover, [data-active]) {
   color: var(--ink-2);
 }
 
-/* ---------- Graph ---------- */
-
-.swarm-graph-pane {
-  display: grid;
-  justify-items: end;
-  gap: 6px;
-  padding: 12px 8px 0 16px;
-}
-.swarm-graph-wrap {
-  width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--ink) 16%, transparent) transparent;
-}
-.swarm-graph {
-  position: relative;
-  width: 100%;
-}
-.swarm-graph svg {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-  pointer-events: none;
-}
-.swarm-graph path {
-  fill: none;
-  stroke: var(--line-2);
-  stroke-width: 1.5;
-}
-.swarm-graph path[data-tier='standby'] {
-  opacity: 0.55;
-  stroke-dasharray: 3 3;
-}
-.swarm-graph path[data-tone='live'] {
-  stroke: color-mix(in srgb, var(--moss) 60%, transparent);
-  stroke-dasharray: 5 5;
-  animation: swarm-flow 1.4s linear infinite;
-}
-/* Portrait, name and state: the two 18px lines, gaps and padding add 54px, which GraphTab counts on. */
-.swarm-node {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  display: grid;
-  justify-items: center;
-  gap: 3px;
-  width: max-content;
-  max-width: 116px;
-  padding: 6px 4px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: 400 13px/18px var(--sans);
-  text-align: center;
-  cursor: pointer;
-  transition: background 140ms var(--ease);
-}
-.swarm-node:hover {
-  background: var(--hover);
-}
-.swarm-node[data-tier='standby']:not(:hover) {
-  opacity: 0.72;
-}
-.swarm-node > b {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-.swarm-node > .swarm-state {
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
 /* ---------- Dialogs ---------- */
 
 .swarm-choice {
@@ -1243,13 +1162,12 @@ button.swarm-post-avatar:is(:hover, [data-active]) {
   .swarm-post-avatar,
   .swarm-post-sender,
   .swarm-post-mention,
-  .swarm-node,
   button.swarm-card
 ):focus-visible {
   outline: 2px solid var(--persimmon);
   outline-offset: 2px;
 }
-:is(.swarm-roster-tile, .swarm-node):focus-visible {
+.swarm-roster-tile:focus-visible {
   outline-offset: -2px;
 }
 
@@ -1273,11 +1191,6 @@ button.swarm-post-avatar:is(:hover, [data-active]) {
     opacity: 0.55;
   }
 }
-@keyframes swarm-flow {
-  to {
-    stroke-dashoffset: -10;
-  }
-}
 
 @media (prefers-reduced-motion: no-preference) {
   .swarm-ws-mark[data-live] .turn-plan-ring {
@@ -1287,8 +1200,7 @@ button.swarm-post-avatar:is(:hover, [data-active]) {
 @media (prefers-reduced-motion: reduce) {
   .swarm-status > i,
   .swarm-state > i,
-  .swarm-figure::after,
-  .swarm-graph path {
+  .swarm-figure::after {
     animation: none !important;
   }
   .swarm-mini > i,

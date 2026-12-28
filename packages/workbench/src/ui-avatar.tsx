@@ -732,6 +732,12 @@ export function characterRegistered(ref: string | undefined | null) {
   return !!ref && registry.has(ref);
 }
 
+/** The one pack a still picture is taken from. */
+function packForCharacter(ref: string): CharacterVideoPack {
+  return ref === CODEX_REF ? codexPack : ref === ANTIGRAVITY_REF ? antigravityPacks[0] : ref === DEEPSEEK_REF ? deepseekPack
+    : ref === MINIMAX_REF ? minimaxPack : ref === GROK_REF ? grokPack : claudePack;
+}
+
 /** Uses the existing registry for partial packs and isolated previews. */
 function BuiltinAnimationFrame({ provider, slot, size, label, moving, framing = 'full', surface, onActionEnd }: {
   provider: AnimationBuiltinProvider; slot: AnimationSlot; size: number; label: string; moving: boolean;
@@ -745,13 +751,23 @@ function BuiltinAnimationFrame({ provider, slot, size, label, moving, framing = 
   if (moving) return renderer({ state, actionId: slot === 'milestone' ? 'milestone_level_up' : null, size, label, framing,
     animated: slot !== 'daily', preview: slot !== 'daily', surface, onActionEnd });
   const clip = slot === 'daily' ? 'daily' : slot === 'milestone' ? 'celebration' : state === 'waiting_approval' ? 'waiting_user' : state === 'stale' ? 'long_idle' : state === 'working' || state === 'waiting_dependency' ? 'working' : 'idle';
-  const pack = ref === 'codex' ? codexPack : ref === 'antigravity' ? antigravityPacks[0] : ref === 'deepseek' ? deepseekPack : ref === 'minimax' ? minimaxPack : ref === 'grok' ? grokPack : claudePack;
+  const pack = packForCharacter(ref);
   const poster = clip === 'daily' ? surface === 'squad-card' && ref === 'codex' ? codexSquad512Poster
       : surface === 'squad-card' && ref === 'antigravity' ? antigravitySquadA512Poster
       : surface === 'squad-card' && ref === 'minimax' ? minimaxSquad512Poster
       : surface === 'squad-card' && ref === 'grok' ? grokSquad512Poster : pack.dailyPoster : clip === 'celebration' ? pack.milestonePoster : clip === 'waiting_user' ? (pack.waitingUserPoster ?? pack.idlePoster) : clip === 'long_idle' ? (pack.longIdlePoster ?? pack.idlePoster) : clip === 'working' ? pack.workingPoster : pack.idlePoster;
   return <span className={`character-video character-video-${ref}`} data-framing={framing} style={{ width: size, height: size }}>
     <img className="character-video-layer" src={poster} data-clip={clip} alt="" draggable={false} decoding="async" />
+  </span>;
+}
+
+/** The pose a moving portrait would take, as one picture: for surfaces that show dozens of members at once. */
+function StillPortrait({ character, state, actionId, size, label }: { character: string; state: PresenceState; actionId: string | null; size: number; label: string }) {
+  const pack = packForCharacter(character);
+  const source = claudeVideoFor(state, actionId, pack);
+  const poster = selectSessionAvatarSource(source, size, window.devicePixelRatio, size <= 40)?.poster ?? packPosterFor(source, pack);
+  return <span className={'character-video character-video-' + character} data-character={character} data-framing="portrait" style={{ width: size, height: size }} role="img" aria-label={label}>
+    <img className="character-video-layer" src={poster} data-clip={clipKindFor(source, pack)} data-preframed="true" alt="" draggable={false} decoding="async" />
   </span>;
 }
 
@@ -783,6 +799,7 @@ export function Avatar({
   onCelebrationChange,
   waitingForUser = false,
   longIdle = false,
+  still = false,
 }: {
   seedId: string;
   state: PresenceState;
@@ -803,6 +820,8 @@ export function Avatar({
   waitingForUser?: boolean;
   /** True when the session has remained idle/unstarted for a long period. */
   longIdle?: boolean;
+  /** One picture instead of a clip, for surfaces that show dozens of members at once. */
+  still?: boolean;
   size?: number;
   label: string;
 }) {
@@ -841,11 +860,12 @@ export function Avatar({
   celebrationListener.current = onCelebrationChange;
   useEffect(() => { celebrationListener.current?.(milestone); }, [milestone]);
   if (binding && catalogue) return <ImportedCharacter pack={binding.pack} media={catalogue.media} state={recordedState}
-    activityPhase={activityPhase} daily={!animated && !preview} milestone={milestone} size={size} label={label}
+    activityPhase={activityPhase} daily={!animated && !preview && !still} milestone={milestone} size={size} label={label} playing={!still}
     onActionEnd={() => setCelebrating(false)}
     renderBuiltin={(builtinProvider, slot, moving) => <BuiltinAnimationFrame provider={builtinProvider} slot={slot} size={size} label={label}
       moving={moving} framing={framing} surface={surface} onActionEnd={() => setCelebrating(false)} />} />;
   const renderer = ref ? registry.get(ref) : undefined;
+  if (still && ref && renderer) return <StillPortrait character={ref} state={state} actionId={waitingForUser ? 'waiting_user' : null} size={size} label={label} />;
   const derivedActionId = milestone
     ? 'milestone_level_up'
     : waitingForUser

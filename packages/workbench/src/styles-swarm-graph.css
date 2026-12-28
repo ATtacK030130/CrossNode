@@ -1,0 +1,431 @@
+/* The Swarm graph. A small team is a tree; a large one is a map with one row a batch.
+   A line between two members stands for the messages they sent each other. */
+.swarm-graph-body {
+  padding: 12px 8px 8px 16px;
+}
+.swarm-map-filter {
+  margin-bottom: 10px;
+}
+.swarm-crew {
+  position: relative;
+  min-width: 0;
+}
+
+/* The key of a state: the chips above the map double as its legend. */
+.swarm-key {
+  flex: none;
+  box-sizing: border-box;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--graphite);
+}
+.swarm-key[data-state='working'] {
+  background: var(--moss);
+}
+.swarm-key[data-state='queued'] {
+  border: 1.5px dashed var(--graphite);
+  background: none;
+}
+.swarm-key[data-state='attention'] {
+  background: var(--saffron);
+}
+.swarm-key[data-state='bad'] {
+  background: var(--brick);
+}
+
+/* ---------- Tree ---------- */
+
+.swarm-graph {
+  position: relative;
+  width: 100%;
+}
+.swarm-graph svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.swarm-graph path {
+  fill: none;
+  stroke: var(--line-2);
+  stroke-width: 1.5;
+}
+.swarm-graph path[data-state='working'] {
+  stroke: color-mix(in srgb, var(--moss) 60%, transparent);
+  stroke-dasharray: 5 5;
+  animation: swarm-flow 1.4s linear infinite;
+}
+.swarm-graph path[data-paused] {
+  stroke: var(--saffron);
+  stroke-dasharray: none;
+  animation: none;
+}
+/* Portrait, name and state: the two 18px lines, gaps and padding add 54px, which CrewTree counts on. */
+.swarm-node {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  width: max-content;
+  max-width: 116px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/18px var(--sans);
+  text-align: center;
+  cursor: pointer;
+  transition: background 140ms var(--ease);
+}
+.swarm-node:hover {
+  background: var(--hover);
+}
+.swarm-node[aria-pressed='true'] {
+  background: var(--paper-3);
+}
+.swarm-node > b {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.swarm-node > .swarm-state {
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.swarm-node[data-state='queued'] .swarm-figure::after {
+  border: 1.5px dashed var(--line-2);
+  animation: none;
+}
+:is(.swarm-node, .swarm-seat)[data-state='queued'] .swarm-state > i {
+  background: var(--graphite);
+  animation: none;
+}
+
+/* ---------- Lines between members ---------- */
+
+.swarm-links {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.swarm-links path {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ink) 55%, transparent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+.swarm-links[data-quiet] path {
+  stroke: color-mix(in srgb, var(--ink) 22%, transparent);
+  stroke-width: 1;
+}
+.swarm-links [data-paused] path,
+.swarm-links path[data-paused] {
+  stroke: var(--saffron);
+}
+.swarm-links text {
+  fill: var(--ink-2);
+  stroke: var(--paper);
+  stroke-width: 6px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font: 500 11.5px/1 var(--sans);
+  text-anchor: middle;
+}
+.swarm-links [data-paused] text {
+  fill: var(--saffron-ink);
+}
+.swarm-links g[data-dim] {
+  opacity: 0.3;
+}
+
+/* ---------- Map ---------- */
+
+.swarm-lead,
+.swarm-batch-label,
+.swarm-seat {
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 400 12.5px/17px var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    opacity 160ms var(--ease),
+    background 140ms var(--ease);
+}
+:is(.swarm-lead, .swarm-batch-label, .swarm-seat):hover {
+  background: var(--hover);
+}
+:is(.swarm-lead, .swarm-batch-label, .swarm-seat)[aria-pressed='true'] {
+  background: var(--paper-3);
+}
+.swarm-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  margin: 0 0 4px -4px;
+  padding: 4px 12px 4px 4px;
+  font-size: 13px;
+  line-height: 19px;
+}
+.swarm-lead small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+.swarm-seat-copy {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+}
+.swarm-seat-copy b {
+  font-weight: 600;
+}
+.swarm-seat-copy > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-batch {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--swarm-label) minmax(0, 1fr);
+  min-height: calc(var(--swarm-seat) + 6px);
+  padding-left: 36px;
+}
+/* The coordinator's line down the left side, with one branch a batch. */
+.swarm-batches > .swarm-batch::before,
+.swarm-batches > .swarm-batch:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  left: 20px;
+  top: 0;
+  border-left: 1px solid var(--line-2);
+}
+.swarm-batches > .swarm-batch::before {
+  width: 10px;
+  height: calc(var(--swarm-seat) / 2 + 3px);
+  border-bottom: 1px solid var(--line-2);
+  border-bottom-left-radius: 7px;
+}
+.swarm-batches > .swarm-batch:not(:last-child)::after {
+  bottom: 0;
+}
+.swarm-batch-label {
+  display: grid;
+  align-content: center;
+  justify-self: start;
+  max-width: 100%;
+  height: var(--swarm-seat);
+  margin: 3px 0 3px -6px;
+  padding: 0 6px;
+}
+.swarm-batch-label > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.swarm-batch-label > b {
+  font-weight: 600;
+}
+.swarm-batch-label > small {
+  color: var(--ink-3);
+  font-size: 11.5px;
+}
+.swarm-batch-label [data-state='bad'] {
+  color: var(--brick);
+}
+.swarm-batch-label [data-state='attention'] {
+  color: var(--saffron-ink);
+}
+.swarm-batch-seats {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.swarm-seat {
+  flex: none;
+  width: var(--swarm-seat);
+  height: var(--swarm-seat);
+  margin: 3px 0;
+  padding: 0;
+}
+.swarm-seat-face {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: var(--swarm-seat);
+  height: var(--swarm-seat);
+}
+.swarm-seat-face::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.swarm-seat[data-state='working'] > .swarm-seat-face::after {
+  border-color: color-mix(in srgb, var(--moss) 85%, transparent);
+}
+.swarm-seat[data-state='attention'] > .swarm-seat-face::after {
+  border-color: var(--saffron);
+  border-style: dashed;
+}
+.swarm-seat[data-state='bad'] > .swarm-seat-face::after {
+  border-color: var(--brick);
+}
+.swarm-seat[data-state='queued'] > .swarm-seat-face::after {
+  border: 1.5px dashed var(--line-2);
+}
+.swarm-seat[data-state='queued'] > .swarm-seat-face > [role='img'] {
+  opacity: 0.38;
+}
+.swarm-seat[data-state='idle'] > .swarm-seat-face::after {
+  border: 1px solid var(--line-2);
+}
+.swarm-seat[data-state='idle'] > .swarm-seat-face > [role='img'] {
+  opacity: 0.72;
+}
+.swarm-seat[data-state='off'] {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.swarm-seat[data-dim] {
+  opacity: 0.22;
+}
+.swarm-seat[data-dim]:hover {
+  opacity: 1;
+}
+/* The ones a line belongs to stay in front of it. */
+.swarm-seat[data-on] > * {
+  position: relative;
+  z-index: 2;
+}
+.swarm-seat[data-on]:not([aria-pressed='true']) > .swarm-seat-face {
+  border-radius: 50%;
+  background: var(--paper);
+}
+/* How often the two wrote to each other; saffron once the loop breaker stopped them. */
+.swarm-seat-mark {
+  position: absolute;
+  z-index: 2;
+  right: -3px;
+  top: -3px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--ink);
+  color: var(--on-ink);
+  font: 600 10.5px/16px var(--sans);
+}
+.swarm-seat-mark[data-paused] {
+  background: var(--saffron);
+}
+.swarm-seat-mark:has(svg) {
+  padding: 0;
+}
+
+/* Members under a name of their own carry it. */
+.swarm-batch-named {
+  grid-template-columns: repeat(auto-fill, minmax(calc(var(--swarm-seat) + 86px), 1fr));
+}
+.swarm-batch-named > .swarm-seat {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+}
+.swarm-batch-named .swarm-state {
+  display: block;
+  font-size: 11.5px;
+}
+.swarm-batch-named .swarm-state > i {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: 1px;
+}
+
+.swarm-past {
+  padding-top: 8px;
+}
+.swarm-past > .overview-quiet-link {
+  margin-left: 36px;
+}
+.swarm-past .swarm-seat:not(:hover, [aria-pressed='true'], [data-on], [data-dim]) {
+  opacity: 0.6;
+}
+
+/* ---------- The selected member ---------- */
+
+.swarm-graph-detail {
+  position: sticky;
+  z-index: 3;
+  bottom: -16px;
+  padding: 10px 8px 12px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+.swarm-graph-detail > .swarm-spotlight {
+  grid-template-columns: 48px minmax(0, 1fr);
+  padding: 2px 8px;
+}
+.swarm-graph-detail .swarm-member-brief {
+  -webkit-line-clamp: 1;
+}
+.swarm-graph-peers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  max-height: 20px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 20px;
+}
+.swarm-graph-peers > .swarm-owner {
+  max-width: 100%;
+  color: var(--ink-2);
+}
+.swarm-graph-peers > .swarm-owner:hover {
+  color: var(--ink);
+}
+.swarm-graph-peers > .swarm-owner[data-paused] {
+  color: var(--saffron-ink);
+}
+
+:is(.swarm-node, .swarm-seat, .swarm-lead, .swarm-batch-label):focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: -2px;
+}
+
+@keyframes swarm-flow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .swarm-graph path {
+    animation: none !important;
+  }
+}

@@ -32,6 +32,7 @@ import {
   type SwarmIdleUnfinishedSummary,
   type SwarmWorkstreamSummary,
 } from './lib-swarm-core.ts';
+import { exchangesOf, swarmExchanges } from './lib-swarm-graph.ts';
 import {
   boardKindLabel,
   formatSwarmAccessScope,
@@ -71,7 +72,8 @@ import { Select } from './ui-select.tsx';
 import { SmoothHeight } from './ui-smooth-height.tsx';
 import { SwarmMemberTelemetryPopover } from './ui-swarm-member-telemetry.tsx';
 import { SwarmMemberChatDrawer } from './ui-swarm-member-chat.tsx';
-import { MemberFigure, memberRoleLabel, MemberName, SectionHead, StateLine } from './ui-swarm-parts.tsx';
+import { SwarmGraph } from './ui-swarm-graph.tsx';
+import { MemberFigure, memberRoleLabel, MemberName, SectionHead } from './ui-swarm-parts.tsx';
 import { RosterSubagentBadge, SpotlightSubagents, useSwarmSubagents, type SwarmSubagents } from './ui-swarm-subagents.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
 import { classifySwarmWorkerFailure, type SwarmWorkerFailureKind } from '../../swarm/src/member-error.ts';
@@ -693,7 +695,14 @@ export function SwarmPane({ host, active = true }: { host: SwarmHostConfig; acti
           />
         ) : null}
         {tab === 'graph' ? (
-          <GraphTab data={data} tiers={memberTiers} onOpenBoard={openBoard} />
+          <GraphTab
+            data={data}
+            tiers={memberTiers}
+            onOpenBoard={openBoard}
+            onOpenChat={openMemberChat}
+            onOpenTelemetry={openMemberTelemetry}
+            onSwitchModel={(member) => setSwitchingMemberName(member.name)}
+          />
         ) : null}
       </div>
       {shutdownOpen ? (
@@ -2496,107 +2505,94 @@ function ShutdownDialog({ data, host, onClose, onDone }: { data: SwarmSnapshot; 
   );
 }
 
-/** Who spawned whom: coordinator on top, workers below, helpers under their worker. */
-function GraphTab({
-  data,
-  tiers,
-  onOpenBoard,
-}: {
+/** The team drawn out, with one member up close below once it is picked. */
+function GraphTab({ data, tiers, onOpenBoard, onOpenChat, onOpenTelemetry, onSwitchModel }: {
   data: SwarmSnapshot;
   tiers: PartitionedSwarmMembers<SwarmMember>;
   onOpenBoard: (memberName: string) => void;
+  onOpenChat: (memberName: string) => void;
+  onOpenTelemetry: (memberName: string, anchorEl: HTMLElement) => void;
+  onSwitchModel: (member: SwarmMember) => void;
 }) {
-  const [showStandby, setShowStandby] = useState(false);
+  const open = isSwarmOpen(data.swarm);
+  const detailRef = useRef<HTMLElement>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const memberMenu = useMemberMenu({ canSwitchModel: open, onOpenChat, onOpenTelemetry, onSwitchModel, onOpenBoard });
+  const exchanges = useMemo(
+    () => swarmExchanges(data.active_loop_edges, new Set(data.members.map((member) => member.name))),
+    [data.active_loop_edges, data.members],
+  );
+  useEffect(() => setSelected(null), [data.swarm.id]);
+  // The detail covers the bottom of the view, so a member picked down there moves up above it.
+  useLayoutEffect(() => {
+    const detail = detailRef.current;
+    const body = detail?.closest('.swarm-body');
+    const seat = selected ? body?.querySelector(`[data-member="${CSS.escape(selected)}"]`) : null;
+    if (!detail || !body || !seat) return;
+    const box = seat.getBoundingClientRect();
+    const hidden = box.bottom + 10 - detail.getBoundingClientRect().top;
+    const above = box.top - 10 - body.getBoundingClientRect().top;
+    const top = hidden > 0 ? hidden : above < 0 ? above : 0;
+    if (top) body.scrollBy({ top, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }, [selected]);
 
-  useEffect(() => {
-    setShowStandby(false);
-  }, [data.swarm.id]);
-
-  const standbyNames = useMemo(() => new Set(tiers.standby.map((m) => m.name)), [tiers.standby]);
-  const members =
-    showStandby && tiers.standby.length > 0 ? [...tiers.current, ...tiers.standby] : tiers.current;
-  const levels = [0, 1, 2].map((depth) => members.filter((m) => m.depth === depth));
-  const maxLevelCount = Math.max(1, ...levels.map((row) => row.length));
-  const hasHelpers = levels[2]!.length > 0;
-  const hasWorkers = levels[1]!.length > 0;
-  const rowY = hasHelpers ? [15, 50, 84] : hasWorkers ? [24, 72, 92] : [46, 75, 92];
-  const minHeight = hasHelpers ? 440 : hasWorkers ? 320 : 220;
-  const minWidth = maxLevelCount * 72;
-  const width = 100;
-  // Each level divides the full width evenly; a member sits in the middle of its share.
-  const pos = new Map<string, { x: number; y: number; share: number }>();
-
-  levels.forEach((row, depth) => {
-    // Keep helpers under their parent where possible.
-    const ordered = depth === 2
-      ? [...row].sort((a, b) => (pos.get(a.spawned_by ?? '')?.x ?? 50) - (pos.get(b.spawned_by ?? '')?.x ?? 50))
-      : row;
-    ordered.forEach((member, i) => {
-      pos.set(member.name, { x: ((i + 0.5) * width) / ordered.length, y: rowY[depth]!, share: width / ordered.length });
-    });
-  });
-  const sizes = [58, 48, 38];
-  // Lines run from edge to edge of the nodes, never through their names. A node is its portrait plus
-  // 54px of padding, gaps and the two 18px text lines (.swarm-node); y is in percent of the height.
-  const reach = (depth: number) => (((sizes[depth] ?? 38) + 54) / 2 / minHeight) * 100;
+  const member = selected ? data.members.find((candidate) => candidate.name === selected) : undefined;
+  const calmStandby = member ? isCoordinatorCalmStandby(member, data) : false;
+  const summary = member ? data.member_summaries[member.name] : undefined;
+  const error = member && (member.member_state === 'failed' || member.member_state === 'unknown') ? memberErrorText(member) : null;
+  const brief = summary?.active_workstream_title || memberBrief(summary?.brief_excerpt);
+  const lead = data.members.find((candidate) => candidate.depth === 0)?.name;
+  // The coordinator talks to everyone; the members that sought each other out come first.
+  const peers = member
+    ? [...exchangesOf(new Set([member.name]), exchanges)]
+        .map(([name, peer]) => ({ name, ...peer }))
+        .sort((a, b) => Number(a.name === lead) - Number(b.name === lead))
+    : [];
+  const named = peers.slice(0, peers.length > 4 ? 3 : 4);
 
   return (
-    <div className="swarm-graph-pane">
-      {tiers.standby.length > 0 ? (
-        <button
-          type="button"
-          className="overview-quiet-link"
-          aria-pressed={showStandby}
-          onClick={() => setShowStandby((v) => !v)}
-        >
-          {showStandby
-            ? tr(`隐藏往期 ${tiers.standby.length}`, `Hide standby ${tiers.standby.length}`)
-            : tr(`显示往期 ${tiers.standby.length}`, `Show standby ${tiers.standby.length}`)}
-        </button>
-      ) : null}
-      <div className="swarm-graph-wrap">
-        <div className="swarm-graph" style={{ minWidth: minWidth + 'px', height: minHeight + 'px' }}>
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-            {members.map((member) => {
-              const parent = members.find((m) => m.name === member.spawned_by);
-              const from = parent && pos.get(parent.name);
-              const to = pos.get(member.name);
-              if (!parent || !from || !to) return null;
-              const top = from.y + reach(parent.depth);
-              const bottom = to.y - reach(member.depth);
-              const middle = (top + bottom) / 2;
-              return (
-                <path
-                  key={member.name}
-                  d={`M ${from.x} ${top} C ${from.x} ${middle}, ${to.x} ${middle}, ${to.x} ${bottom}`}
-                  data-tone={memberTone(member, { calmStandby: isCoordinatorCalmStandby(member, data) })}
-                  data-tier={standbyNames.has(member.name) ? 'standby' : undefined}
-                  vectorEffect="non-scaling-stroke"
-                />
-              );
-            })}
-          </svg>
-          {members.map((member) => {
-            const p = pos.get(member.name)!;
-            const calmStandby = isCoordinatorCalmStandby(member, data);
-            return (
-              <button
-                key={member.name}
-                type="button"
-                className="swarm-node"
-                data-tier={standbyNames.has(member.name) ? 'standby' : undefined}
-                style={{ left: p.x + '%', top: p.y + '%', maxWidth: `min(116px, ${p.share}%)` }}
-                title={tr(`点击查看 @${member.name} 的看板消息`, `Click to view @${member.name}'s board messages`)}
-                onClick={() => onOpenBoard(member.name)}
-              >
-                <MemberFigure member={member} swarmStatus={data.swarm.status} size={sizes[member.depth] ?? 38} calmStandby={calmStandby} />
-                <b>@{member.name}</b>
-                <StateLine member={member} calmStandby={calmStandby} />
-              </button>
-            );
-          })}
-        </div>
+    <div onKeyDown={(event) => { if (event.key === 'Escape' && selected) { event.stopPropagation(); setSelected(null); } }}>
+      {memberMenu.element}
+      <div className="swarm-graph-body">
+        <SwarmGraph
+          data={data}
+          tiers={tiers}
+          exchanges={exchanges}
+          selected={member ? member.name : null}
+          onSelect={setSelected}
+          onMenu={memberMenu.open}
+        />
       </div>
+      {member ? (
+        <section ref={detailRef} className="swarm-graph-detail" aria-label={'@' + member.name}>
+          <div className="swarm-spotlight" onContextMenu={(e) => memberMenu.open(e, member)}>
+            <MemberFigure member={member} swarmStatus={data.swarm.status} size={48} calmStandby={calmStandby} />
+            <div className="swarm-spotlight-copy">
+              <MemberName member={member} calmStandby={calmStandby} />
+              {error ? <p className="swarm-member-error">{error}</p> : null}
+              {brief ? <p className="swarm-member-brief" title={brief}>{brief}</p> : null}
+              {peers.length ? (
+                <p className="swarm-graph-peers">
+                  <span>{tr('来往', 'Messages')}</span>
+                  {named.map((peer) => (
+                    <button key={peer.name} type="button" className="swarm-owner" data-paused={peer.paused ? 'true' : undefined} onClick={() => setSelected(peer.name)}>
+                      {peer.name === lead ? tr('主控', 'Coordinator') : '@' + peer.name}{' '}
+                      {peer.paused ? tr(`${peer.count} 次，已暂停`, `${peer.count}, paused`) : tr(`${peer.count} 次`, `${peer.count}`)}
+                    </button>
+                  ))}
+                  {peers.length > named.length ? <span>{tr(`另有 ${peers.length - named.length} 位`, `${peers.length - named.length} more`)}</span> : null}
+                </p>
+              ) : null}
+              <div className="swarm-spotlight-foot">
+                <button type="button" className="swarm-spotlight-action" onClick={() => onOpenChat(member.name)}>{tr('对话', 'Chat')}</button>
+                <button type="button" className="swarm-spotlight-action" onClick={(e) => onOpenTelemetry(member.name, e.currentTarget)}>{tr('状态', 'Status')}</button>
+                {open ? <button type="button" className="swarm-spotlight-action" onClick={() => onSwitchModel(member)}>{tr('切换模型', 'Model')}</button> : null}
+                <button type="button" className="swarm-spotlight-action" onClick={() => onOpenBoard(member.name)}>{tr('查看消息', 'View messages')}</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }
