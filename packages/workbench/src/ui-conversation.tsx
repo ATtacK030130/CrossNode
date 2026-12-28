@@ -1112,6 +1112,7 @@ export function ChatComposer({
   provider,
   inlineQuoteKey,
   quoteInsertRequest,
+  onConsumeQuoteInsert,
   quotes = [],
   onRemoveQuote,
   onClearQuotes,
@@ -1131,6 +1132,8 @@ export function ChatComposer({
   inlineQuoteKey?: string | null;
   /** Imperative request to insert a newly selected quote at the composer's current/saved caret. */
   quoteInsertRequest?: { id: string; capture: SelectionQuoteCapture } | null;
+  /** Clears a quote insert request once consumed so composer remounts never replay stale quotes. */
+  onConsumeQuoteInsert?: (id: string) => void;
   /** Legacy standalone quoted excerpts (retained for backwards compatibility). */
   quotes?: readonly ComposerQuoteItem[];
   onRemoveQuote?: (id: string) => void;
@@ -1946,23 +1949,28 @@ export function ChatComposer({
       : tr("补充信息将排队发送（Alt+Enter 立即插队）…", "Your note queues until the turn ends (Alt+Enter steers now)…");
   const lastQuoteInsertIdRef = useRef<string | null>(null);
   const applyQuoteInsert = useEventCallback((request: { id: string; capture: SelectionQuoteCapture }) => {
-    if (lastQuoteInsertIdRef.current === request.id) return;
+    if (lastQuoteInsertIdRef.current === request.id) {
+      onConsumeQuoteInsert?.(request.id);
+      return;
+    }
     lastQuoteInsertIdRef.current = request.id;
     const normalized = normalizeQuoteText(request.capture.text);
-    if (!normalized) return;
-    const item: ComposerQuoteItem = {
-      id: request.id,
-      text: normalized,
-      ...(request.capture.turnId ? { sourceTurnId: request.capture.turnId } : {}),
-      ...(request.capture.role ? { sourceRole: request.capture.role } : {}),
-    };
-    setDismissedSlash(false);
-    setHoveredSlash(null);
-    if (richInputRef.current) {
-      richInputRef.current.insertQuote(item);
-    } else {
-      updateSegments((current) => insertQuoteIntoSegments(current, item).segments);
+    if (normalized) {
+      const item: ComposerQuoteItem = {
+        id: request.id,
+        text: normalized,
+        ...(request.capture.turnId ? { sourceTurnId: request.capture.turnId } : {}),
+        ...(request.capture.role ? { sourceRole: request.capture.role } : {}),
+      };
+      setDismissedSlash(false);
+      setHoveredSlash(null);
+      if (richInputRef.current) {
+        richInputRef.current.insertQuote(item);
+      } else {
+        updateSegments((current) => insertQuoteIntoSegments(current, item).segments);
+      }
     }
+    onConsumeQuoteInsert?.(request.id);
   });
   const focusComposerInputEvent = useEventCallback(() => focusComposerInput());
   useEffect(() => {

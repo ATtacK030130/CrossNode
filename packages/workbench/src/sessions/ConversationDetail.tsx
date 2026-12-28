@@ -618,6 +618,9 @@ export function ConversationDetail({
     },
     [mainQuoteKey, conversationId],
   );
+  const consumeQuoteInsertRequest = useCallback((id: string) => {
+    setQuoteInsertRequest((current) => (current?.id === id ? null : current));
+  }, []);
   const handleSideQuestionSelection = useCallback(
     (capture: SelectionQuoteCapture) => {
       openSideQuestionPanel?.({
@@ -627,14 +630,6 @@ export function ConversationDetail({
       });
     },
     [openSideQuestionPanel],
-  );
-  // Replies may quote a code block into the message box, like a selection quote.
-  const parentReplyActions = useReplyActions();
-  const replyActions = useMemo<ReplyActions | null>(
-    () => parentReplyActions && quoteInteractive
-      ? { ...parentReplyActions, quote: (text: string) => handleQuoteSelection({ text }) }
-      : parentReplyActions,
-    [parentReplyActions, quoteInteractive, handleQuoteSelection],
   );
   const nativeControls = useNativeControls(currentConversation?.agent_profile);
   const antigravityMissingCommands =
@@ -1294,6 +1289,15 @@ export function ConversationDetail({
   const [olderScope, setOlderScope] = useState(messageScope);
   const [end, setEnd] = useState(false);
   const [editing, setEditing] = useState<ConversationTurn | null>(null);
+  const canQuoteIntoComposer = quoteInteractive && !editing;
+  // Replies may quote a code block into the message box, like a selection quote.
+  const parentReplyActions = useReplyActions();
+  const replyActions = useMemo<ReplyActions | null>(
+    () => parentReplyActions && canQuoteIntoComposer
+      ? { ...parentReplyActions, quote: (text: string) => handleQuoteSelection({ text }) }
+      : parentReplyActions,
+    [parentReplyActions, canQuoteIntoComposer, handleQuoteSelection],
+  );
   const editController = useRef<ConversationEditController | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [antigravityReloginOpen, setAntigravityReloginOpen] = useState(false);
@@ -1307,6 +1311,7 @@ export function ConversationDetail({
     setNewContext(false);
     setContextUnavailableCode(undefined);
     setRecoveryBlockedCode(undefined);
+    setQuoteInsertRequest(null);
   }, [conversationId]);
   const [optimisticActive, setOptimisticActive] = useState<string | null>(null);
   // A sent message shows at once; the confirmed turn takes its place once loaded.
@@ -1365,6 +1370,7 @@ export function ConversationDetail({
     setJumpVisible(false);
     setJumpFresh(false);
     setDockedPlan(null);
+    setQuoteInsertRequest(null);
     setEditing(turn);
     focusComposer();
   };
@@ -3855,7 +3861,7 @@ export function ConversationDetail({
     if (hit) {
       const capture = quoteInteractive ? captureMessageSelection(log)?.capture : undefined;
       logMenu.show(event, selectionMenu(hit.text, {
-        onQuote: capture ? () => handleQuoteSelection(capture) : undefined,
+        onQuote: capture && canQuoteIntoComposer ? () => handleQuoteSelection(capture) : undefined,
         onSideQuestion: capture && openSideQuestionPanel ? () => handleSideQuestionSelection(capture) : undefined,
       }), { overSelection: true, origin: target });
       return;
@@ -3870,7 +3876,7 @@ export function ConversationDetail({
       logMenu.show(event, messageMenu({
         title: tr('你的消息', 'Your message'),
         text,
-        onQuote: quoteInteractive
+        onQuote: canQuoteIntoComposer
           ? () => handleQuoteSelection({ text, ...(turn ? { turnId: turn.id } : {}), role: 'user' })
           : undefined,
       }), { highlight: userEl, origin: target });
@@ -3885,7 +3891,7 @@ export function ConversationDetail({
         title: tr('你的消息', 'Your message'),
         meta: clock(turn.created_at),
         text,
-        onQuote: quoteInteractive ? () => handleQuoteSelection({ text, turnId: turn.id, role: 'user' }) : undefined,
+        onQuote: canQuoteIntoComposer ? () => handleQuoteSelection({ text, turnId: turn.id, role: 'user' }) : undefined,
         extra: turn.goal ? [] : [
           [{ id: 'edit', label: tr('编辑并重发', 'Edit and resend'), icon: menuIcon('rename'),
             disabled: editDisabled, title: editDisabled ? editReason : undefined, onSelect: () => startEdit(turn) }],
@@ -3918,7 +3924,7 @@ export function ConversationDetail({
         text,
         copyLabel: tr('复制回复', 'Copy reply'),
         copied: tr('已复制回复', 'Reply copied'),
-        onQuote: quoteInteractive && !running
+        onQuote: canQuoteIntoComposer && !running
           ? () => handleQuoteSelection({ text, turnId: turn.id, role: 'assistant' })
           : undefined,
         extra: [[
@@ -4036,6 +4042,7 @@ export function ConversationDetail({
       : tr('已回退对话，原版本保留在「会话版本」中', 'Conversation rewound; the original is kept under Versions'), 'ok');
   };
   const versionChanged = (chat: Conversation) => {
+    setQuoteInsertRequest(null);
     setConfirmedVersion(chat);
     setMessageEpoch((value) => value + 1);
     setOptimisticActive(chat.active_session_id);
@@ -5046,7 +5053,7 @@ export function ConversationDetail({
       ) : null}
       <TextSelectionQuotePopover
         containerRef={messageLog}
-        enabled={quoteInteractive && !editing && isFocused}
+        enabled={canQuoteIntoComposer && isFocused}
         onQuote={handleQuoteSelection}
         onSideQuestion={handleSideQuestionSelection}
       />
@@ -5560,14 +5567,14 @@ export function ConversationDetail({
                   isFocused={isFocused}
                   unfocusedHidden={isSplit && !isFocused}
                   draftKey={editing ? conversationEditDraftKey(c.id, editing.id) : 'conversation:' + c.id}
-                  inlineQuoteKey={quoteInteractive && !editing ? mainQuoteKey : null}
+                  inlineQuoteKey={canQuoteIntoComposer ? mainQuoteKey : null}
                   quoteInsertRequest={
-                    quoteInteractive &&
-                    !editing &&
+                    canQuoteIntoComposer &&
                     quoteInsertRequest?.conversationId === c.id
                       ? quoteInsertRequest
                       : null
                   }
+                  onConsumeQuoteInsert={consumeQuoteInsertRequest}
                   aboveBox={
                     swarmAction.error && !swarmStart ? (
                       <div className="call-above-wrap">
