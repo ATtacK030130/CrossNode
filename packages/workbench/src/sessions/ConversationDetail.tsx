@@ -4,7 +4,8 @@ import { useSelectedConversationPreparation } from '../lib-conversation-preparat
 import { t as tr, useLocale as useChatLocale } from '../lib-i18n.ts';
 import { CHAT_SCROLL_BOTTOM_EPSILON, resolveChatScroll, resolveChatWheel } from '../lib-chat-scroll.ts';
 import { ContextContinuation } from '../ui-context-continuation.tsx';
-import { configurationRejectionTitle, contextContinuationState, conversationContextError, isEmptyPrelaunchConfigurationRejection, isRecoveryFallbackError, isUnreadableContextError, requiresNewContextForError } from '../lib-context-continuation.ts';
+import { responseElapsed } from '../lib-conversation-timing.ts';
+import { configurationRejectionTitle, contextContinuationState, conversationContextError, interruptionKind, isEmptyPrelaunchConfigurationRejection, isRecoveryFallbackError, isUnreadableContextError, requiresNewContextForError } from '../lib-context-continuation.ts';
 import { ConversationChangesCard } from '../ui-changes-card.tsx';
 import { UserQuestionEntries, useUserQuestions } from '../ui-user-questions.tsx';
 import { ExternalWriteApprovalEntries, useExternalWriteApprovals } from '../ui-external-approvals.tsx';
@@ -3076,6 +3077,10 @@ export function ConversationDetail({
             label: active ? tr('启动中', 'Starting') : tr('待命', 'Standby'),
             tone: active ? ('active' as const) : ('muted' as const),
           };
+  // An interrupted chat that can resume just waits for the next message. Its cut turn carries the only mark.
+  const resumable = c.status === 'unknown' && !!c.context_recovery?.available;
+  const interruptedTurn = (turn: ConversationTurn) =>
+    resumable && turn.status === 'unknown' && !turn.timing?.cleanup_pending;
   const observedActivity =
     conversation.error || messages.error
       ? {
@@ -3089,6 +3094,8 @@ export function ConversationDetail({
             label: tr('档案不可用', 'Profile unavailable'),
             tone: 'wait' as const,
           }
+        : resumable && !active && !currentTurn?.timing?.cleanup_pending
+          ? { phase: 'idle', label: tr('待命', 'Standby'), tone: 'muted' as const }
         : c.status === 'unknown'
           ? {
               phase: 'unknown',
@@ -4461,9 +4468,14 @@ export function ConversationDetail({
                   turn.session?.scheduling,
                   'Waiting for resources',
                 );
-                const activity = turn === currentTurn && recordedActivity
-                  ? recordedActivity
-                  : conversationActivity(turn, queueLabel, preparationEvents);
+                const interrupted = interruptedTurn(turn);
+                const timing = { ...turn.timing, status: turn.status };
+                const activity = interrupted
+                  ? { phase: 'unknown', label: tr('已中断', 'Interrupted'), pending: '', tone: 'muted' as const,
+                      detail: tr('这一轮没有收到结束确认，部分操作可能没有完成。', 'This turn never confirmed that it finished. Some actions may be incomplete.') }
+                  : turn === currentTurn && recordedActivity
+                    ? recordedActivity
+                    : conversationActivity(turn, queueLabel, preparationEvents);
                 const spinnerActivityLabel = queued
                   ? queueLabelEn
                   : (resolveEnglishSpinnerLabel(activity) ?? 'Responding');
@@ -4637,8 +4649,8 @@ export function ConversationDetail({
                     <ChatMessage
                       role="assistant"
                       imageScopeKey={turn.id}
-                      // The timeline's runtime error row already explains an empty interrupted reply.
-                      interruptionExplained={!!stopNotice || !!resultRuntimeDiagnostic(turn.session?.result)}
+                      // The timeline's runtime error row or the mark under the reply already explains it.
+                      interruptionExplained={interrupted || !!stopNotice || !!resultRuntimeDiagnostic(turn.session?.result)}
                       text={
                         turn.goal
                           ? goalReplyText(turn.assistant_text, turn.goal.report_tag, running)
@@ -4676,7 +4688,7 @@ export function ConversationDetail({
                                 ? goalReplyText(turn.assistant_text, turn.goal.report_tag, running)
                                 : turn.assistant_text
                             }
-                            timing={{ ...turn.timing, status: turn.status }}
+                            timing={interrupted && responseElapsed(timing) === null ? undefined : timing}
                             onBranch={() => void branchFrom(turn)}
                             branchDisabled={branchDisabledFor(turn)}
                             branchBusy={branchingTurnId === turn.id}
@@ -5475,39 +5487,17 @@ export function ConversationDetail({
                   ) : null}
                   {resumeNotice ? (
                     <ContextContinuation
+                      kind={interruptionKind(c.context_recovery?.reason)}
                       selected={newContext}
-                      resultUnknown
                       onChange={setNewContext}
-                      title={c.context_recovery?.reason === 'uncertain_input'
-                        ? tr('有补充消息未确认送达，原上下文仍保留', 'A follow-up message is unconfirmed; the original context is preserved')
-                        : tr('上一轮已中断，原上下文仍保留', 'The last turn was interrupted; its context is preserved')}
-                    >
-                      {c.context_recovery?.reason === 'uncertain_input'
-                        ? tr(
-                            '可以直接继续。未确认的消息不会自动重发，如果 Agent 没有收到，再发一次即可。',
-                            'You can continue now. The unconfirmed message is not resent automatically; send it again if the Agent did not get it.',
-                          )
-                        : c.context_recovery?.reason
-                          ? tr(
-                              '可以直接继续。上一条消息可能没有送达，部分操作也可能没有完成，都不会自动重发或重做。',
-                              'You can continue now. The last message may not have arrived and some actions may be unfinished; nothing is replayed automatically.',
-                            )
-                          : tr(
-                              '发送时会先核对上次运行已结束，再续接原上下文。不会自动重发上一条消息或重做已执行的操作。',
-                              'Sending verifies the previous run has ended before resuming this context. The previous message and completed actions will not be replayed.',
-                            )}
-                    </ContextContinuation>
+                    />
                   ) : null}
                   {(needsNewContext || retryableConfiguration || recoveryFallback) && !active ? (
                     <ContextContinuation
+                      kind={needsNewContext ? 'unavailable'
+                        : !recoveryFallback ? 'configuration'
+                          : isUnreadableContextError(latestError) ? 'unreadable' : 'recovery_failed'}
                       selected={newContext}
-                      resultUnknown={c.status === 'unknown'}
-                      retryableConfiguration={retryableConfiguration}
-                      recoveryFallback={!!recoveryFallback}
-                      title={recoveryFallback && isUnreadableContextError(latestError)
-                        ? tr('原会话仍在，可切回原来的账号或服务商后重试，或改用新上下文',
-                            'The session is still there. Switch back to the original account or provider and retry, or start a new context.')
-                        : undefined}
                       onChange={setNewContext}
                     />
                   ) : null}

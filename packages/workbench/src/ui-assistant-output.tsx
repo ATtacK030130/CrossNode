@@ -104,7 +104,7 @@ export function AssistantOutputBody({ output, streaming, pending, pendingLabel, 
   const hasImages = !!output.images?.length;
   const imageOnly = hasImages && replies.length === 0 && process.length === 0;
   const interrupted = !interruptionExplained && !imageOnly && !output.rebuilding && !final && output.status === 'interrupted';
-  const unknown = !imageOnly && !output.rebuilding && !final && output.status === 'unknown';
+  const unknown = !interruptionExplained && !imageOnly && !output.rebuilding && !final && output.status === 'unknown';
   const noBody = replies.length === 0 && !hasImages;
   const showPending = noBody && process.length === 0 && pending && !interrupted && !unknown;
   const showNoFinal = noBody && !showPending && !output.rebuilding && output.status === 'completed' && !final;

@@ -15,6 +15,7 @@ import { errorHint, localizeBackendErrorMessage, type Tone } from './lib-labels.
 import { toast, toasts, useStore } from './lib-store.ts';
 import { Glyph, Icon, type IconName } from './ui-icons.tsx';
 import { Pebble } from './ui-avatar.tsx';
+import { Tip } from './ui-tip.tsx';
 import type { PresenceState } from './lib-types.ts';
 import { errorPresentation } from './lib-failure-presentation.ts';
 export { Select, type SelectProps } from './ui-select.tsx';
@@ -119,6 +120,7 @@ export function Notice({
   detail,
   action,
   icon,
+  hint,
 }: {
   tone?: Tone;
   title?: ReactNode;
@@ -126,14 +128,23 @@ export function Notice({
   detail?: ReactNode;
   action?: ReactNode;
   icon?: IconName;
+  /** Secondary explanation, shown when the icon is hovered or focused. */
+  hint?: string;
 }) {
   useLocale();
+  const mark = (
+    <Icon
+      name={icon ?? (tone === 'bad' || tone === 'wait' ? 'alert' : tone === 'accepted' ? 'check' : 'info')}
+      size={18}
+    />
+  );
   return (
     <div className="notice" data-tone={tone} role={tone === 'bad' ? 'alert' : undefined}>
-      <Icon
-        name={icon ?? (tone === 'bad' || tone === 'wait' ? 'alert' : tone === 'accepted' ? 'check' : 'info')}
-        size={18}
-      />
+      {hint ? (
+        <Tip label={hint} side="top" align="start" wide>
+          <span className="notice-hint" role="img" aria-label={hint} tabIndex={0}>{mark}</span>
+        </Tip>
+      ) : mark}
       <div className="body">
         {title ? <b>{title}</b> : null}
         {children ? <div>{children}</div> : null}

@@ -1,5 +1,6 @@
 import { t as tr } from './lib-i18n.ts';
 import { errorPresentation } from './lib-failure-presentation.ts';
+import type { Tone } from './lib-labels.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 
 const NEW_CONTEXT_ERRORS = new Set([
@@ -73,6 +74,39 @@ export function contextContinuationState({ status, unavailable, unavailableError
       (errorCode === 'AGENT_PROFILE_CHANGED' || latestErrorCode === 'AGENT_PROFILE_CHANGED'),
     ...(recoveryFallback ? { recoveryFallback: true } : {}),
   };
+}
+
+export type ContinuationKind = 'interrupted' | 'interrupted_unconfirmed' | 'uncertain_input' |
+  'recovery_failed' | 'unreadable' | 'configuration' | 'unavailable';
+
+/** Why an interrupted chat that can still resume was cut, from the reason the Host attached. */
+export const interruptionKind = (reason?: string): ContinuationKind =>
+  reason === 'uncertain_input' ? 'uncertain_input' : reason ? 'interrupted_unconfirmed' : 'interrupted';
+
+/** The line says what to do next; what stays unconfirmed or untouched goes into the hint. */
+export function continuationNotice(kind: ContinuationKind, selected: boolean): { text: string; hint?: string; tone: Tone } {
+  if (selected) return { tone: 'muted',
+    text: tr('下一条消息从新上下文开始，聊天记录会保留', 'Your next message starts a new context. Chat history is kept.') };
+  switch (kind) {
+    case 'interrupted': return { tone: 'unknown',
+      text: tr('上一轮中断了，直接发消息就能接着聊', 'The last turn was interrupted. Send a message to carry on.'),
+      hint: tr('不会自动重发上一条消息，也不会重做已执行的操作。', 'The last message is not resent and completed actions are not repeated.') };
+    case 'interrupted_unconfirmed': return { tone: 'unknown',
+      text: tr('上一轮中断了，上一条消息可能没送达，可以直接继续', 'The last turn was interrupted and your message may not have arrived. You can carry on.'),
+      hint: tr('部分操作也可能没有完成。不会自动重发或重做。', 'Some actions may also be unfinished. Nothing is resent or repeated automatically.') };
+    case 'uncertain_input': return { tone: 'unknown',
+      text: tr('有条补充消息可能没送达，需要的话再发一次', 'A follow-up message may not have arrived. Send it again if needed.'),
+      hint: tr('可以直接继续。没确认的消息不会自动重发。', 'You can carry on. The unconfirmed message is not resent automatically.') };
+    case 'recovery_failed': return { tone: 'wait',
+      text: tr('暂时接不上之前的上下文，可以再发一次试试', 'The previous context could not be resumed yet. Try sending again.') };
+    case 'unreadable': return { tone: 'wait',
+      text: tr('切回原来的账号或服务商，就能接着聊', 'Switch back to the original account or provider to carry on.'),
+      hint: tr('原会话还在，只是当前账号或服务商读不了它的内容。', 'The session is still there, but the current account or provider cannot read it.') };
+    case 'configuration': return { tone: 'wait',
+      text: tr('Agent 配置已更新，先发一条试试能否接上', 'Agent settings changed. Send a message to see if the context resumes.') };
+    case 'unavailable': return { tone: 'wait',
+      text: tr('之前的上下文接不上了，聊天记录还在', 'The previous context cannot be resumed. Chat history is kept.') };
+  }
 }
 
 /** Suppress only an empty synthetic interruption, never any text, image, or unknown execution. */

@@ -1400,35 +1400,6 @@
 .solo-agent-strip .solo-agent-model { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Last resort in very narrow strips: the clock moves to the next line as a whole, never split. */
 .solo-agent-strip .ts-state { white-space: normal; flex-wrap: wrap; row-gap: 0; }
-.chat-context-choice {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
-}
-.chat-context-choice > .check {
-  display: flex;
-  align-items: flex-start;
-  min-width: 0;
-  line-height: 1.5;
-  font-weight: 500;
-}
-.chat-context-choice > .check > input {
-  flex: 0 0 16px;
-  margin: 2px 0 0;
-}
-.chat-context-choice > .check > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.chat-context-choice > p {
-  margin: 0 0 0 24px;
-  color: var(--ink-3);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
 
 .diff-stats {
   flex: none;

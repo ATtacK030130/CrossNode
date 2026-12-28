@@ -18,7 +18,7 @@ test('configuration recovery keeps retry enabled and new-context opt-in; actual 
         const state=contextContinuationState({status:interrupted?'unknown':'failed',unavailable:false,latestErrorCode:code,contextRecovery:interrupted?{available:true}:undefined});
         const turn={status:'failed',error:{code,message:'Resume requires the same effective Agent runtime configuration. Start a new session after a runtime change.'},session:null,assistant_text:'',assistant_output:{version:1,messages:[],final_message_id:null,status:'interrupted',truncated:false}};
         return <><ChatMessage role='assistant' text='' agentName='DeepSeek Harness' assistantOutput={isEmptyPrelaunchConfigurationRejection(turn)?undefined:turn.assistant_output}><Notice title={configurationRejectionTitle(turn.error)}/></ChatMessage>
-          {interrupted?<Notice title='上一轮已中断，原上下文仍保留'/>:<ContextContinuation selected={selected} resultUnknown={false} retryableConfiguration={state.retryableConfiguration} onChange={setSelected}/>}
+          <ContextContinuation kind={state.needsNewContext?'unavailable':interrupted?'interrupted':'configuration'} selected={selected} onChange={setSelected}/>
           <form onSubmit={event=>{event.preventDefault();setSends(values=>[...values,selected?{new_context:true}:{}])}}><textarea aria-label='消息' defaultValue='继续之前的任务' disabled={state.needsNewContext&&!selected}/><button type='submit' disabled={state.needsNewContext&&!selected}>发送</button></form>
           <output data-testid='sends'>{JSON.stringify(sends)}</output></>};createRoot(document.getElementById('root')).render(<Fixture/>);`,
     resolveDir: process.cwd(), loader: 'tsx',
@@ -40,7 +40,7 @@ test('configuration recovery keeps retry enabled and new-context opt-in; actual 
   assert.equal(await page.getByText('回复已中断，未收到正文。', { exact: true }).count(), 0);
   assert.equal(await page.getByTestId('sends').innerText(), '[]');
   await page.goto(url + '?code=COORDINATOR_RESTARTED');
-  assert.equal(await page.getByRole('checkbox', { name: '下一条消息使用新上下文' }).count(), 0);
+  await page.getByText('上一轮中断了，直接发消息就能接着聊', { exact: true }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: '消息' }).isEnabled(), true);
   assert.equal(await page.getByTestId('sends').innerText(), '[]');
   await page.reload();
@@ -48,23 +48,29 @@ test('configuration recovery keeps retry enabled and new-context opt-in; actual 
   await page.getByRole('button', { name: '发送', exact: true }).click();
   assert.equal(await page.getByTestId('sends').innerText(), '[{}]', 'the new input retains context without an opt-in reset');
   await page.goto(url);
-  await page.getByText('配置已更新，可先重试续接', { exact: true }).waitFor();
-  const checkbox = page.getByRole('checkbox', { name: '下一条消息使用新上下文' });
-  assert.equal(await checkbox.isChecked(), false);
+  await page.getByText('Agent 配置已更新，先发一条试试能否接上', { exact: true }).waitFor();
+  const chooseNew = page.getByRole('button', { name: '改用新上下文', exact: true });
+  const undo = page.getByRole('button', { name: '撤销', exact: true });
+  assert.equal(await undo.count(), 0, 'a new context is never preselected');
   assert.equal(await page.getByRole('textbox', { name: '消息' }).isEnabled(), true);
   assert.equal(await page.getByText('回复已中断，未收到正文。', { exact: true }).count(), 0);
-  assert.equal(await page.getByText('上一段上下文无法继续', { exact: true }).count(), 0);
+  assert.equal(await page.getByText('之前的上下文接不上了，聊天记录还在', { exact: true }).count(), 0);
   assert.equal(await page.getByTestId('sends').innerText(), '[]', 'reading historical failure must not replay a turn');
   await page.getByRole('button', { name: '发送', exact: true }).click();
   assert.equal(await page.getByTestId('sends').innerText(), '[{}]', 'retry preserves the original native context');
-  await checkbox.check();
+  await chooseNew.click();
+  await undo.click();
+  await chooseNew.click();
+  await page.getByText('下一条消息从新上下文开始，聊天记录会保留', { exact: true }).waitFor();
   await page.getByRole('button', { name: '发送', exact: true }).click();
   assert.equal(await page.getByTestId('sends').innerText(), '[{},{"new_context":true}]');
   await page.goto(url + '?code=CONVERSATION_CONTEXT_UNAVAILABLE');
-  await page.getByText('上一段上下文无法继续', { exact: true }).waitFor();
+  await page.getByText('之前的上下文接不上了，聊天记录还在', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: '发送', exact: true }).isDisabled(), true);
-  assert.equal(await page.getByRole('checkbox').isChecked(), false);
-  await page.getByRole('checkbox').check();
+  assert.equal(await undo.count(), 0);
+  await page.getByRole('button', { name: '用新上下文继续', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: '发送', exact: true }).isEnabled(), true);
+  await undo.click();
+  assert.equal(await page.getByRole('button', { name: '发送', exact: true }).isDisabled(), true, 'undo restores the guard');
   assert.deepEqual(errors, []);
 });

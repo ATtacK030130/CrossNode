@@ -182,16 +182,12 @@ test('browser: execution records back button, deleted chat placeholder, and reco
             <div>
               <ErrorNote error={sendError} />
               {!state.needsNewContext && !state.recoveryFallback ? (
-                <ContextContinuation selected={newContext} resultUnknown onChange={setNewContext} title="上一轮已中断，原上下文仍保留">
-                  发送时会先核对上次运行已结束，再续接原上下文。不会自动重发上一条消息或重做已执行的操作。
-                </ContextContinuation>
+                <ContextContinuation kind="interrupted" selected={newContext} onChange={setNewContext} />
               ) : null}
               {state.needsNewContext || state.retryableConfiguration || state.recoveryFallback ? (
                 <ContextContinuation
+                  kind={state.needsNewContext ? 'unavailable' : state.recoveryFallback ? 'recovery_failed' : 'configuration'}
                   selected={newContext}
-                  resultUnknown={true}
-                  retryableConfiguration={state.retryableConfiguration}
-                  recoveryFallback={!!state.recoveryFallback}
                   onChange={setNewContext}
                 />
               ) : null}
@@ -235,29 +231,30 @@ test('browser: execution records back button, deleted chat placeholder, and reco
   const url = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
   await page.goto(url);
 
-  // Initial interrupted copy says sending verifies previous run first, not "直接发送下一条即可恢复".
-  await page.getByText(/发送时会先核对上次运行已结束/).waitFor();
-  assert.equal(await page.getByText(/直接发送下一条消息即可恢复续聊/).count(), 0);
   // The original context is the default; starting over is offered, never preselected.
-  await page.getByText('上一轮已中断，原上下文仍保留').waitFor();
-  assert.equal(await page.getByRole('checkbox', { name: '下一条消息使用新上下文' }).isChecked(), false);
+  await page.getByText('上一轮中断了，直接发消息就能接着聊', { exact: true }).waitFor();
+  await page.getByRole('img', { name: '不会自动重发上一条消息，也不会重做已执行的操作。' }).waitFor();
+  const chooseNew = page.getByRole('button', { name: '改用新上下文', exact: true });
+  const undo = page.getByRole('button', { name: '撤销', exact: true });
+  await chooseNew.waitFor();
+  assert.equal(await undo.count(), 0);
 
   // First send blocked by SESSION_RECOVERY_PENDING (no requestId): shows backend reason, keeps draft, shows unchecked new-context option, retry stays enabled.
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await page.getByText(/仍在确认上次 Agent 运行是否已结束/).waitFor();
   assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), '继续处理刚才的问题');
-  const checkbox = page.getByRole('checkbox', { name: '下一条消息使用新上下文' });
-  assert.equal(await checkbox.isChecked(), false);
+  await page.getByText('暂时接不上之前的上下文，可以再发一次试试', { exact: true }).waitFor();
+  assert.equal(await undo.count(), 0);
   assert.equal(await page.getByRole('button', { name: '发送', exact: true }).isEnabled(), true);
 
   // Unchecked retry sends without new_context and handles SESSION_RECOVERY_REQUIRES_REVIEW while keeping draft.
   await page.getByRole('button', { name: '发送', exact: true }).click();
   await page.getByText(/上次运行仍有未核实状态/).waitFor();
-  assert.equal(await checkbox.isChecked(), false);
+  assert.equal(await undo.count(), 0);
   assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), '继续处理刚才的问题');
 
-  // Checking new-context and sending includes new_context: true and clears draft/state.
-  await checkbox.check();
+  // Choosing new-context and sending includes new_context: true and clears draft/state.
+  await chooseNew.click();
   await page.getByRole('button', { name: '发送', exact: true }).click();
   assert.equal(await page.getByRole('textbox', { name: '消息' }).inputValue(), '');
   assert.deepEqual(JSON.parse(await page.getByTestId('sends').innerText()), [
