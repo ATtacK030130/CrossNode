@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-macos-notify"
+description = "Enables the macos_notify command without any pre-configured scope."
+commands.allow = ["macos_notify"]
+
+[[permission]]
+identifier = "deny-macos-notify"
+description = "Denies the macos_notify command without any pre-configured scope."
+commands.deny = ["macos_notify"]

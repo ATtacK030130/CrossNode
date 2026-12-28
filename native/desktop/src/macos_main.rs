@@ -52,6 +52,25 @@ fn owner(webview: &tauri::Webview, expected: &str) -> Result<(), Value> {
     Ok(())
 }
 #[tauri::command]
+fn macos_notify(
+    webview: tauri::Webview,
+    origin: tauri::State<OwnerOrigin>,
+    title: String,
+    body: String,
+) -> Result<(), Value> {
+    owner(&webview, &origin.inner().0)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_notifications::deliver_notification(&title, &body)
+            .map_err(|message| json!({"code":"NOTIFICATION_UNAVAILABLE","message":message}))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (title, body);
+        Err(json!({"code":"UNSUPPORTED_PLATFORM","message":"macOS native notifications are only available on macOS."}))
+    }
+}
+#[tauri::command]
 fn update_status(webview: tauri::Webview, origin: tauri::State<OwnerOrigin>) -> Result<Value, Value> {
     owner(&webview, &origin.inner().0)?;
     Ok(json!({"phase":"disabled","configured":false,"reason":"UNSUPPORTED_PLATFORM",
@@ -223,7 +242,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let setup_shared = shared.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .invoke_handler(tauri::generate_handler![update_status,update_check,update_download,update_install,update_cancel,update_restart,update_reveal_checkpoint,update_list_orphans])
+        .invoke_handler(tauri::generate_handler![update_status,update_check,update_download,update_install,update_cancel,update_restart,update_reveal_checkpoint,update_list_orphans,macos_notify])
         .setup(move |app| {
             // Standard Edit menu provides Cocoa Cmd-C/V/A, undo and redo inside
             // WKWebView. Its Quit item takes the same coordinated exit path.
@@ -329,6 +348,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .permission("core:window:allow-request-user-attention")
                 .permission("core:event:allow-listen").permission("core:event:allow-unlisten")
                 .permission("notification:default")
+                .permission("allow-macos-notify")
                 .permission("allow-update-status").permission("allow-update-check")
                 .permission("allow-update-download").permission("allow-update-install")
                 .permission("allow-update-cancel").permission("allow-update-restart"))?;
@@ -349,6 +369,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             });
             if !smoke {
+                #[cfg(target_os = "macos")]
+                crate::macos_notifications::install_notification_delegate(app.handle().clone());
                 window.show()?;
                 if saved.is_some_and(|size| size.maximized) { window.maximize()?; }
                 window.set_focus()?;
