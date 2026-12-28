@@ -1,0 +1,494 @@
+/* Registered, so that changing the Agent blends its colour everywhere at once. */
+@property --quota-tone {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #808080;
+}
+@property --quota-tone-2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #808080;
+}
+
+/* The colours Crossnode gives each Agent's own progress (styles-step-detail.css). */
+.quota-hero,
+.quota-tile {
+  --quota-tone: light-dark(#4d4c48, #adadad);
+  --quota-tone-2: var(--quota-tone);
+  --quota-glow: 13%;
+}
+/* Without a hue of its own a glow reads as a stain. */
+.quota-hero:is([data-provider='grok'], [data-provider='zcode'], :not([data-provider])) {
+  --quota-glow: 4%;
+}
+:is(.quota-hero, .quota-tile)[data-provider='claude'] {
+  --quota-tone: light-dark(#c96442, #d97757);
+}
+:is(.quota-hero, .quota-tile)[data-provider='codex'] {
+  --quota-tone: light-dark(#10a37f, #3fcf9f);
+}
+:is(.quota-hero, .quota-tile)[data-provider='dsh'] {
+  --quota-tone: light-dark(#4d6bfe, #7b93ff);
+}
+:is(.quota-hero, .quota-tile)[data-provider='antigravity'] {
+  --quota-tone: light-dark(#3466e8, #5f9bff);
+  --quota-tone-2: light-dark(#7a45e0, #bd97ff);
+}
+:is(.quota-hero, .quota-tile)[data-provider='minimax'] {
+  --quota-tone: light-dark(#eb2c6b, #ff5c93);
+}
+:is(.quota-hero, .quota-tile)[data-provider='grok'] {
+  --quota-tone: light-dark(#0a0a0a, #e8e9ec);
+}
+:is(.quota-hero, .quota-tile)[data-provider='pi'] {
+  --quota-tone: light-dark(#4d9abf, #7cc0e0);
+}
+:is(.quota-hero, .quota-tile)[data-provider='zcode'] {
+  --quota-tone: light-dark(#0b0c0d, #eceeee);
+}
+
+.quota-popover {
+  position: relative;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.quota-popover :is(p, dl, dd, ul) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.quota-refresh {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 1;
+}
+
+/* ---------- large dial and its reading ---------- */
+.quota-hero {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: center;
+  gap: 28px;
+  padding: 24px 24px 24px 22px;
+  background: radial-gradient(circle 230px at 122px 50%, color-mix(in srgb, var(--quota-tone) var(--quota-glow), transparent), transparent);
+  transition: --quota-tone 0.3s var(--ease), --quota-tone-2 0.3s var(--ease);
+}
+.quota-dial {
+  position: relative;
+  aspect-ratio: 1;
+}
+.quota-dial > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.quota-ring {
+  animation: quota-appear 0.24s var(--ease);
+  transition: opacity 0.15s var(--ease);
+}
+.quota-ring[data-dim] {
+  opacity: 0.22;
+}
+.quota-tick {
+  stroke: var(--line-2);
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke 0.14s linear calc(var(--at) * 0.26s), opacity 0.14s linear calc(var(--at) * 0.26s);
+}
+/* The light gathers toward the latest use. */
+.quota-tick[data-on] {
+  stroke: color-mix(in oklab, var(--quota-tone-2) calc(var(--mix) * 100%), var(--quota-tone));
+  opacity: calc(0.5 + var(--mix) * 0.5);
+}
+.quota-tick[data-ahead],
+.quota-ring[data-level='high'] .quota-tick[data-on] {
+  stroke: var(--saffron);
+}
+.quota-ring[data-level='full'] .quota-tick[data-on] {
+  stroke: var(--brick);
+}
+/* The hand of each ring, with a clear edge around it. */
+.quota-now {
+  transform-origin: 100px 100px;
+  transition: transform 0.34s var(--ease);
+}
+.quota-now line {
+  stroke: var(--ink);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+.quota-now line:first-child {
+  stroke: var(--paper);
+  stroke-width: 8;
+  stroke-linecap: butt;
+}
+.quota-now circle {
+  fill: var(--ink);
+}
+.quota-coin {
+  animation: quota-appear 0.24s var(--ease);
+}
+.quota-coin circle {
+  fill: none;
+  stroke: color-mix(in srgb, var(--quota-tone) 34%, transparent);
+  stroke-width: 1.5;
+}
+.quota-coin circle:first-child {
+  stroke: color-mix(in srgb, var(--quota-tone) 72%, transparent);
+  stroke-width: 10;
+  stroke-dasharray: 1 2;
+}
+.quota-emblem {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s var(--ease);
+}
+.quota-emblem[data-current] {
+  opacity: 1;
+}
+.quota-dial[data-reading] .quota-tick {
+  animation: quota-scan 1.8s linear infinite;
+  animation-delay: calc((var(--at) - 1) * 1.8s);
+}
+
+.quota-readings {
+  display: grid;
+  align-items: center;
+}
+.quota-reading {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0.12s linear, visibility 0s 0.12s;
+}
+.quota-reading[data-current] {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 0.22s linear 0.08s, visibility 0s;
+}
+.quota-title {
+  display: grid;
+  gap: 1px;
+  padding-right: 24px;
+}
+.quota-title b {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-title > span,
+.quota-where {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-title em {
+  font-style: normal;
+}
+.quota-title em::before {
+  content: '\00a0·\00a0';
+}
+.quota-cells {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+.quota-title + .quota-cells {
+  margin-top: 16px;
+}
+.quota-cell dt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+.quota-cell dt span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-key {
+  flex: none;
+}
+.quota-key circle {
+  fill: none;
+  stroke: var(--line-2);
+  stroke-width: 1.2;
+}
+.quota-key circle[data-current] {
+  stroke: var(--ink);
+  stroke-width: 1.7;
+}
+.quota-figure {
+  font-size: 25px;
+  font-weight: 550;
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+  white-space: nowrap;
+}
+.quota-figure i {
+  margin-left: 1px;
+  font-size: 15px;
+  font-style: normal;
+}
+.quota-figure small {
+  margin-left: 5px;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+.quota-foot {
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-cell:is([data-level='high'], [data-level='fast']) .quota-figure {
+  color: var(--saffron-ink);
+}
+.quota-cell[data-level='full'] .quota-figure {
+  color: var(--brick);
+}
+.quota-verdict {
+  display: flex;
+  gap: 6px;
+  color: var(--ink-2);
+  /* Chinese breaks after punctuation, never inside a time. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.quota-cells + .quota-verdict {
+  margin-top: 14px;
+}
+.quota-verdict svg {
+  flex: none;
+  margin-top: 2px;
+}
+.quota-verdict:is([data-level='high'], [data-level='fast']) svg {
+  color: var(--saffron);
+}
+.quota-verdict[data-level='full'] svg {
+  color: var(--brick);
+}
+
+/* ---------- small dials ---------- */
+.quota-tray {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: 4px;
+  padding: 8px;
+  border-top: 1px solid var(--line);
+}
+.quota-tile {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+  padding: 12px 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.15s var(--ease);
+}
+.quota-tile[aria-pressed='true'] {
+  background: var(--hover);
+}
+.quota-tile:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: -2px;
+}
+.quota-tile[data-waiting] {
+  color: var(--ink-3);
+  cursor: default;
+}
+.quota-tile > * {
+  max-width: 100%;
+}
+.quota-tile b {
+  overflow: hidden;
+  margin-top: 8px;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.quota-face {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+}
+.quota-face > * {
+  grid-area: 1 / 1;
+}
+.quota-mini {
+  width: 64px;
+  height: 64px;
+  overflow: visible;
+}
+.quota-mini circle {
+  fill: none;
+  stroke-width: 4;
+}
+.quota-track {
+  stroke: var(--line-2);
+  opacity: 0.7;
+}
+.quota-arc {
+  stroke: var(--quota-tone-2);
+  transition: stroke-dasharray 0.3s var(--ease);
+}
+.quota-arc-ahead,
+[data-level='high'] > .quota-arc {
+  stroke: var(--saffron);
+}
+[data-level='full'] > .quota-arc {
+  stroke: var(--brick);
+}
+.quota-mark {
+  stroke: var(--ink);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+}
+.quota-mini .quota-milled {
+  stroke: color-mix(in srgb, var(--quota-tone) 70%, transparent);
+  stroke-dasharray: 1 2;
+}
+[data-waiting] .quota-milled {
+  stroke: var(--line-2);
+}
+.quota-figures {
+  display: flex;
+  justify-content: center;
+  gap: 9px;
+  margin-top: 3px;
+  color: var(--ink-2);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.quota-figures i {
+  margin-right: 3px;
+  color: var(--ink-3);
+  font-style: normal;
+}
+.quota-figures :is([data-level='high'], [data-level='fast']) {
+  color: var(--saffron-ink);
+}
+.quota-figures [data-level='full'] {
+  color: var(--brick);
+}
+
+/* ---------- the rest ---------- */
+.quota-popover .quota-note {
+  padding: 14px 48px 14px 18px;
+  color: var(--ink-3);
+}
+.quota-popover > section {
+  border-top: 1px solid var(--line);
+}
+.quota-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 10px 18px;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  cursor: pointer;
+}
+.quota-fold:hover {
+  color: var(--ink);
+}
+.quota-fold:focus-visible {
+  outline: 2px solid var(--persimmon);
+  outline-offset: -2px;
+}
+.quota-fold svg {
+  transition: transform 0.15s var(--ease);
+}
+.quota-fold[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.quota-popover .quota-settings {
+  margin: 6px 18px 14px 40px;
+}
+.quota-hidden li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 18px;
+}
+.quota-hidden li > svg {
+  flex: none;
+  margin-top: 2px;
+}
+.quota-hidden li > div {
+  flex: 1;
+  min-width: 0;
+}
+.quota-hidden .quota-where {
+  margin-left: 7px;
+}
+.quota-hidden p {
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+@keyframes quota-appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes quota-scan {
+  from {
+    stroke: var(--ink-2);
+  }
+  30%,
+  to {
+    stroke: var(--line-2);
+  }
+}
+
+@media (max-width: 560px) {
+  .quota-hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    padding: 20px;
+    background: radial-gradient(circle 200px at 50% 110px, color-mix(in srgb, var(--quota-tone) var(--quota-glow), transparent), transparent);
+  }
+  .quota-dial {
+    width: 176px;
+    margin-inline: auto;
+  }
+  .quota-tray {
+    grid-template-columns: repeat(min(var(--columns), 3), minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .quota-popover,
+  .quota-popover * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

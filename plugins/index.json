@@ -3,5 +3,31 @@
   "repository": "ATtacK030130/CrossNode",
   "branch": "main",
   "plugins_root": "plugins",
-  "plugins": []
+  "plugins": [
+    {
+      "id": "quota",
+      "name": "Agent 额度",
+      "version": "2.0.0",
+      "description": "点顶栏左侧的图标，用表盘查看所有已接入 Agent 的额度：用了多少、是不是用得太快、什么时候重置。包括远端节点上的。",
+      "author": "ATtacK030130",
+      "homepage": "https://github.com/ATtacK030130/CrossNode/tree/main/plugins/quota",
+      "icon": "gauge",
+      "cover": "preview/cover.png",
+      "screenshots": [
+        "preview/cover.png",
+        "preview/light.png",
+        "preview/balance.png"
+      ],
+      "tags": [
+        "额度",
+        "顶栏",
+        "仪表盘"
+      ],
+      "preview": "PREVIEW.md",
+      "min_crossnode": "0.6.2",
+      "path": "plugins/quota",
+      "install_source": "ATtacK030130/CrossNode/plugins/quota",
+      "web_url": "https://github.com/ATtacK030130/CrossNode/tree/main/plugins/quota"
+    }
+  ]
 }

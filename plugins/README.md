@@ -13,7 +13,9 @@
 ## 已收录插件
 
 <!-- PLUGINS_TABLE_START -->
-暂未收录插件。欢迎按照下方规范提 PR 提交第一个插件！
+| 插件 | 版本 | 简介 | 作者 | 安装地址 |
+| --- | --- | --- | --- | --- |
+| [Agent 额度](./quota/PREVIEW.md) | `2.0.0` | 点顶栏左侧的图标，用表盘查看所有已接入 Agent 的额度：用了多少、是不是用得太快、什么时候重置。包括远端节点上的。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/quota` |
 <!-- PLUGINS_TABLE_END -->
 
 ---
