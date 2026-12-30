@@ -1,0 +1,23 @@
+{
+  "id": "operator",
+  "name": "外部接管",
+  "version": "1.0.0",
+  "description": "在顶栏与侧栏开启本机 127.0.0.1 全权桥接台，让 Grok Bot 等外部智能体通过 MCP、CLI 与 Webhook 替你驾驶 Crossnode 的全部功能，随时一键暂停。",
+  "author": "ATtacK030130",
+  "homepage": "https://github.com/ATtacK030130/CrossNode/tree/main/plugins/operator",
+  "icon": "share",
+  "cover": "preview/cover.png",
+  "screenshots": [
+    "preview/cover.png",
+    "preview/light.png",
+    "preview/console.png"
+  ],
+  "tags": [
+    "外部接管",
+    "MCP",
+    "Webhook",
+    "顶栏"
+  ],
+  "preview": "PREVIEW.md",
+  "min_crossnode": "0.6.2"
+}
