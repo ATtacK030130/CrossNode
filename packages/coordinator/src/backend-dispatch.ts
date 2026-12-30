@@ -293,6 +293,21 @@ export async function dispatchManagementProcedure(
     return backend.nodes.rejectLegacyPoolConfigure();
   if (method === 'connection_service.start')
     return startService(backend.connectionServiceDirectory, backend.defaultConnectionService);
+  if (method.startsWith('operator.')) {
+    const operator = backend.operator;
+    switch (method) {
+      case 'operator.status': return operator.status();
+      case 'operator.configure': return operator.configure(p);
+      case 'operator.enable': return operator.enable();
+      case 'operator.disable': return operator.disable();
+      case 'operator.tokens.create': return operator.createToken(p);
+      case 'operator.tokens.rotate_local': return operator.rotateLocalToken();
+      case 'operator.tokens.list': return operator.listTokens();
+      case 'operator.tokens.revoke': return operator.revokeToken(p.id);
+      case 'operator.activity.list': return operator.listActivity(p.limit);
+      case 'operator.webhook.test': return operator.testWebhook();
+    }
+  }
   if (method.startsWith('mobile.')) {
     const mobile = backend.mobile;
     if (!mobile) fail('NOT_FOUND', '此入口未启动手机访问，请从桌面设置打开。');

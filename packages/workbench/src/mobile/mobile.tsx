@@ -496,6 +496,33 @@ function Status({
   appearance: (n: number) => void;
   refresh: () => void;
 }) {
+  const [operatorEnabled, setOperatorEnabled] = useState<boolean | null>(null);
+  const [operatorBusy, setOperatorBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void api<{ enabled: boolean }>('operator.status')
+      .then((res) => {
+        if (active && typeof res?.enabled === 'boolean') setOperatorEnabled(res.enabled);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+  const toggleOperator = async () => {
+    if (operatorEnabled === null || operatorBusy) return;
+    setOperatorBusy(true);
+    try {
+      const next = await api<{ enabled: boolean }>('operator.set_enabled', {
+        enabled: !operatorEnabled,
+      });
+      if (typeof next?.enabled === 'boolean') setOperatorEnabled(next.enabled);
+    } catch {
+      // Keep previous state on transient network error.
+    } finally {
+      setOperatorBusy(false);
+    }
+  };
   const tasks = [
     pending?.approvals && pending.approvals + ' 项审批',
     pending?.reconciliation && pending.reconciliation + ' 项结果待核对',
@@ -520,6 +547,18 @@ function Status({
         <strong>{device.name}</strong>
         <span>{device.scope === 'operate' ? '可操作' : '仅查看'}</span>
       </div>
+      {operatorEnabled !== null && (
+        <div>
+          <strong>电脑外部接管</strong>
+          <span>{operatorEnabled ? '启用中' : '已暂停'}</span>
+        </div>
+      )}
+      {operatorEnabled !== null && device.scope === 'operate' && (
+        <button className="setting-action" disabled={operatorBusy} onClick={() => void toggleOperator()}>
+          <Icon name="terminal" size={17} />
+          {operatorEnabled ? '暂停电脑外部接管' : '恢复电脑外部接管'}
+        </button>
+      )}
       <h3>外观</h3>
       <Segments items={['自动', '浅色', '深色']} index={theme} select={appearance} />
       <button className="setting-action" onClick={refresh}>

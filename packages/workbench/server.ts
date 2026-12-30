@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
-import type { Server } from 'node:http';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,8 @@ import { Files } from '../p0-host/src/files.ts';
 import { projectRelativePath, resolveOwnerFilePath } from '../coordinator/src/file-preview-read.ts';
 import type { Host } from '../p0-host/src/host.ts';
 import { Backend, requestErrorOutcome } from '../coordinator/src/backend.ts';
-import { apiSchema, rpcSchema } from '../coordinator/src/contracts.ts';
+import { apiSchema, rpcSchema, type Procedure } from '../coordinator/src/contracts.ts';
+import { isIdempotentReadMethod } from '../client/src/index.ts';
 import { BrowserStreams } from './browser-stream.ts';
 import { TerminalStreams } from './terminal-stream.ts';
 import { WorkbenchWsTransport } from './ws-transport.ts';
@@ -88,6 +89,70 @@ function equal(a: string, b: string) {
   const x = Buffer.from(a),
     y = Buffer.from(b);
   return x.length === y.length && timingSafeEqual(x, y);
+}
+
+function parseBearerToken(header: string | string[] | undefined): string | null {
+  const raw = Array.isArray(header) ? header[0] : header;
+  if (!raw) return null;
+  const match = /^\s*Bearer\s+(\S+)\s*$/i.exec(raw);
+  return match ? match[1] : null;
+}
+
+function isAllowedControlHost(
+  hostHeader: string | undefined,
+  endpoint: string,
+  allowLocalhostAlias: boolean,
+): boolean {
+  if (!endpoint || !hostHeader) return false;
+  const expected = new URL(endpoint);
+  if (hostHeader === expected.host) return true;
+  if (allowLocalhostAlias && expected.port && hostHeader === `localhost:${expected.port}`) {
+    return true;
+  }
+  return false;
+}
+
+function isJsonContentType(
+  header: string | string[] | undefined,
+  allowParameters: boolean,
+): boolean {
+  const raw = Array.isArray(header) ? header[0] : header;
+  if (!raw) return false;
+  if (!allowParameters) return raw === 'application/json';
+  return raw.split(';')[0].trim().toLowerCase() === 'application/json';
+}
+
+function isOperatorReadOnlyRpc(method: Procedure): boolean {
+  if (isIdempotentReadMethod(method)) return true;
+  return /\.(read|search|stat|diff|inspect|preview|lookup|discover|catalogue|models|controls|account|inventory|capabilities|diagnostics|summary|events|land_plan|member_sessions|inspect_evidence)$/.test(
+    method,
+  );
+}
+
+function summarizeOperatorActivity(method: string, params: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const key of [
+    'project_id',
+    'conversation_id',
+    'swarm_id',
+    'question_id',
+    'operation_id',
+    'tool',
+    'member_name',
+    'target_name',
+    'name',
+    'id',
+  ]) {
+    const val = params[key];
+    if (typeof val === 'string' && val.trim()) {
+      parts.push(`${key}=${val.trim().slice(0, 64)}`);
+    }
+    if (parts.length >= 3) break;
+  }
+  if (method === 'approvals.decide' && typeof params.approved === 'boolean') {
+    parts.push(params.approved ? 'approved' : 'denied');
+  }
+  return parts.join(' ');
 }
 // Limit both the database work and the inline payload. Only whole, contiguous
 // turns can serve as a history cursor. A large single reply gets a read-only
@@ -166,6 +231,20 @@ export class WorkbenchServer {
   server?: Server;
   endpoint = '';
   backend: Backend;
+  operatorMcpHandler?: (
+    req: IncomingMessage,
+    res: ServerResponse,
+    ctx: {
+      endpoint: string;
+      principal: { id: string; name: string };
+      invoke: (
+        method: string,
+        params: Record<string, unknown>,
+        requestId?: string,
+      ) => Promise<unknown>;
+      schema: () => unknown;
+    },
+  ) => Promise<void>;
   private launchCodes = new Set<string>();
   private cookieName = 'crossnode_owner';
   private session = randomBytes(32).toString('base64url');
@@ -367,14 +446,17 @@ export class WorkbenchServer {
         res.end(JSON.stringify(body));
       };
       try {
+        const bearerCandidate = parseBearerToken(req.headers.authorization);
         if (
           !this.endpoint ||
-          req.headers.host !== new URL(this.endpoint).host ||
+          !isAllowedControlHost(req.headers.host, this.endpoint, Boolean(bearerCandidate)) ||
           (req.headers.origin && req.headers.origin !== this.endpoint)
         )
           fail('SCOPE_DENIED', 'Local control requires its own origin.');
         const url = new URL(req.url ?? '/', this.endpoint);
         if (url.pathname.startsWith('/launch/') && req.method === 'GET') {
+          if (req.headers.host !== new URL(this.endpoint).host)
+            fail('SCOPE_DENIED', 'Local control requires its own origin.');
           const code = [...this.launchCodes].find((value) => equal(url.pathname.slice(8), value));
           if (!code)
             fail(
@@ -395,7 +477,16 @@ export class WorkbenchServer {
             .map((s) => s.trim())
             .find((s) => s.startsWith(this.cookieName + '='))
             ?.slice(this.cookieName.length + 1) ?? '';
-        if (!this.session || !equal(cookie, this.session))
+        const hasOwnerCookie = Boolean(
+          this.session &&
+            req.headers.host === new URL(this.endpoint).host &&
+            equal(cookie, this.session),
+        );
+        const operatorPrincipal =
+          !hasOwnerCookie && bearerCandidate
+            ? this.backend.operator.authenticate(bearerCandidate)
+            : null;
+        if (!hasOwnerCookie && !operatorPrincipal)
           fail('AUTH_REQUIRED', 'Open this workbench using its private launch link.');
         if (this.activationGate) {
           if (url.pathname === '/api/v1/beta/activation-status' && req.method === 'GET') {
@@ -433,8 +524,9 @@ export class WorkbenchServer {
               req.method === 'POST'
             ) {
               if (
-                req.headers['x-crossnode-control'] !== '1' ||
-                req.headers.origin !== this.endpoint ||
+                (!operatorPrincipal &&
+                  (req.headers['x-crossnode-control'] !== '1' ||
+                    req.headers.origin !== this.endpoint)) ||
                 !String(req.headers['content-type'] ?? '').startsWith('application/json')
               ) {
                 fail('SCOPE_DENIED', 'Activation requires local owner JSON control headers.');
@@ -751,8 +843,38 @@ export class WorkbenchServer {
               'SCOPE_DENIED',
               'Legacy control endpoints are disabled in browser acceptance mode.',
             );
-          if (req.headers['x-crossnode-control'] !== '1')
+          if (!operatorPrincipal && req.headers['x-crossnode-control'] !== '1')
             fail('SCOPE_DENIED', 'Control requests require a same-origin client.');
+          if (url.pathname === '/api/v1/operator/mcp') {
+            if (!this.operatorMcpHandler)
+              fail('NOT_FOUND', 'Operator MCP HTTP handler is not mounted.');
+            await this.operatorMcpHandler(req, res, {
+              endpoint: this.endpoint,
+              principal: operatorPrincipal
+                ? { id: operatorPrincipal.id, name: operatorPrincipal.name }
+                : { id: 'local-owner', name: 'Local Owner' },
+              invoke: async (method, params, requestId) => {
+                const parsed = rpcSchema.parse({
+                  api_version: '1',
+                  request_id: requestId ?? randomUUID(),
+                  method,
+                  params,
+                });
+                this.rpcGuard?.(parsed.method, parsed.params);
+                const envelope = (await this.backend.invoke(parsed)) as { data: unknown };
+                if (operatorPrincipal && !isOperatorReadOnlyRpc(parsed.method)) {
+                  this.backend.operator.recordActivity(
+                    operatorPrincipal,
+                    parsed.method,
+                    summarizeOperatorActivity(parsed.method, parsed.params),
+                  );
+                }
+                return envelope.data;
+              },
+              schema: () => apiSchema(),
+            });
+            return;
+          }
           if(req.method==='GET' && url.pathname==='/api/v1/browser-stream') {
             await this.browserStreams.open(this.backend,url,res,this.rpcGuard);
             return;
@@ -1194,7 +1316,10 @@ export class WorkbenchServer {
               if (pumping || backpressured || res.destroyed) return;
               pumping = true;
               try {
-                if (host?.closed) {
+                if (
+                  host?.closed ||
+                  (operatorPrincipal && !this.backend.operator.isPrincipalActive(operatorPrincipal.id))
+                ) {
                   res.end();
                   return;
                 }
@@ -1328,7 +1453,7 @@ export class WorkbenchServer {
             return;
           }
           if (url.pathname === '/api/v1/attachments/upload' && req.method === 'POST') {
-            if (req.headers.origin !== this.endpoint)
+            if (!operatorPrincipal && req.headers.origin !== this.endpoint)
               fail('SCOPE_DENIED', 'Attachment uploads require a same-origin request.');
             const rawRequestId =
               (typeof req.headers['x-crossnode-request-id'] === 'string'
@@ -1405,6 +1530,16 @@ export class WorkbenchServer {
                   .prepare("UPDATE management_requests SET status='completed',result_json=? WHERE request_id=? AND status='accepted'")
                   .run(JSON.stringify(artifact), requestId);
               }
+              if (operatorPrincipal) {
+                this.backend.operator.recordActivity(
+                  operatorPrincipal,
+                  'artifacts.import_stream',
+                  summarizeOperatorActivity('artifacts.import_stream', {
+                    project_id: params.project_id,
+                    name: params.name,
+                  }),
+                );
+              }
               json(200, { api_version: '1', request_id: requestId ?? artifact.id, ok: true, data: artifact });
             } catch (error) {
               const info = publicError(error);
@@ -1425,8 +1560,8 @@ export class WorkbenchServer {
           }
           if (
             req.method !== 'POST' ||
-            req.headers.origin !== this.endpoint ||
-            req.headers['content-type'] !== 'application/json'
+            (!operatorPrincipal && req.headers.origin !== this.endpoint) ||
+            !isJsonContentType(req.headers['content-type'], Boolean(operatorPrincipal))
           )
             fail('SCOPE_DENIED', 'Control writes require same-origin JSON.');
           const declaredLength = Number(req.headers['content-length']);
@@ -1484,7 +1619,15 @@ export class WorkbenchServer {
               const request = rpcSchema.parse(body);
               this.rpcGuard?.(request.method, request.params);
               dispatched = true;
-              json(200, await this.backend.invoke(body));
+              const responseEnvelope = await this.backend.invoke(body);
+              if (operatorPrincipal && !isOperatorReadOnlyRpc(request.method)) {
+                this.backend.operator.recordActivity(
+                  operatorPrincipal,
+                  request.method,
+                  summarizeOperatorActivity(request.method, request.params),
+                );
+              }
+              json(200, responseEnvelope);
             } catch (error) {
               json(400, {
                 api_version: '1',
@@ -1861,20 +2004,66 @@ export class WorkbenchServer {
     });
     server.on('upgrade',(req,socket,head)=>{
       // WebSocket upgrades do not pass through the HTTP request handler.
-      // Require both our HttpOnly Owner cookie and the exact originating page.
+      // Accept either the same-origin HttpOnly Owner cookie or an authenticated Operator Bearer token.
       const cookie=(req.headers.cookie??'').split(';').map(value=>value.trim())
         .find(value=>value.startsWith(this.cookieName+'='))?.slice(this.cookieName.length+1)??'';
-      if(!this.endpoint || req.method!=='GET' || req.headers.host!==new URL(this.endpoint).host || req.headers.origin!==this.endpoint || !this.session || !equal(cookie,this.session) || (this.activationGate && !this.activationGate.isUnlocked())){
+      const bearerCandidate = parseBearerToken(req.headers.authorization);
+      const hasOwnerCookie = Boolean(
+        this.endpoint &&
+          this.session &&
+          req.headers.host === new URL(this.endpoint).host &&
+          equal(cookie, this.session),
+      );
+      if (
+        !this.endpoint ||
+        req.method !== 'GET' ||
+        !isAllowedControlHost(
+          req.headers.host,
+          this.endpoint,
+          Boolean(!hasOwnerCookie && bearerCandidate),
+        ) ||
+        (hasOwnerCookie
+          ? req.headers.origin !== this.endpoint
+          : Boolean(req.headers.origin && req.headers.origin !== this.endpoint)) ||
+        (this.activationGate && !this.activationGate.isUnlocked())
+      ) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;
       }
+      let operatorPrincipal: { id: string; name: string } | null = null;
+      if (!hasOwnerCookie) {
+        if (!bearerCandidate) {
+          socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;
+        }
+        try {
+          operatorPrincipal = this.backend.operator.authenticate(bearerCandidate);
+        } catch (err) {
+          const code = publicError(err).code;
+          const statusLine = code === 'AUTH_REQUIRED' ? '401 Unauthorized' : '403 Forbidden';
+          socket.end(`HTTP/1.1 ${statusLine}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+          return;
+        }
+      }
+      const effectiveGuard = operatorPrincipal
+        ? (method: string, params: Record<string, unknown>) => {
+            this.backend.operator.assertPrincipalActive(operatorPrincipal.id);
+            this.rpcGuard?.(method, params);
+            if (!isOperatorReadOnlyRpc(method as Procedure)) {
+              this.backend.operator.recordActivity(
+                operatorPrincipal,
+                method,
+                summarizeOperatorActivity(method, params),
+              );
+            }
+          }
+        : this.rpcGuard;
       socket.on('error',()=>{});
       const upgradeUrl = new URL(req.url ?? '/', this.endpoint);
       const upgradePromise =
         upgradeUrl.pathname === '/api/v1/ws'
-          ? this.wsTransport.upgrade(this.backend, req, socket, head, this.rpcGuard)
+          ? this.wsTransport.upgrade(this.backend, req, socket, head, effectiveGuard)
           : upgradeUrl.pathname === '/api/v1/browser-stream'
-            ? this.browserStreams.upgrade(this.backend, upgradeUrl, req, socket, head, this.rpcGuard)
-            : this.terminalStreams.upgrade(this.backend, upgradeUrl, req, socket, head, this.rpcGuard);
+            ? this.browserStreams.upgrade(this.backend, upgradeUrl, req, socket, head, effectiveGuard)
+            : this.terminalStreams.upgrade(this.backend, upgradeUrl, req, socket, head, effectiveGuard);
       void upgradePromise
         .catch(error=>{
           const code=publicError(error).code;
@@ -1922,6 +2111,7 @@ export class WorkbenchServer {
     if (!address || typeof address === 'string') throw new Error('Invalid control address');
     this.endpoint = 'http://127.0.0.1:' + address.port;
     this.backend.taskBrowsers.protectedLoopbackPorts.add(address.port);
+    this.backend.operator.publishEndpoint(this.endpoint);
     const initialHost = this.backend.hosts.get(this.initialProjectId);
     if (initialHost) await this.backend.refreshBridges(initialHost);
     if (this.activationGate?.isUnlocked()) {
@@ -1930,6 +2120,7 @@ export class WorkbenchServer {
     return { endpoint: this.endpoint, launch_url: this.issueLaunchLink() };
   }
   async close() {
+    if (this.endpoint) this.backend.operator.unpublishEndpoint(this.endpoint);
     await this.backend.mobile?.close();
     this.activationGate?.stop();
     this.session = '';
