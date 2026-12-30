@@ -348,15 +348,18 @@ export class MobileGateway {
       });
       return (result as { data: unknown }).data;
     };
-    if (method === 'operator.status') return this.backend.operator.status();
+    if (method === 'operator.status') {
+      return { enabled: this.backend.operator.status().enabled };
+    }
     if (reads.has(method)) return call(method as Procedure, p);
     switch (method) {
-      case 'operator.status':
-        return this.backend.operator.status();
       case 'operator.set_enabled': {
         if (typeof p.enabled !== 'boolean')
           fail('INVALID_REQUEST', '请指定 enabled 布尔值。');
-        return p.enabled ? this.backend.operator.enable() : this.backend.operator.disable();
+        const status = p.enabled
+          ? this.backend.operator.enable()
+          : this.backend.operator.disable();
+        return { enabled: status.enabled };
       }
       case 'conversations.send':
         return call(

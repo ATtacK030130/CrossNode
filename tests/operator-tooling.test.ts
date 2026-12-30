@@ -10,9 +10,11 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { procedures } from '../packages/coordinator/src/contracts.ts';
 import {
   executeOperatorTool,
   handleOperatorMcpHttpRequest,
+  LazyOperatorClient,
   listOperatorTools,
   OperatorDiscoveryError,
   OperatorHttpClient,
@@ -27,8 +29,10 @@ const TINY_PNG_BASE64 =
 interface MockCrossnodeServer {
   endpoint: string;
   token: string;
+  setToken: (nextToken: string) => void;
   calls: Array<{ method: string; params: Record<string, unknown>; requestId: string }>;
   state: {
+    openProjects: Set<string>;
     conversations: Map<string, Record<string, unknown>>;
     turns: Map<string, Array<Record<string, unknown>>>;
     questions: Array<Record<string, unknown>>;
@@ -43,7 +47,8 @@ interface MockCrossnodeServer {
   close: () => Promise<void>;
 }
 
-async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Promise<MockCrossnodeServer> {
+async function startMockCrossnodeServer(initialToken = 'cn_op_test_secret_123456'): Promise<MockCrossnodeServer> {
+  let currentToken = initialToken;
   const calls: Array<{ method: string; params: Record<string, unknown>; requestId: string }> = [];
   let projectSeq = 10;
   let systemSeq = 5;
@@ -53,6 +58,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
   const activeSockets = new Set<import('node:net').Socket>();
 
   const state: MockCrossnodeServer['state'] = {
+    openProjects: new Set(['proj_1']),
     conversations: new Map(),
     turns: new Map(),
     questions: [
@@ -82,6 +88,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
       {
         operation_id: 'op_approval_1',
         project_id: 'proj_1',
+        conversation_id: 'conv_existing',
         tool: 'commands_exec',
         grant_id: 'grant_1',
         approval_state: 'pending',
@@ -111,6 +118,10 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
             title: 'Parallel Feature Swarm',
             status: 'paused',
             epoch: 1,
+            overview: {
+              decisions: ['Use localhost Bearer bridge with zero over-defense'],
+              workstreams: [],
+            },
             updated_at: new Date().toISOString(),
           },
           members: [
@@ -179,6 +190,10 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
   };
 
   async function dispatchRpc(method: string, params: Record<string, unknown>, requestId: string): Promise<unknown> {
+    const schema = (procedures as Record<string, { parse: (v: unknown) => unknown }>)[method];
+    if (schema) {
+      params = schema.parse(params) as Record<string, unknown>;
+    }
     calls.push({ method, params, requestId });
 
     switch (method) {
@@ -196,7 +211,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
             name: 'CrossNode',
             root: 'D:/PythonCode/Agent/work',
             node_id: 'local',
-            open: true,
+            open: state.openProjects.has('proj_1'),
             created_at: new Date().toISOString(),
           },
           {
@@ -204,11 +219,12 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
             name: 'ArchivedApp',
             root: 'D:/PythonCode/ArchivedApp',
             node_id: 'local',
-            open: false,
+            open: state.openProjects.has('proj_closed'),
             created_at: new Date().toISOString(),
           },
         ];
       case 'projects.open':
+        state.openProjects.add(String(params.project_id));
         return { project_id: params.project_id, open: true };
       case 'projects.register':
         return { id: params.id, name: params.name, root: params.root, open: true };
@@ -225,11 +241,16 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
       case 'workspaces.changes':
         return {
           workspace_id: params.workspace_id,
-          inspection_hash: 'sha256:' + 'b'.repeat(64),
           files: [
             { path: 'src/feature.ts', unchanged: false, diff: '+export const ok = true;' },
             { path: 'README.md', unchanged: true, diff: '' },
           ],
+        };
+      case 'workspaces.compare':
+        return {
+          workspace_id: params.workspace_id,
+          paths: params.paths,
+          inspection_hash: 'sha256:' + 'b'.repeat(64),
         };
       case 'workspaces.integrate':
         return {
@@ -253,6 +274,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
             name: 'Claude Code',
             node_id: 'local',
             provider: 'claude',
+            executable: 'claude',
             revision: 7,
           },
           {
@@ -260,6 +282,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
             name: 'Codex App',
             node_id: 'local',
             provider: 'codex',
+            executable: 'codex',
             revision: 4,
           },
         ];
@@ -270,6 +293,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
           name: id === 'prof_codex' ? 'Codex App' : 'Claude Code',
           node_id: 'local',
           provider: id === 'prof_codex' ? 'codex' : 'claude',
+          executable: id === 'prof_codex' ? 'codex' : 'claude',
           revision: id === 'prof_codex' ? 4 : 7,
           archived: false,
           created_at: new Date().toISOString(),
@@ -350,7 +374,10 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
         const found = state.approvals.find((a) => a.operation_id === params.operation_id);
         if (!found) throw Object.assign(new Error('Approval not found'), { code: 'NOT_FOUND' });
         if (params.approved && found.revalidation_required) {
-          throw Object.assign(new Error('Revalidation required'), { code: 'REVALIDATION_REQUIRED' });
+          throw Object.assign(new Error('Revalidation required'), {
+            code: 'APPROVAL_REVALIDATION_REQUIRED',
+            outcome: 'rejected',
+          });
         }
         found.approval_state = params.approved ? 'approved' : 'denied';
         return {
@@ -389,6 +416,12 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
         return c;
       }
       case 'conversations.create': {
+        if (!state.openProjects.has(String(params.project_id))) {
+          throw Object.assign(new Error('Project is closed.'), {
+            code: 'PROJECT_CLOSED',
+            outcome: 'rejected',
+          });
+        }
         const id = String(params.id);
         const workLoc = params.work_location as { kind?: string } | undefined;
         const conv = {
@@ -404,6 +437,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
           active_session_id: null,
           turn_count: 0,
           settings: params.settings,
+          runtime_options: params.runtime_options ?? {},
           usage_limit_continue_state: null,
           updated_at: new Date().toISOString(),
         };
@@ -415,8 +449,20 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
         const convId = String(params.conversation_id);
         const conv = state.conversations.get(convId);
         if (!conv) throw Object.assign(new Error('Conversation not found'), { code: 'NOT_FOUND' });
+        if (!state.openProjects.has(String(conv.project_id))) {
+          throw Object.assign(new Error('Project is closed.'), {
+            code: 'PROJECT_CLOSED',
+            outcome: 'rejected',
+          });
+        }
         if (params.expected_revision !== conv.revision) {
           throw Object.assign(new Error('Revision mismatch'), { code: 'VERSION_CONFLICT' });
+        }
+        if (params.settings !== undefined) {
+          conv.settings = params.settings;
+        }
+        if (params.runtime_options !== undefined) {
+          conv.runtime_options = params.runtime_options;
         }
         conv.revision = Number(conv.revision) + 1;
         conv.turn_count = Number(conv.turn_count ?? 0) + 1;
@@ -443,8 +489,13 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
         state.onSendHook?.(convId, turnId, params);
         return { conversation: conv, turn };
       }
-      case 'conversations.messages':
-        return state.turns.get(String(params.conversation_id)) ?? [];
+      case 'conversations.messages': {
+        const list = state.turns.get(String(params.conversation_id)) ?? [];
+        if (typeof params.turn_id === 'string') {
+          return list.filter((t) => t.id === params.turn_id);
+        }
+        return list;
+      }
       case 'conversations.changes_summary':
         return { changed_files: 1, additions: 12, deletions: 2 };
       case 'conversations.changes_detail':
@@ -452,7 +503,7 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
       case 'conversations.cancel':
         return { cancelled: true, conversation_id: params.conversation_id };
       case 'swarm.list':
-        return [...state.swarms.values()].map((s) => s.swarm);
+        return { swarms: [...state.swarms.values()].map((s) => s.swarm) };
       case 'swarm.snapshot': {
         const snap = state.swarms.get(String(params.swarm_id));
         if (!snap) throw Object.assign(new Error('Swarm not found'), { code: 'NOT_FOUND' });
@@ -593,6 +644,30 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
         return { query: params.query, total_returned: 1, next_offset: null, hits: [{ doc_id: 'doc_1', title: 'Operator design' }] };
       case 'memory.list':
         return [{ id: 'mem_1', scope_kind: 'project', slug: 'operator-bridge', title: 'Operator Bridge' }];
+      case 'memory.promote_swarm_decisions':
+        return {
+          promoted: true,
+          project_id: params.project_id,
+          swarm_id: params.swarm_id,
+          decisions: params.decisions,
+        };
+      case 'task_browsers.open':
+        return {
+          browser_id: params.id,
+          target: params.target,
+          url: params.url ?? null,
+          service_id: params.service_id ?? null,
+        };
+      case 'browsers.create':
+        return {
+          id: params.id,
+          service_id: params.service_id,
+        };
+      case 'browsers.navigate':
+        return {
+          browser_id: params.browser_id,
+          url: params.url,
+        };
       case 'plugins.list':
         return [{ id: 'quota-plugin', name: 'Quota Dashboard', enabled: true }];
       default:
@@ -604,14 +679,11 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const auth = req.headers.authorization;
-    if (auth !== `Bearer ${token}`) {
+    if (auth !== `Bearer ${currentToken}`) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(
         JSON.stringify({
-          api_version: '1',
-          request_id: null,
-          ok: false,
-          error: { code: 'AUTH_REQUIRED', message: 'Invalid or missing Operator Bearer token.', outcome: 'rejected' },
+          error: { code: 'AUTH_REQUIRED', message: 'Invalid or missing Operator Bearer token.' },
         }),
       );
       return;
@@ -713,7 +785,12 @@ async function startMockCrossnodeServer(token = 'cn_op_test_secret_123456'): Pro
 
   return {
     endpoint,
-    token,
+    get token() {
+      return currentToken;
+    },
+    setToken(nextToken: string) {
+      currentToken = nextToken;
+    },
     calls,
     state,
     emitProjectEvent(_projectId, kind, payload) {
@@ -836,9 +913,11 @@ test('high-level operator tools, SSE wait_mode wakeup, vision screenshots, and 1
     const overview = JSON.parse((overviewRes.content[0] as { type: 'text'; text: string }).text);
     assert.equal(overview.projects.length, 2);
     assert.equal(overview.agent_profiles.length, 2);
-    assert.equal(overview.quota.quota.five_hour_remaining_pct, 84);
+    assert.equal(overview.quota.by_profile.length, 2);
+    assert.equal(overview.quota.by_profile[0].dashboard.five_hour_remaining_pct, 88);
     assert.equal(overview.open_projects_activity.length, 1);
     assert.equal(overview.open_projects_activity[0].active_conversations.length, 1);
+    assert.equal(overview.open_projects_activity[0].active_swarms.length, 1);
 
     // 2. cn_inbox
     const inboxRes = await executeOperatorTool('cn_inbox', {}, client);
@@ -918,6 +997,38 @@ test('high-level operator tools, SSE wait_mode wakeup, vision screenshots, and 1
     );
     assert.ok(!decideLanding.isError);
 
+    // Negative / unknown decision safety: "reject" must call swarm.landing_abort, and unknown strings must error
+    const decideRejectLanding = await executeOperatorTool(
+      'cn_decide',
+      {
+        kind: 'swarm_landing',
+        project_id: 'proj_1',
+        swarm_id: 'swarm_1',
+        landing_id: 'land_reject_1',
+        decision: 'reject',
+      },
+      client,
+    );
+    assert.ok(!decideRejectLanding.isError);
+    assert.equal(
+      JSON.parse((decideRejectLanding.content[0] as { type: 'text'; text: string }).text).decision,
+      'abort',
+    );
+    assert.ok(mock.calls.some((c) => c.method === 'swarm.landing_abort' && c.params.landing_id === 'land_reject_1'));
+
+    const decideTypoLanding = await executeOperatorTool(
+      'cn_decide',
+      {
+        kind: 'swarm_landing',
+        project_id: 'proj_1',
+        swarm_id: 'swarm_1',
+        landing_id: 'land_typo_1',
+        decision: 'maybe_later',
+      },
+      client,
+    );
+    assert.equal(decideTypoLanding.isError, true);
+
     const decideBudget = await executeOperatorTool(
       'cn_decide',
       {
@@ -954,6 +1065,7 @@ test('high-level operator tools, SSE wait_mode wakeup, vision screenshots, and 1
     assert.ok(!wtIntegrate.isError);
     const wtIntData = JSON.parse((wtIntegrate.content[0] as { type: 'text'; text: string }).text);
     assert.deepEqual(wtIntData.paths, ['src/feature.ts']);
+    assert.ok(mock.calls.some((c) => c.method === 'workspaces.compare'));
 
     const profModels = await executeOperatorTool(
       'cn_profiles',
@@ -1132,7 +1244,132 @@ test('high-level operator tools, SSE wait_mode wakeup, vision screenshots, and 1
     assert.equal(nodeImgRes.content.length, 2);
     assert.equal(nodeImgRes.content[1]?.type, 'image');
 
-    // 8. cn_memory_history, cn_rpc_schema, cn_rpc_call (100% escape hatch)
+    // 8. cn_memory_history (including auto-extracted promote_swarm_decisions), browser_open, cn_chat_drive settings preservation & wait, cn_rpc_schema, cn_rpc_call
+    const promoteRes = await executeOperatorTool(
+      'cn_memory_history',
+      {
+        action: 'memory_promote_swarm_decisions',
+        project_id: 'proj_1',
+        swarm_id: 'swarm_1',
+      },
+      client,
+    );
+    assert.ok(!promoteRes.isError);
+    assert.deepEqual(
+      JSON.parse((promoteRes.content[0] as { type: 'text'; text: string }).text).decisions,
+      ['Use localhost Bearer bridge with zero over-defense'],
+    );
+
+    const browserUrlOpenRes = await executeOperatorTool(
+      'cn_verify',
+      {
+        action: 'browser_open',
+        project_id: 'proj_1',
+        url: 'http://127.0.0.1:4173/dashboard',
+      },
+      client,
+    );
+    assert.ok(!browserUrlOpenRes.isError);
+    assert.ok(mock.calls.some((c) => c.method === 'task_browsers.open' && c.params.url === 'http://127.0.0.1:4173/dashboard'));
+
+    const browserSvcUrlRes = await executeOperatorTool(
+      'cn_verify',
+      {
+        action: 'browser_open',
+        project_id: 'proj_1',
+        service_id: 'svc_web',
+        url: 'http://127.0.0.1:4173/settings',
+      },
+      client,
+    );
+    assert.ok(!browserSvcUrlRes.isError);
+    assert.ok(mock.calls.some((c) => c.method === 'browsers.navigate' && c.params.url === 'http://127.0.0.1:4173/settings'));
+
+    // Settings & runtime_options preservation on send + auto-open closed project + action: "wait"
+    mock.state.onSendHook = undefined;
+    const closedConvRes = await executeOperatorTool(
+      'cn_chat_drive',
+      {
+        action: 'create_and_send',
+        project_id: 'proj_closed',
+        text: 'Open closed project automatically',
+        settings: { work_mode: 'plan' },
+        model: 'claude-opus-4-6',
+        wait_mode: 'none',
+      },
+      client,
+    );
+    assert.ok(!closedConvRes.isError);
+    assert.ok(mock.state.openProjects.has('proj_closed'));
+    const closedConvData = JSON.parse((closedConvRes.content[0] as { type: 'text'; text: string }).text);
+    const planConvId = String(closedConvData.conversation_id);
+
+    // Finish first turn before sending follow-up
+    const planConv = mock.state.conversations.get(planConvId)!;
+    planConv.active_session_id = null;
+    planConv.status = 'idle';
+    const firstTurn = mock.state.turns.get(planConvId)?.[0];
+    if (firstTurn) firstTurn.status = 'succeeded';
+
+    const followUpRes = await executeOperatorTool(
+      'cn_chat_drive',
+      {
+        action: 'send',
+        conversation_id: planConvId,
+        text: 'Follow up without wiping plan work_mode or model',
+        reasoning_effort: 'high',
+        wait_mode: 'none',
+      },
+      client,
+    );
+    assert.ok(!followUpRes.isError);
+    const followUpData = JSON.parse((followUpRes.content[0] as { type: 'text'; text: string }).text);
+    const followUpTurnId = String(followUpData.turn_id);
+    const sendCallsToPlan = mock.calls.filter(
+      (c) => c.method === 'conversations.send' && c.params.conversation_id === planConvId,
+    );
+    const secondSendCall = sendCallsToPlan[1]!;
+    assert.equal(secondSendCall.params.settings, undefined, 'send without permission_mode/settings must omit settings');
+    assert.equal((planConv.settings as { work_mode?: string })?.work_mode, 'plan');
+    assert.deepEqual(secondSendCall.params.runtime_options, {
+      model: 'claude-opus-4-6',
+      reasoning_effort: 'high',
+    });
+
+    // Resume waiting via action: "wait"
+    setTimeout(() => {
+      planConv.active_session_id = null;
+      planConv.status = 'idle';
+      const turns = mock.state.turns.get(planConvId) ?? [];
+      const target = turns.find((t) => t.id === followUpTurnId);
+      if (target) {
+        target.status = 'succeeded';
+        target.assistant_text = 'Completed after resumed wait.';
+      }
+      mock.emitProjectEvent('proj_closed', 'conversation.turn_finished', {
+        project_id: 'proj_closed',
+        conversation_id: planConvId,
+        turn_id: followUpTurnId,
+        session_id: `sess_${followUpTurnId}`,
+        status: 'succeeded',
+      });
+    }, 40);
+
+    const resumedWaitRes = await executeOperatorTool(
+      'cn_chat_drive',
+      {
+        action: 'wait',
+        conversation_id: planConvId,
+        turn_id: followUpTurnId,
+        wait_timeout_ms: 5000,
+      },
+      client,
+    );
+    assert.ok(!resumedWaitRes.isError);
+    const resumedWaitData = JSON.parse((resumedWaitRes.content[0] as { type: 'text'; text: string }).text);
+    assert.equal(resumedWaitData.wait_outcome, 'turn_finished');
+    assert.equal(resumedWaitData.latest_turn.assistant_text, 'Completed after resumed wait.');
+
     const memRes = await executeOperatorTool(
       'cn_memory_history',
       { action: 'history_search', query: 'Operator' },
@@ -1291,6 +1528,52 @@ test('mcp-http handles Streamable HTTP JSON-RPC 2.0 handshake, notifications, to
     assert.equal(callJson.result.content.length, 2);
     assert.equal(callJson.result.content[1]?.type, 'image');
     assert.equal(callJson.result.content[1]?.data, TINY_PNG_BASE64);
+
+    // 5. Long-wait over HTTP MCP (>320ms) must NOT be prematurely aborted when request body stream closes
+    mock.state.onSendHook = (convId, turnId) => {
+      setTimeout(() => {
+        const conv = mock.state.conversations.get(convId)!;
+        conv.active_session_id = null;
+        conv.status = 'idle';
+        const turns = mock.state.turns.get(convId) ?? [];
+        const turn = turns.find((item) => item.id === turnId);
+        if (turn) {
+          turn.status = 'succeeded';
+          turn.assistant_text = 'Finished after 320ms over HTTP MCP.';
+        }
+      }, 320);
+    };
+
+    const httpWaitStart = Date.now();
+    const waitCallRes = await fetch(mcpUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'cn_chat_drive',
+          arguments: {
+            action: 'create_and_send',
+            project_id: 'proj_1',
+            text: 'Delayed HTTP MCP wait test',
+            wait_mode: 'until_attention_or_done',
+            wait_timeout_ms: 5000,
+          },
+        },
+      }),
+    });
+    const httpWaitElapsed = Date.now() - httpWaitStart;
+    assert.equal(waitCallRes.status, 200);
+    assert.ok(httpWaitElapsed >= 280, `HTTP MCP wait returned too early (${httpWaitElapsed}ms)`);
+    const waitCallJson = (await waitCallRes.json()) as {
+      result: { isError?: boolean; content: Array<{ type: string; text?: string }> };
+    };
+    assert.notEqual(waitCallJson.result.isError, true);
+    const waitCallData = JSON.parse(waitCallJson.result.content[0]?.text ?? '{}');
+    assert.equal(waitCallData.wait_outcome, 'turn_finished');
+    assert.equal(waitCallData.latest_turn.assistant_text, 'Finished after 320ms over HTTP MCP.');
   } finally {
     await mock.close();
   }
@@ -1338,6 +1621,62 @@ test('scripts/cn.ts CLI subcommands and remote bundle crossnode-operator-mcp.mjs
     const setupReport = JSON.parse(capturedOut.join('\n'));
     assert.equal(setupReport.status, 'connected_ready');
     assert.ok(String(setupReport.skill_path).endsWith('skills/crossnode-operator/SKILL.md'));
+
+    // Verify CLI positional parsing with --project and --text flags
+    mock.state.onSendHook = undefined;
+    capturedOut.length = 0;
+    const codeChatCreate = await runOperatorCli(
+      [
+        'chat',
+        'create',
+        '--project',
+        'proj_1',
+        '--no-wait',
+        '--json',
+        '--endpoint',
+        mock.endpoint,
+        '--token',
+        mock.token,
+        'Build operator widget',
+      ],
+      {
+        stdout: (s) => capturedOut.push(s),
+        stderr: (s) => capturedErr.push(s),
+      },
+    );
+    assert.equal(codeChatCreate, 0, capturedErr.join('\n'));
+    const createdViaCli = JSON.parse(capturedOut.join('\n'));
+    assert.equal(createdViaCli.wait_outcome, 'not_waited');
+    assert.equal(createdViaCli.send_result.turn.text, 'Build operator widget');
+
+    // Finish turn on createdViaCli.conversation_id then test `chat send <convId> --text "..."`
+    const cliConv = mock.state.conversations.get(String(createdViaCli.conversation_id))!;
+    cliConv.active_session_id = null;
+    cliConv.status = 'idle';
+    capturedOut.length = 0;
+    const codeChatSendFlag = await runOperatorCli(
+      [
+        'chat',
+        'send',
+        String(createdViaCli.conversation_id),
+        '--text',
+        'Follow up via --text flag',
+        '--no-wait',
+        '--json',
+        '--endpoint',
+        mock.endpoint,
+        '--token',
+        mock.token,
+      ],
+      {
+        stdout: (s) => capturedOut.push(s),
+        stderr: (s) => capturedErr.push(s),
+      },
+    );
+    assert.equal(codeChatSendFlag, 0, capturedErr.join('\n'));
+    const sentViaCli = JSON.parse(capturedOut.join('\n'));
+    assert.equal(sentViaCli.conversation_id, createdViaCli.conversation_id);
+    assert.equal(sentViaCli.send_result.turn.text, 'Follow up via --text flag');
 
     // Spawn real `node scripts/cn.ts` subprocess
     const cliSubprocess = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
@@ -1402,6 +1741,12 @@ test('scripts/cn.ts CLI subcommands and remote bundle crossnode-operator-mcp.mjs
       (a) => a.filename === 'crossnode-operator-mcp.mjs',
     );
     assert.ok(operatorArtifact, 'manifest.json must include crossnode-operator-mcp.mjs');
+    const cliArtifact = manifest.artifacts.find(
+      (a) => a.filename === 'crossnode-operator-cli.mjs',
+    );
+    assert.ok(cliArtifact, 'manifest.json must include crossnode-operator-cli.mjs');
+    const cliBundleBytes = await fs.readFile(path.join(remoteDir, 'crossnode-operator-cli.mjs'));
+    assert.ok(cliBundleBytes.every((b) => b <= 127), 'CLI bundle must be 100% ASCII');
 
     const bundlePath = path.join(remoteDir, 'crossnode-operator-mcp.mjs');
     const bundleBytes = await fs.readFile(bundlePath);
@@ -1467,6 +1812,16 @@ test('scripts/cn.ts CLI subcommands and remote bundle crossnode-operator-mcp.mjs
       const afterOpenContent = afterOpenCall.content as Array<{ type: string; text?: string }>;
       const parsedOverview = JSON.parse(afterOpenContent[0]?.text ?? '{}');
       assert.equal(parsedOverview.projects[0].id, 'proj_1');
+
+      // Now simulate live token rotation (401 { error } without ok) while stdio MCP stays running!
+      const rotatedToken = 'cn_op_rotated_secret_999888';
+      mock.setToken(rotatedToken);
+      await fs.writeFile(credsPath, JSON.stringify({ token: rotatedToken }));
+
+      const afterRotateCall = await mcpClient.callTool({ name: 'cn_overview', arguments: {} });
+      assert.ok(!afterRotateCall.isError, JSON.stringify(afterRotateCall));
+      const afterRotateContent = afterRotateCall.content as Array<{ type: string; text?: string }>;
+      assert.equal(JSON.parse(afterRotateContent[0]?.text ?? '{}').projects[0].id, 'proj_1');
     } finally {
       await mcpClient.close();
     }

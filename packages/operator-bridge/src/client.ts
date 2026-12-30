@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { requestErrorOutcome } from '../../contracts/src/request-outcome.ts';
 import {
   normalizeOperatorEndpoint,
   resolveOperatorConnection,
@@ -61,8 +62,13 @@ export class OperatorRpcError extends Error {
     requestId: string,
     httpStatus: number | null = null,
     outcome: 'rejected' | 'unknown' = 'unknown',
+    options?: { cause?: unknown },
   ) {
-    super(message);
+    if (options) {
+      super(message, options);
+    } else {
+      super(message);
+    }
     this.name = 'OperatorRpcError';
     this.code = code;
     this.requestId = requestId;
@@ -74,6 +80,28 @@ export class OperatorRpcError extends Error {
 export function newOperatorId(prefix = 'cn'): string {
   const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'cn';
   return `${cleanPrefix}_${randomUUID()}`.slice(0, 100);
+}
+
+function isConnectionRefusedError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 4) return false;
+  const rec = error as Record<string, unknown>;
+  if (rec.code === 'ECONNREFUSED') return true;
+  if (Array.isArray(rec.errors) && rec.errors.length > 0) {
+    if (rec.errors.every((sub) => isConnectionRefusedError(sub, depth + 1))) {
+      return true;
+    }
+  }
+  if (rec.cause && isConnectionRefusedError(rec.cause, depth + 1)) {
+    return true;
+  }
+  if (
+    typeof rec.message === 'string' &&
+    /\bECONNREFUSED\b/.test(rec.message) &&
+    rec.code !== 'RPC_ERROR'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function extractErrorFields(value: unknown): {
@@ -102,10 +130,36 @@ function parseRpcEnvelope<T>(value: unknown, requestId: string, httpStatus: numb
       'Crossnode did not return a JSON object envelope.',
       requestId,
       httpStatus,
-      'unknown',
+      httpStatus === 401 || httpStatus === 403 ? 'rejected' : 'unknown',
     );
   }
   const envelope = value as Record<string, unknown>;
+  if (httpStatus < 200 || httpStatus >= 300 || envelope.ok === false) {
+    const err = extractErrorFields(value);
+    const confirmedOutcome =
+      (envelope.api_version === '1' &&
+      envelope.request_id === requestId &&
+      envelope.ok === false &&
+      err?.code
+        ? err.outcome
+        : undefined) ?? err?.outcome;
+    throw new OperatorRpcError(
+      err?.code ??
+        (httpStatus === 401
+          ? 'AUTH_REQUIRED'
+          : httpStatus === 403
+            ? 'SCOPE_DENIED'
+            : httpStatus === 404
+              ? 'NOT_FOUND'
+              : httpStatus >= 400
+                ? 'HTTP_ERROR'
+                : 'RPC_FAILED'),
+      err?.message ?? `Crossnode RPC request failed (HTTP ${httpStatus}).`,
+      requestId,
+      httpStatus,
+      confirmedOutcome ?? (httpStatus === 401 || httpStatus === 403 ? 'rejected' : 'unknown'),
+    );
+  }
   if (typeof envelope.ok !== 'boolean') {
     throw new OperatorRpcError(
       'INVALID_RESPONSE',
@@ -113,30 +167,6 @@ function parseRpcEnvelope<T>(value: unknown, requestId: string, httpStatus: numb
       requestId,
       httpStatus,
       'unknown',
-    );
-  }
-  if (httpStatus < 200 || httpStatus >= 300 || envelope.ok === false) {
-    const err = extractErrorFields(value);
-    const confirmedOutcome =
-      envelope.api_version === '1' &&
-      envelope.request_id === requestId &&
-      envelope.ok === false &&
-      err?.code
-        ? err.outcome
-        : undefined;
-    throw new OperatorRpcError(
-      err?.code ??
-        (httpStatus === 401
-          ? 'AUTH_REQUIRED'
-          : httpStatus === 403
-            ? 'SCOPE_DENIED'
-            : httpStatus >= 400
-              ? 'HTTP_ERROR'
-              : 'RPC_FAILED'),
-      err?.message ?? `Crossnode RPC request failed (HTTP ${httpStatus}).`,
-      requestId,
-      httpStatus,
-      confirmedOutcome ?? (httpStatus === 401 || httpStatus === 403 ? 'rejected' : 'unknown'),
     );
   }
   if (
@@ -253,31 +283,31 @@ export async function pollOperatorEvents(
 
     if (options.sessionId) {
       try {
-        const sessPage = await executor.invokeRpc<
-          Array<Record<string, unknown>> | { events?: Array<Record<string, unknown>> }
-        >('sessions.events', {
-          session_id: options.sessionId,
-          after: sessionCursor,
-          limit: 100,
-        });
-        const list = Array.isArray(sessPage)
-          ? sessPage
-          : Array.isArray(sessPage?.events)
-            ? sessPage.events
-            : [];
-        for (const raw of list) {
-          const seq = typeof raw.sequence === 'number' ? raw.sequence : sessionCursor + 1;
-          if (seq > sessionCursor) sessionCursor = seq;
-          const ev: OperatorEvent = {
-            source: 'session',
-            target: options.sessionId,
-            sequence: seq,
-            kind: typeof raw.kind === 'string' ? raw.kind : 'unknown',
-            payload: raw.payload,
-            created_at:
-              typeof raw.created_at === 'string' ? raw.created_at : new Date().toISOString(),
-          };
-          if (await options.onEvent(ev)) return 'matched';
+        const sessEvents = await executor.invokeRpc<Array<Record<string, unknown>>>(
+          'sessions.events',
+          {
+            session_id: options.sessionId,
+            after: sessionCursor,
+            limit: 100,
+            stream_events: 'usage',
+            exclude_subagents: true,
+          },
+        );
+        if (Array.isArray(sessEvents)) {
+          for (const raw of sessEvents) {
+            const seq = typeof raw.sequence === 'number' ? raw.sequence : sessionCursor + 1;
+            if (seq > sessionCursor) sessionCursor = seq;
+            const ev: OperatorEvent = {
+              source: 'session',
+              target: options.sessionId,
+              sequence: seq,
+              kind: typeof raw.kind === 'string' ? raw.kind : 'unknown',
+              payload: raw.payload,
+              created_at:
+                typeof raw.created_at === 'string' ? raw.created_at : new Date().toISOString(),
+            };
+            if (await options.onEvent(ev)) return 'matched';
+          }
         }
       } catch {
         // Ignore unsupported sessions.events in minimal mocks.
@@ -371,6 +401,7 @@ export class OperatorHttpClient implements OperatorExecutor {
         reqId,
         null,
         'unknown',
+        { cause: error },
       );
     }
 
@@ -410,6 +441,7 @@ export class OperatorHttpClient implements OperatorExecutor {
         reqId,
         null,
         'unknown',
+        { cause: error },
       );
     }
 
@@ -438,7 +470,7 @@ export class OperatorHttpClient implements OperatorExecutor {
         err?.message ?? `Failed to load RPC schema (HTTP ${response.status}).`,
         reqId,
         response.status,
-        response.status === 401 || response.status === 403 ? 'rejected' : 'unknown',
+        err?.outcome ?? (response.status === 401 || response.status === 403 ? 'rejected' : 'unknown'),
       );
     }
 
@@ -497,28 +529,61 @@ export class OperatorHttpClient implements OperatorExecutor {
         while ((boundaryIndex = buffer.indexOf('\n\n')) >= 0) {
           const rawFrame = buffer.slice(0, boundaryIndex);
           buffer = buffer.slice(boundaryIndex + 2);
+          let eventType = '';
           const dataLines: string[] = [];
           for (const line of rawFrame.split('\n')) {
-            if (line.startsWith('data:')) {
+            if (line.startsWith('event:')) {
+              eventType = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
               dataLines.push(line.slice(5).trimStart());
             }
           }
-          if (dataLines.length === 0) continue;
+          if (dataLines.length === 0) {
+            if (eventType === 'reset') {
+              await onFrame({
+                source,
+                ...(target ? { target } : {}),
+                sequence: 0,
+                kind: 'stream.reset',
+                payload: null,
+                created_at: new Date().toISOString(),
+              });
+              if (signal.aborted) break;
+            }
+            continue;
+          }
           let parsed: Record<string, unknown>;
           try {
             parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
           } catch {
+            if (eventType === 'reset') {
+              await onFrame({
+                source,
+                ...(target ? { target } : {}),
+                sequence: 0,
+                kind: 'stream.reset',
+                payload: null,
+                created_at: new Date().toISOString(),
+              });
+              if (signal.aborted) break;
+            }
             continue;
           }
-          if (!parsed || typeof parsed !== 'object' || parsed.kind === 'stream.reset') {
+          if (!parsed || typeof parsed !== 'object') {
             continue;
           }
+          const kind =
+            typeof parsed.kind === 'string'
+              ? parsed.kind
+              : eventType === 'reset'
+                ? 'stream.reset'
+                : 'unknown';
           const event: OperatorEvent = {
             source,
             ...(target ? { target } : {}),
             sequence: typeof parsed.sequence === 'number' ? parsed.sequence : 0,
-            kind: typeof parsed.kind === 'string' ? parsed.kind : 'unknown',
-            payload: parsed.payload,
+            kind,
+            payload: parsed.payload !== undefined ? parsed.payload : (parsed.details ?? null),
             created_at:
               typeof parsed.created_at === 'string'
                 ? parsed.created_at
@@ -653,6 +718,11 @@ export class OperatorHttpClient implements OperatorExecutor {
 
 export { OperatorHttpClient as OperatorClient };
 
+type CachedOperatorSnapshot = {
+  client: OperatorHttpClient;
+  connection: ResolvedOperatorConnection;
+};
+
 /**
  * Lazy-discovering OperatorExecutor: resolves `operator-endpoint.json` + `credentials.operator.json`
  * only when an RPC/schema/event call is actually made, and automatically refreshes discovery if
@@ -661,8 +731,8 @@ export { OperatorHttpClient as OperatorClient };
 export class LazyOperatorClient implements OperatorExecutor {
   private readonly discoveryOptions: OperatorDiscoveryOptions;
   private readonly fetchImpl?: typeof fetch;
-  private cached: { client: OperatorHttpClient; connection: ResolvedOperatorConnection } | null =
-    null;
+  private cached: CachedOperatorSnapshot | null = null;
+  private inflightDiscovery: Promise<CachedOperatorSnapshot> | null = null;
 
   constructor(options: OperatorDiscoveryOptions = {}, fetchImpl?: typeof fetch) {
     this.discoveryOptions = options;
@@ -678,16 +748,47 @@ export class LazyOperatorClient implements OperatorExecutor {
     );
   }
 
-  private async ensureClient(forceRefresh = false): Promise<OperatorHttpClient> {
-    if (!this.cached || forceRefresh) {
-      this.cached = await OperatorHttpClient.fromDiscovery(this.discoveryOptions, this.fetchImpl);
+  private async loadDiscovery(): Promise<CachedOperatorSnapshot> {
+    if (!this.inflightDiscovery) {
+      this.inflightDiscovery = OperatorHttpClient.fromDiscovery(
+        this.discoveryOptions,
+        this.fetchImpl,
+      )
+        .then((resolved) => {
+          this.cached = resolved;
+          return resolved;
+        })
+        .finally(() => {
+          this.inflightDiscovery = null;
+        });
     }
-    return this.cached.client;
+    return await this.inflightDiscovery;
+  }
+
+  private async ensureSnapshot(): Promise<CachedOperatorSnapshot> {
+    if (this.cached) return this.cached;
+    return await this.loadDiscovery();
+  }
+
+  private async refreshAfterFailure(
+    failedClient: OperatorHttpClient,
+  ): Promise<CachedOperatorSnapshot | null> {
+    // If a concurrent request already refreshed `this.cached` away from `failedClient`, reuse it directly.
+    if (this.cached && this.cached.client !== failedClient) {
+      return this.cached;
+    }
+    return await this.loadDiscovery().catch(() => null);
   }
 
   private canRefreshDiscovery(error: unknown): boolean {
-    if (!(error instanceof OperatorRpcError)) return false;
-    return error.code === 'AUTH_REQUIRED' || error.code === 'TRANSPORT_UNKNOWN';
+    if (error instanceof OperatorRpcError) {
+      return (
+        error.code === 'AUTH_REQUIRED' ||
+        error.code === 'TRANSPORT_UNKNOWN' ||
+        error.code === 'ECONNREFUSED'
+      );
+    }
+    return isConnectionRefusedError(error);
   }
 
   async invokeRpc<T = unknown>(
@@ -696,25 +797,31 @@ export class LazyOperatorClient implements OperatorExecutor {
     requestId?: string,
   ): Promise<T> {
     const reqId = requestId ?? newOperatorId('rpc');
-    const client = await this.ensureClient(false);
+    const initial = await this.ensureSnapshot();
     try {
-      return await client.invokeRpc<T>(method, params, reqId);
+      return await initial.client.invokeRpc<T>(method, params, reqId);
     } catch (error) {
-      // Only re-discover automatically when AUTH_REQUIRED (rejected before execution) or when
-      // endpoint changed after restart for read/idempotent calls using the same reqId.
       if (this.canRefreshDiscovery(error)) {
-        const prev = this.cached?.connection;
-        const refreshed = await OperatorHttpClient.fromDiscovery(
-          this.discoveryOptions,
-          this.fetchImpl,
-        ).catch(() => null);
-        if (
-          refreshed &&
-          (refreshed.connection.endpoint !== prev?.endpoint ||
-            refreshed.connection.token !== prev?.token)
-        ) {
-          this.cached = refreshed;
-          if (error instanceof OperatorRpcError && error.outcome === 'rejected') {
+        const refreshed = await this.refreshAfterFailure(initial.client);
+        if (refreshed) {
+          const tokenChanged = refreshed.connection.token !== initial.connection.token;
+          const endpointChanged = refreshed.connection.endpoint !== initial.connection.endpoint;
+          const isRejectedAuth =
+            error instanceof OperatorRpcError &&
+            error.code === 'AUTH_REQUIRED' &&
+            error.outcome === 'rejected';
+          const isRefusedBeforeConnect =
+            (error instanceof OperatorRpcError &&
+              (error.code === 'ECONNREFUSED' ||
+                (error.code === 'TRANSPORT_UNKNOWN' && isConnectionRefusedError(error)))) ||
+            isConnectionRefusedError(error);
+
+          // Safe single retry with the exact same requestId ONLY when rejected before execution (401 token rotation)
+          // or refused before TCP connection was ever established (Crossnode restarted on a new port).
+          if (
+            (isRejectedAuth && (tokenChanged || endpointChanged)) ||
+            (isRefusedBeforeConnect && endpointChanged)
+          ) {
             return await refreshed.client.invokeRpc<T>(method, params, reqId);
           }
         }
@@ -724,22 +831,75 @@ export class LazyOperatorClient implements OperatorExecutor {
   }
 
   async getSchema(): Promise<Record<string, unknown>> {
-    const client = await this.ensureClient(false);
+    const initial = await this.ensureSnapshot();
     try {
-      return await client.getSchema();
+      return await initial.client.getSchema();
     } catch (error) {
       if (this.canRefreshDiscovery(error)) {
-        const refreshed = await this.ensureClient(true);
-        return await refreshed.getSchema();
+        const refreshed = await this.refreshAfterFailure(initial.client);
+        if (
+          refreshed &&
+          (refreshed.connection.token !== initial.connection.token ||
+            refreshed.connection.endpoint !== initial.connection.endpoint)
+        ) {
+          return await refreshed.client.getSchema();
+        }
       }
       throw error;
     }
   }
 
   async waitForEvents(options: OperatorWaitForEventsOptions): Promise<'matched' | 'timeout'> {
-    const client = await this.ensureClient(false);
-    return await client.waitForEvents(options);
+    const snapshot = await this.ensureSnapshot();
+    return await snapshot.client.waitForEvents(options);
   }
+}
+
+const KNOWN_PRE_EXECUTION_REJECTION_CODES = new Set([
+  'AUTH_REQUIRED',
+  'SCOPE_DENIED',
+  'INVALID_REQUEST',
+  'METHOD_NOT_FOUND',
+  'PROJECT_CLOSED',
+  'APPROVAL_REVALIDATION_REQUIRED',
+  'VERSION_CONFLICT',
+  'NOT_FOUND',
+]);
+
+function wrapInProcessRpcError(error: unknown, reqId: string): OperatorRpcError {
+  if (error instanceof OperatorRpcError) return error;
+  const rec = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const code =
+    rec && typeof rec.code === 'string' && rec.code.length > 0 && rec.code.length <= 100
+      ? rec.code
+      : 'RPC_ERROR';
+  const message =
+    error instanceof Error
+      ? error.message
+      : rec && typeof rec.message === 'string'
+        ? rec.message
+        : String(error);
+  const httpStatus =
+    rec && typeof rec.httpStatus === 'number'
+      ? rec.httpStatus
+      : code === 'AUTH_REQUIRED'
+        ? 401
+        : code === 'SCOPE_DENIED'
+          ? 403
+          : code === 'NOT_FOUND'
+            ? 404
+            : 400;
+  const explicitOutcome =
+    rec && (rec.outcome === 'rejected' || rec.outcome === 'unknown')
+      ? rec.outcome
+      : undefined;
+  const trackedOutcome = requestErrorOutcome(error);
+  const outcome: 'rejected' | 'unknown' =
+    explicitOutcome ??
+    (trackedOutcome === 'rejected' || KNOWN_PRE_EXECUTION_REJECTION_CODES.has(code)
+      ? 'rejected'
+      : 'unknown');
+  return new OperatorRpcError(code, message, reqId, httpStatus, outcome, { cause: error });
 }
 
 export function createInProcessOperatorExecutor(ctx: OperatorInProcessContext): OperatorExecutor {
@@ -751,7 +911,12 @@ export function createInProcessOperatorExecutor(ctx: OperatorInProcessContext): 
       requestId?: string,
     ): Promise<T> {
       const reqId = requestId ?? newOperatorId('rpc');
-      const raw = await ctx.invoke(method, params, reqId);
+      let raw: unknown;
+      try {
+        raw = await ctx.invoke(method, params, reqId);
+      } catch (error) {
+        throw wrapInProcessRpcError(error, reqId);
+      }
       if (
         raw &&
         typeof raw === 'object' &&
@@ -763,7 +928,12 @@ export function createInProcessOperatorExecutor(ctx: OperatorInProcessContext): 
       return raw as T;
     },
     async getSchema(): Promise<Record<string, unknown>> {
-      const raw = await ctx.schema();
+      let raw: unknown;
+      try {
+        raw = await ctx.schema();
+      } catch (error) {
+        throw wrapInProcessRpcError(error, newOperatorId('schema'));
+      }
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
         return {};
       }

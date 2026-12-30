@@ -498,13 +498,42 @@ function Status({
 }) {
   const [operatorEnabled, setOperatorEnabled] = useState<boolean | null>(null);
   const [operatorBusy, setOperatorBusy] = useState(false);
+  const [operatorError, setOperatorError] = useState('');
+  const loadOperatorStatus = useCallback(async () => {
+    setOperatorBusy(true);
+    setOperatorError('');
+    try {
+      const res = await api<{ enabled: boolean }>('operator.status', {});
+      if (typeof res?.enabled === 'boolean') {
+        setOperatorEnabled(res.enabled);
+      } else {
+        setOperatorError('未能读取电脑外部接管状态。');
+      }
+    } catch (e) {
+      setOperatorError(describe(e));
+    } finally {
+      setOperatorBusy(false);
+    }
+  }, []);
   useEffect(() => {
     let active = true;
-    void api<{ enabled: boolean }>('operator.status')
+    setOperatorBusy(true);
+    setOperatorError('');
+    void api<{ enabled: boolean }>('operator.status', {})
       .then((res) => {
-        if (active && typeof res?.enabled === 'boolean') setOperatorEnabled(res.enabled);
+        if (!active) return;
+        if (typeof res?.enabled === 'boolean') {
+          setOperatorEnabled(res.enabled);
+        } else {
+          setOperatorError('未能读取电脑外部接管状态。');
+        }
       })
-      .catch(() => {});
+      .catch((e) => {
+        if (active) setOperatorError(describe(e));
+      })
+      .finally(() => {
+        if (active) setOperatorBusy(false);
+      });
     return () => {
       active = false;
     };
@@ -512,13 +541,14 @@ function Status({
   const toggleOperator = async () => {
     if (operatorEnabled === null || operatorBusy) return;
     setOperatorBusy(true);
+    setOperatorError('');
     try {
       const next = await api<{ enabled: boolean }>('operator.set_enabled', {
         enabled: !operatorEnabled,
       });
       if (typeof next?.enabled === 'boolean') setOperatorEnabled(next.enabled);
-    } catch {
-      // Keep previous state on transient network error.
+    } catch (e) {
+      setOperatorError(describe(e));
     } finally {
       setOperatorBusy(false);
     }
@@ -547,11 +577,28 @@ function Status({
         <strong>{device.name}</strong>
         <span>{device.scope === 'operate' ? '可操作' : '仅查看'}</span>
       </div>
-      {operatorEnabled !== null && (
-        <div>
-          <strong>电脑外部接管</strong>
-          <span>{operatorEnabled ? '启用中' : '已暂停'}</span>
-        </div>
+      <div>
+        <strong>电脑外部接管</strong>
+        <span>
+          {operatorEnabled !== null
+            ? operatorEnabled
+              ? '启用中'
+              : '已暂停'
+            : operatorError
+              ? '暂未读取'
+              : '读取中…'}
+        </span>
+      </div>
+      {operatorError && <p role="alert">{operatorError}</p>}
+      {(operatorEnabled === null || (operatorError && device.scope !== 'operate')) && (
+        <button
+          className="setting-action"
+          disabled={operatorBusy}
+          onClick={() => void loadOperatorStatus()}
+        >
+          <Icon name="refresh" size={17} />
+          重试读取外部接管状态
+        </button>
       )}
       {operatorEnabled !== null && device.scope === 'operate' && (
         <button className="setting-action" disabled={operatorBusy} onClick={() => void toggleOperator()}>

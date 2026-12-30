@@ -113,6 +113,29 @@ function isAllowedControlHost(
   return false;
 }
 
+function isAllowedControlOrigin(
+  originHeader: string | undefined,
+  endpoint: string,
+  allowLoopbackAlias: boolean,
+): boolean {
+  if (!originHeader) return true;
+  if (!endpoint) return false;
+  if (originHeader === endpoint) return true;
+  if (allowLoopbackAlias) {
+    const expected = new URL(endpoint);
+    if (expected.port) {
+      const proto = expected.protocol;
+      if (
+        originHeader === `${proto}//127.0.0.1:${expected.port}` ||
+        originHeader === `${proto}//localhost:${expected.port}`
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isJsonContentType(
   header: string | string[] | undefined,
   allowParameters: boolean,
@@ -267,11 +290,14 @@ export class WorkbenchServer {
   private muxStreams = new Map<
     string,
     {
+      ownerTokenId: string | null;
       subscribe: (specs: MuxChannelSpec[]) => Promise<void>;
       unsubscribe: (ids: string[]) => void;
       close: () => void;
     }
   >();
+  private operatorStreams = new Set<{ tokenId: string; close: () => void }>();
+  private unsubscribeOperatorAuthInvalidated?: () => void;
   private rpcGuard?: (method: string, params: Record<string, unknown>) => void;
   private readonly allowWsTransport: boolean;
   constructor(
@@ -296,6 +322,26 @@ export class WorkbenchServer {
       // Guarded acceptance servers must not inspect real native accounts implicitly.
       allowQuotaReads: options.allowQuotaReads ?? !options.rpcGuard,
     });
+    this.unsubscribeOperatorAuthInvalidated = this.backend.operator.onAuthInvalidated(
+      (shouldClose) => {
+        for (const entry of [...this.operatorStreams]) {
+          let matched = false;
+          try {
+            matched = shouldClose(entry.tokenId);
+          } catch {
+            matched = false;
+          }
+          if (matched) {
+            this.operatorStreams.delete(entry);
+            try {
+              entry.close();
+            } catch {
+              // Ignore teardown errors on already-closing streams.
+            }
+          }
+        }
+      },
+    );
     this.backend.db.exec('CREATE TABLE IF NOT EXISTS workbench_chat_storage (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     this.assetsRoot =
       options.assetsRoot ?? fileURLToPath(new URL('../../dist/workbench/', import.meta.url));
@@ -305,6 +351,25 @@ export class WorkbenchServer {
       protectedArchive: this.protectedArchive,
       activationGate: this.activationGate,
     });
+  }
+  private trackOperatorStream(
+    operatorPrincipal: { id: string } | null,
+    close: () => void,
+  ): () => void {
+    if (!operatorPrincipal) return () => {};
+    if (!this.backend.operator.isPrincipalActive(operatorPrincipal.id)) {
+      try {
+        close();
+      } catch {
+        // Ignore teardown errors on already-closed streams.
+      }
+      return () => {};
+    }
+    const entry = { tokenId: operatorPrincipal.id, close };
+    this.operatorStreams.add(entry);
+    return () => {
+      this.operatorStreams.delete(entry);
+    };
   }
   issueLaunchLink() {
     if (!this.endpoint) throw new Error('Workbench is not listening.');
@@ -448,10 +513,23 @@ export class WorkbenchServer {
       };
       try {
         const bearerCandidate = parseBearerToken(req.headers.authorization);
+        const cookie =
+          (req.headers.cookie ?? '')
+            .split(';')
+            .map((s) => s.trim())
+            .find((s) => s.startsWith(this.cookieName + '='))
+            ?.slice(this.cookieName.length + 1) ?? '';
+        const hasOwnerCookie = Boolean(
+          this.endpoint &&
+            this.session &&
+            req.headers.host === new URL(this.endpoint).host &&
+            equal(cookie, this.session),
+        );
+        const allowBearerLoopback = Boolean(!hasOwnerCookie && bearerCandidate);
         if (
           !this.endpoint ||
-          !isAllowedControlHost(req.headers.host, this.endpoint, Boolean(bearerCandidate)) ||
-          (req.headers.origin && req.headers.origin !== this.endpoint)
+          !isAllowedControlHost(req.headers.host, this.endpoint, allowBearerLoopback) ||
+          !isAllowedControlOrigin(req.headers.origin, this.endpoint, allowBearerLoopback)
         )
           fail('SCOPE_DENIED', 'Local control requires its own origin.');
         const url = new URL(req.url ?? '/', this.endpoint);
@@ -472,17 +550,6 @@ export class WorkbenchServer {
           res.end();
           return;
         }
-        const cookie =
-          (req.headers.cookie ?? '')
-            .split(';')
-            .map((s) => s.trim())
-            .find((s) => s.startsWith(this.cookieName + '='))
-            ?.slice(this.cookieName.length + 1) ?? '';
-        const hasOwnerCookie = Boolean(
-          this.session &&
-            req.headers.host === new URL(this.endpoint).host &&
-            equal(cookie, this.session),
-        );
         const operatorPrincipal =
           !hasOwnerCookie && bearerCandidate
             ? this.backend.operator.authenticate(bearerCandidate)
@@ -849,35 +916,67 @@ export class WorkbenchServer {
           if (url.pathname === '/api/v1/operator/mcp') {
             if (!this.operatorMcpHandler)
               fail('NOT_FOUND', 'Operator MCP HTTP handler is not mounted.');
+            const operatorBearerToken = operatorPrincipal ? bearerCandidate : null;
             await this.operatorMcpHandler(req, res, {
               endpoint: this.endpoint,
               principal: operatorPrincipal
                 ? { id: operatorPrincipal.id, name: operatorPrincipal.name }
                 : { id: 'local-owner', name: 'Local Owner' },
               invoke: async (method, params, requestId) => {
-                const parsed = rpcSchema.parse({
-                  api_version: '1',
-                  request_id: requestId ?? randomUUID(),
-                  method,
-                  params,
-                });
-                this.rpcGuard?.(parsed.method, parsed.params);
-                const envelope = (await this.backend.invoke(parsed)) as { data: unknown };
-                if (operatorPrincipal && !isOperatorReadOnlyRpc(parsed.method)) {
-                  this.backend.operator.recordActivity(
-                    operatorPrincipal,
-                    parsed.method,
-                    summarizeOperatorActivity(parsed.method, parsed.params),
-                  );
+                const candidateRequestId = requestId ?? randomUUID();
+                const safeRequestId = /^[a-zA-Z0-9_-]{1,100}$/.test(candidateRequestId)
+                  ? candidateRequestId
+                  : null;
+                let dispatched = false;
+                try {
+                  const activePrincipal = operatorBearerToken
+                    ? this.backend.operator.authenticate(operatorBearerToken)
+                    : null;
+                  const parsed = rpcSchema.parse({
+                    api_version: '1',
+                    request_id: candidateRequestId,
+                    method,
+                    params,
+                  });
+                  this.rpcGuard?.(parsed.method, parsed.params);
+                  dispatched = true;
+                  const envelope = (await this.backend.invoke(parsed)) as { data: unknown };
+                  if (activePrincipal && !isOperatorReadOnlyRpc(parsed.method)) {
+                    this.backend.operator.recordActivity(
+                      activePrincipal,
+                      parsed.method,
+                      summarizeOperatorActivity(parsed.method, parsed.params),
+                    );
+                  }
+                  return envelope.data;
+                } catch (error) {
+                  return {
+                    api_version: '1',
+                    request_id: safeRequestId,
+                    ok: false,
+                    error: {
+                      ...publicError(error),
+                      outcome: dispatched ? requestErrorOutcome(error) : 'rejected',
+                    },
+                  };
                 }
-                return envelope.data;
               },
               schema: () => apiSchema(),
             });
             return;
           }
           if(req.method==='GET' && url.pathname==='/api/v1/browser-stream') {
-            await this.browserStreams.open(this.backend,url,res,this.rpcGuard);
+            const untrackOperator = this.trackOperatorStream(operatorPrincipal, () => {
+              if (!res.writableEnded && !res.destroyed) res.end();
+            });
+            res.once('close', untrackOperator);
+            res.once('finish', untrackOperator);
+            try {
+              await this.browserStreams.open(this.backend,url,res,this.rpcGuard);
+            } catch (error) {
+              untrackOperator();
+              throw error;
+            }
             return;
           }
           if (req.method === 'GET' && url.pathname === '/api/v1/schema') {
@@ -1050,6 +1149,13 @@ export class WorkbenchServer {
               if (closed || pumping || backpressured || res.destroyed || res.writableEnded) return;
               pumping = true;
               try {
+                if (
+                  operatorPrincipal &&
+                  !this.backend.operator.isPrincipalActive(operatorPrincipal.id)
+                ) {
+                  closeMux();
+                  return;
+                }
                 let needsDrain = false;
                 for (const ch of [...channels.values()]) {
                   if (closed || backpressured || res.destroyed || res.writableEnded) break;
@@ -1169,7 +1275,7 @@ export class WorkbenchServer {
                 }
                 if (needsDrain && !backpressured) wake();
               } catch {
-                if (!res.writableEnded) res.end();
+                closeMux();
               } finally {
                 pumping = false;
               }
@@ -1180,10 +1286,18 @@ export class WorkbenchServer {
             });
             const timer = setInterval(() => { void pump(); }, 250);
             const heartbeat = setInterval(() => {
+              if (
+                operatorPrincipal &&
+                !this.backend.operator.isPrincipalActive(operatorPrincipal.id)
+              ) {
+                closeMux();
+                return;
+              }
               if (!closed && !backpressured && !res.destroyed && !res.writableEnded) {
                 if (!res.write(': heartbeat\n\n')) backpressured = true;
               }
             }, 15000);
+            let untrackOperator = () => {};
             const cleanup = () => {
               if (closed) return;
               closed = true;
@@ -1196,16 +1310,22 @@ export class WorkbenchServer {
               for (const ch of channels.values()) ch.unsubscribe?.();
               channels.clear();
               this.muxStreams.delete(muxId);
+              untrackOperator();
             };
+            const closeMux = () => {
+              cleanup();
+              if (!res.writableEnded && !res.destroyed) res.end();
+            };
+            untrackOperator = this.trackOperatorStream(operatorPrincipal, closeMux);
+            if (closed) return;
             this.muxStreams.set(muxId, {
+              ownerTokenId: operatorPrincipal?.id ?? null,
               subscribe: subscribeChannels,
               unsubscribe: unsubscribeChannels,
-              close: () => {
-                cleanup();
-                if (!res.writableEnded && !res.destroyed) res.end();
-              },
+              close: closeMux,
             });
             res.on('close', cleanup);
+            res.on('finish', cleanup);
             if (initialChannels.length > 0) {
               await subscribeChannels(initialChannels);
             }
@@ -1299,11 +1419,12 @@ export class WorkbenchServer {
             });
             res.flushHeaders();
             res.write(': connected\n\n');
+            let sseClosed = false;
             let pumping = false;
             let backpressured = false;
             let wakeup: ReturnType<typeof setImmediate> | undefined;
             const wake = () => {
-              if (wakeup || res.destroyed || res.writableEnded) return;
+              if (sseClosed || wakeup || res.destroyed || res.writableEnded) return;
               wakeup = setImmediate(() => {
                 wakeup = undefined;
                 void pump();
@@ -1311,17 +1432,17 @@ export class WorkbenchServer {
             };
             res.on('drain', () => {
               backpressured = false;
-              pump();
+              void pump();
             });
             const pump = async () => {
-              if (pumping || backpressured || res.destroyed) return;
+              if (sseClosed || pumping || backpressured || res.destroyed || res.writableEnded) return;
               pumping = true;
               try {
                 if (
                   host?.closed ||
                   (operatorPrincipal && !this.backend.operator.isPrincipalActive(operatorPrincipal.id))
                 ) {
-                  res.end();
+                  closeSse();
                   return;
                 }
                 let page = connectionStream ? await connectionPage() : null;
@@ -1329,7 +1450,7 @@ export class WorkbenchServer {
                   page &&
                   (typeof page.epoch !== 'string' || !Number.isSafeInteger(page.last_sequence))
                 ) {
-                  res.end();
+                  closeSse();
                   return;
                 }
                 const state = page
@@ -1419,7 +1540,7 @@ export class WorkbenchServer {
                 // Replays and fast producers may fill a page. Drain without an extra poll delay.
                 if (events.length === 100 && !backpressured) wake();
               } catch {
-                res.end();
+                closeSse();
               } finally {
                 pumping = false;
               }
@@ -1427,17 +1548,37 @@ export class WorkbenchServer {
             const unsubscribe = sessionStream
               ? this.backend.sessions.subscribe(target, wake)
               : undefined;
-            pump();
-            const timer = setInterval(pump, 250);
+            const timer = setInterval(() => {
+              void pump();
+            }, 250);
             const heartbeat = setInterval(() => {
-              if (!backpressured && !res.write(': heartbeat\n\n')) backpressured = true;
+              if (
+                operatorPrincipal &&
+                !this.backend.operator.isPrincipalActive(operatorPrincipal.id)
+              ) {
+                closeSse();
+                return;
+              }
+              if (!sseClosed && !backpressured && !res.write(': heartbeat\n\n')) backpressured = true;
             }, 15000);
-            res.on('close', () => {
+            let untrackOperator = () => {};
+            const closeSse = () => {
+              if (sseClosed) return;
+              sseClosed = true;
               clearInterval(timer);
               clearInterval(heartbeat);
-              if (wakeup) clearImmediate(wakeup);
+              if (wakeup) {
+                clearImmediate(wakeup);
+                wakeup = undefined;
+              }
               unsubscribe?.();
-            });
+              untrackOperator();
+              if (!res.writableEnded && !res.destroyed) res.end();
+            };
+            untrackOperator = this.trackOperatorStream(operatorPrincipal, closeSse);
+            res.on('close', closeSse);
+            res.on('finish', closeSse);
+            if (!sseClosed) void pump();
             return;
           }
           if (req.method === 'GET' && url.pathname === '/api/snapshot') {
@@ -1592,6 +1733,9 @@ export class WorkbenchServer {
             const command = muxControlSchema.parse(body);
             const mux = this.muxStreams.get(command.mux_id);
             if (!mux) fail('NOT_FOUND', 'Multiplexed event stream is no longer active.');
+            if (mux.ownerTokenId !== (operatorPrincipal?.id ?? null)) {
+              fail('SCOPE_DENIED', 'Multiplexed event stream belongs to a different principal.');
+            }
             if (command.op === 'subscribe') {
               await mux.subscribe(command.channels);
             } else {
@@ -2015,17 +2159,14 @@ export class WorkbenchServer {
           req.headers.host === new URL(this.endpoint).host &&
           equal(cookie, this.session),
       );
+      const allowBearerLoopback = Boolean(!hasOwnerCookie && bearerCandidate);
       if (
         !this.endpoint ||
         req.method !== 'GET' ||
-        !isAllowedControlHost(
-          req.headers.host,
-          this.endpoint,
-          Boolean(!hasOwnerCookie && bearerCandidate),
-        ) ||
+        !isAllowedControlHost(req.headers.host, this.endpoint, allowBearerLoopback) ||
         (hasOwnerCookie
           ? req.headers.origin !== this.endpoint
-          : Boolean(req.headers.origin && req.headers.origin !== this.endpoint)) ||
+          : !isAllowedControlOrigin(req.headers.origin, this.endpoint, allowBearerLoopback)) ||
         (this.activationGate && !this.activationGate.isUnlocked())
       ) {
         socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');return;
@@ -2058,6 +2199,23 @@ export class WorkbenchServer {
           }
         : this.rpcGuard;
       socket.on('error',()=>{});
+      let upgraded = false;
+      const closeUpgradedSocket = () => {
+        if (socket.destroyed) return;
+        if (!upgraded) {
+          socket.destroy();
+          return;
+        }
+        socket.end();
+        const killTimer = setTimeout(() => {
+          if (!socket.destroyed) socket.destroy();
+        }, 150);
+        killTimer.unref();
+        socket.once('close', () => clearTimeout(killTimer));
+      };
+      const untrackOperator = this.trackOperatorStream(operatorPrincipal, closeUpgradedSocket);
+      socket.once('close', untrackOperator);
+      if (socket.destroyed) return;
       const upgradeUrl = new URL(req.url ?? '/', this.endpoint);
       const upgradePromise =
         upgradeUrl.pathname === '/api/v1/ws'
@@ -2066,7 +2224,17 @@ export class WorkbenchServer {
             ? this.browserStreams.upgrade(this.backend, upgradeUrl, req, socket, head, effectiveGuard)
             : this.terminalStreams.upgrade(this.backend, upgradeUrl, req, socket, head, effectiveGuard);
       void upgradePromise
+        .then(() => {
+          upgraded = true;
+          if (
+            operatorPrincipal &&
+            !this.backend.operator.isPrincipalActive(operatorPrincipal.id)
+          ) {
+            closeUpgradedSocket();
+          }
+        })
         .catch(error=>{
+          untrackOperator();
           const code=publicError(error).code;
           const status=code==='NOT_FOUND'?404:code==='SCOPE_DENIED'?403:code==='BUSY'?503:400;
           if(!socket.destroyed)socket.end(`HTTP/1.1 ${status} Rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -2121,6 +2289,16 @@ export class WorkbenchServer {
     return { endpoint: this.endpoint, launch_url: this.issueLaunchLink() };
   }
   async close() {
+    this.unsubscribeOperatorAuthInvalidated?.();
+    this.unsubscribeOperatorAuthInvalidated = undefined;
+    for (const entry of [...this.operatorStreams]) {
+      try {
+        entry.close();
+      } catch {
+        // Ignore teardown errors during shutdown.
+      }
+    }
+    this.operatorStreams.clear();
     if (this.endpoint) this.backend.operator.unpublishEndpoint(this.endpoint);
     await this.backend.mobile?.close();
     this.activationGate?.stop();

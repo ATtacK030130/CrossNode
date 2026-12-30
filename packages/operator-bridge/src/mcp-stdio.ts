@@ -69,11 +69,38 @@ export function createOperatorStdioServer(executor: OperatorExecutor): Server {
       rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
         ? (rawArgs as Record<string, unknown>)
         : {};
-    const result = await executeOperatorTool(toolName, args, executor, extra.signal);
-    return {
-      content: result.content,
-      ...(result.isError ? { isError: true } : {}),
-    };
+
+    const reqMeta = (request.params as { _meta?: { progressToken?: string | number } })._meta;
+    const progressToken = extra._meta?.progressToken ?? reqMeta?.progressToken;
+    const startedAt = Date.now();
+    const progressTimer =
+      progressToken !== undefined
+        ? setInterval(() => {
+            void extra
+              .sendNotification({
+                method: 'notifications/progress',
+                params: {
+                  progressToken,
+                  progress: Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
+                  message: `Waiting on ${toolName}...`,
+                },
+              })
+              .catch(() => {});
+          }, 15_000)
+        : undefined;
+    progressTimer?.unref?.();
+
+    try {
+      const result = await executeOperatorTool(toolName, args, executor, extra.signal);
+      return {
+        content: result.content,
+        ...(result.isError ? { isError: true } : {}),
+      };
+    } finally {
+      if (progressTimer !== undefined) {
+        clearInterval(progressTimer);
+      }
+    }
   });
 
   return server;

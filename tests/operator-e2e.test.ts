@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
+  LazyOperatorClient,
   OperatorHttpClient,
   resolveOperatorConnection,
   runOperatorCli,
@@ -158,6 +159,48 @@ test('full-stack Operator Bridge E2E: auto-discovery, built-in /api/v1/operator/
     activity.some((entry) => entry.method === 'memory.upsert'),
     `Expected memory.upsert in operator.activity.list: ${JSON.stringify(activity)}`,
   );
+
+  // Verify LazyOperatorClient auto-recovers across real WorkbenchServer token rotation (401 { error } without ok)
+  const lazyClient = new LazyOperatorClient({ stateDir: fixture.config.state_dir });
+  const beforeRotateProjects = await lazyClient.invokeRpc<Array<{ id: string }>>(
+    'projects.list',
+    {},
+  );
+  assert.ok(beforeRotateProjects.length >= 1);
+
+  const rotated = await httpClient.invokeRpc<{ token: string }>('operator.tokens.rotate_local', {});
+  assert.match(rotated.token, /^cn_op_/);
+  assert.notEqual(rotated.token, conn.token);
+
+  const afterRotateProjects = await lazyClient.invokeRpc<Array<{ id: string }>>(
+    'projects.list',
+    {},
+  );
+  assert.equal(afterRotateProjects.length, beforeRotateProjects.length);
+
+  // Verify cn_inbox over built-in HTTP MCP with rotated token
+  const inboxMcpRes = await fetch(conn.mcpHttpUrl, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${rotated.token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'cn_inbox', arguments: {} },
+    }),
+  });
+  assert.equal(inboxMcpRes.status, 200);
+  const inboxMcpBody = (await inboxMcpRes.json()) as {
+    result?: { isError?: boolean; content?: Array<{ text?: string }> };
+  };
+  assert.notEqual(inboxMcpBody.result?.isError, true, JSON.stringify(inboxMcpBody));
+  const inboxData = JSON.parse(inboxMcpBody.result?.content?.[0]?.text ?? '{}') as {
+    complete?: boolean;
+  };
+  assert.equal(inboxData.complete, true);
 
   // 3. runOperatorCli against the live WorkbenchServer using state-dir discovery
   let cliOut = '';

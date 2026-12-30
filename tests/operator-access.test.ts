@@ -13,6 +13,7 @@ import type { Procedure } from '../packages/coordinator/src/contracts.ts';
 import {
   OPERATOR_WEBHOOK_EVENTS,
   OperatorAccess,
+  classifyOperatorWebhookEvent,
 } from '../packages/coordinator/src/operator-access.ts';
 import { Files } from '../packages/p0-host/src/files.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
@@ -154,10 +155,53 @@ test('default initialization, credentials.operator.json sensitivity guard, disco
 
   const status = access.status();
   assert.equal(status.enabled, true);
+  assert.equal(status.init_error, null);
   assert.equal(status.config.enabled, true);
   assert.equal(status.config.webhook_enabled, false);
   assert.deepEqual(status.config.webhook_events, [...OPERATOR_WEBHOOK_EVENTS]);
   assert.equal(status.global_endpoint_file, null);
+  assert.ok(
+    status.bundled_cli_script.endsWith(
+      path.join('dist', 'remote', 'crossnode-operator-cli.mjs'),
+    ),
+  );
+  assert.equal(typeof status.node_command, 'string');
+  assert.ok(status.node_command.length > 0);
+
+  // Event classification covers cancelled turns and Swarm round-settled / waiting_for_user signals.
+  assert.equal(
+    classifyOperatorWebhookEvent({
+      kind: 'conversation.turn_finished',
+      payload: { status: 'cancelled' },
+    }),
+    'turn_failed',
+  );
+  assert.equal(
+    classifyOperatorWebhookEvent({ kind: 'swarm.round_settled', payload: {} }),
+    'swarm_attention',
+  );
+  assert.equal(
+    classifyOperatorWebhookEvent({ kind: 'swarm.waiting_for_user', payload: {} }),
+    'swarm_attention',
+  );
+  assert.equal(
+    classifyOperatorWebhookEvent({
+      kind: 'swarm.member.state_changed',
+      payload: { member_state: 'waiting_for_user', previous_member_state: 'working' },
+    }),
+    'swarm_attention',
+  );
+  assert.equal(
+    classifyOperatorWebhookEvent({
+      kind: 'swarm.member.state_changed',
+      payload: {
+        member_state: 'waiting_for_user',
+        previous_member_state: 'waiting_for_user',
+        runtime_state: 'cold',
+      },
+    }),
+    null,
+  );
 
   // Credentials file exists and never leaks raw token into SQLite.
   const credPath = path.join(stateDir, 'operator', 'credentials.operator.json');
@@ -253,6 +297,19 @@ test('default initialization, credentials.operator.json sensitivity guard, disco
   assert.equal(allActivity.length, 200);
   assert.equal(allActivity[0]?.method, 'test.op_215');
   assert.equal(allActivity.at(-1)?.method, 'test.op_16');
+
+  // Startup resilience: locked/unwritable credentials path records init_error without crashing startup,
+  // and clears init_error once the filesystem lock is resolved and enable() is called.
+  const lockedStateDir = path.join(dir, 'locked-state');
+  const blockingDirAsCredFile = path.join(lockedStateDir, 'operator', 'credentials.operator.json');
+  await mkdir(blockingDirAsCredFile, { recursive: true });
+  const degraded = track(new OperatorAccess(lockedStateDir));
+  assert.equal(typeof degraded.status().init_error, 'string');
+  assert.ok((degraded.status().init_error ?? '').length > 0);
+  await rm(blockingDirAsCredFile, { recursive: true, force: true });
+  const recovered = degraded.enable();
+  assert.equal(recovered.init_error, null);
+  assert.equal(existsSync(blockingDirAsCredFile), true);
 });
 
 test('Bearer auth grants full headless RPC, HTTP MCP hook, SSE, and WebSocket while blocking cross-site Origin CSRF', async (t) => {
@@ -295,7 +352,8 @@ test('Bearer auth grants full headless RPC, HTTP MCP hook, SSE, and WebSocket wh
   assert.equal(activityAfterWrite[0]?.method, 'memory.upsert');
   assert.equal(activityAfterWrite[0]?.token_name, 'Local Operator Bridge');
 
-  // Matching Origin is allowed; cross-site Origin is rejected with 403 (bidirectional CSRF check).
+  // Matching Origin and same-port localhost loopback Origin are allowed for Bearer requests;
+  // cross-site and cross-port loopback Origins are rejected with 403.
   const sameOriginOk = await env.operatorRpcRaw(
     cred.token,
     'projects.list',
@@ -303,6 +361,40 @@ test('Bearer auth grants full headless RPC, HTTP MCP hook, SSE, and WebSocket wh
     { origin: env.launch.endpoint },
   );
   assert.equal(sameOriginOk.status, 200);
+
+  const launchPort = new URL(env.launch.endpoint).port;
+  const localhostOrigin = `http://localhost:${launchPort}`;
+  const samePortLocalhostOriginOk = await env.operatorRpcRaw(
+    cred.token,
+    'projects.list',
+    {},
+    { origin: localhostOrigin },
+  );
+  assert.equal(samePortLocalhostOriginOk.status, 200);
+
+  const localhostHostAndOriginRes = await fetch(`${localhostOrigin}/api/v1/rpc`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${cred.token}`,
+      origin: localhostOrigin,
+      'content-type': 'application/json; charset=utf-8',
+    },
+    body: JSON.stringify({
+      api_version: '1',
+      request_id: randomUUID(),
+      method: 'projects.list',
+      params: {},
+    }),
+  });
+  assert.equal(localhostHostAndOriginRes.status, 200);
+
+  const crossPortLocalhostRes = await env.operatorRpcRaw(
+    cred.token,
+    'projects.list',
+    {},
+    { origin: 'http://localhost:9999' },
+  );
+  assert.equal(crossPortLocalhostRes.status, 403);
 
   const evilOriginRes = await env.operatorRpcRaw(
     cred.token,
@@ -362,6 +454,53 @@ test('Bearer auth grants full headless RPC, HTTP MCP hook, SSE, and WebSocket wh
     'system.preferences.set',
   );
 
+  // Multi-step /api/v1/operator/mcp ctx.invoke re-authenticates each step and returns standard ok:false envelopes.
+  env.server.operatorMcpHandler = async (_req, res, ctx) => {
+    const first = await ctx.invoke('projects.list', {}, 'mcp_step_1');
+    await env.desktop('operator.disable', {});
+    const secondAfterDisable = await ctx.invoke('projects.list', {}, 'mcp_step_2');
+    await env.desktop('operator.enable', {});
+    const thirdNotFound = await ctx.invoke(
+      'conversations.get',
+      { conversation_id: 'nonexistent_conv_xyz' },
+      'mcp_step_3',
+    );
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ firstOk: Array.isArray(first), secondAfterDisable, thirdNotFound }));
+  };
+  const multiStepRes = await fetch(`${env.launch.endpoint}/api/v1/operator/mcp`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${cred.token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call' }),
+  });
+  assert.equal(multiStepRes.status, 200);
+  const multiStepBody = (await multiStepRes.json()) as {
+    firstOk: boolean;
+    secondAfterDisable: {
+      api_version: string;
+      request_id: string;
+      ok: boolean;
+      error: { code: string; outcome: string };
+    };
+    thirdNotFound: {
+      api_version: string;
+      request_id: string;
+      ok: boolean;
+      error: { code: string; outcome: string };
+    };
+  };
+  assert.equal(multiStepBody.firstOk, true);
+  assert.equal(multiStepBody.secondAfterDisable.api_version, '1');
+  assert.equal(multiStepBody.secondAfterDisable.request_id, 'mcp_step_2');
+  assert.equal(multiStepBody.secondAfterDisable.ok, false);
+  assert.equal(multiStepBody.secondAfterDisable.error.code, 'SCOPE_DENIED');
+  assert.equal(multiStepBody.secondAfterDisable.error.outcome, 'rejected');
+  assert.equal(multiStepBody.thirdNotFound.ok, false);
+  assert.equal(multiStepBody.thirdNotFound.error.code, 'NOT_FOUND');
+
   // 3. Headless Bearer SSE subscription (/api/v1/events).
   const sseAbort = new AbortController();
   t.after(() => sseAbort.abort());
@@ -416,9 +555,10 @@ test('Bearer auth grants full headless RPC, HTTP MCP hook, SSE, and WebSocket wh
   });
 
   const wsReply = await new Promise<{ ok: boolean; data: unknown }>((resolve, reject) => {
-    const ws = new NodeWebSocket(wsUrl, {
+    const ws = new NodeWebSocket(`ws://localhost:${launchPort}/api/v1/ws`, {
       headers: {
         Authorization: `Bearer ${cred.token}`,
+        Origin: localhostOrigin,
       },
     });
     ws.once('error', reject);
@@ -502,7 +642,7 @@ test('instant pause/resume via desktop and MobileGateway, plus token create, rot
 
   const mobileStatusRes = await mobilePost('operator.status', {}, viewOnlyCookie);
   assert.equal(mobileStatusRes.status, 200);
-  assert.equal(((await mobileStatusRes.json()) as { enabled: boolean }).enabled, true);
+  assert.deepEqual(await mobileStatusRes.json(), { enabled: true });
 
   // read_only mobile device cannot toggle operator access.
   assert.equal(
@@ -510,16 +650,83 @@ test('instant pause/resume via desktop and MobileGateway, plus token create, rot
     403,
   );
 
-  // operate mobile device pauses and resumes operator access.
+  // operate mobile device pauses and resumes operator access with compact { enabled } response.
   const mobilePauseRes = await mobilePost('operator.set_enabled', { enabled: false }, operateCookie);
   assert.equal(mobilePauseRes.status, 200);
+  assert.deepEqual(await mobilePauseRes.json(), { enabled: false });
   assert.equal((await env.operatorRpcRaw(initialLocalToken, 'projects.list', {})).status, 403);
 
   const mobileResumeRes = await mobilePost('operator.set_enabled', { enabled: true }, operateCookie);
   assert.equal(mobileResumeRes.status, 200);
+  assert.deepEqual(await mobileResumeRes.json(), { enabled: true });
   assert.equal((await env.operatorRpcRaw(initialLocalToken, 'projects.list', {})).status, 200);
 
-  // Standalone token creation, independent usage tracking, and revocation.
+  // Standalone token creation, independent usage tracking, and immediate active stream disconnection on revoke/disable.
+  const withTimeout = async <T>(promise: Promise<T>, ms: number, message: string): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), ms);
+          timer.unref();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  const wsUrl = env.launch.endpoint.replace(/^http:/, 'ws:') + '/api/v1/ws';
+  const openOperatorWs = async (bearerToken: string) => {
+    const ws = new NodeWebSocket(wsUrl, {
+      headers: { Authorization: `Bearer ${bearerToken}` },
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    const closed = new Promise<void>((resolve) => {
+      if (ws.readyState === NodeWebSocket.CLOSED) {
+        resolve();
+        return;
+      }
+      ws.once('close', () => resolve());
+    });
+    return { ws, closed };
+  };
+  const openOperatorMuxSse = async (bearerToken: string) => {
+    const abort = new AbortController();
+    t.after(() => abort.abort());
+    const res = await fetch(`${env.launch.endpoint}/api/v1/events/mux`, {
+      headers: { authorization: `Bearer ${bearerToken}` },
+      signal: abort.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    assert.equal(first.done, false);
+    const waitClosed = (async () => {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) return;
+      }
+    })();
+    return { abort, waitClosed };
+  };
+
+  // Also open a desktop Owner Cookie WebSocket to confirm revoking/pausing Operator access never drops Owner sessions.
+  const ownerWs = new NodeWebSocket(wsUrl, {
+    headers: {
+      Cookie: env.ownerCookie,
+      Origin: env.launch.endpoint,
+    },
+  });
+  t.after(() => ownerWs.close());
+  await new Promise<void>((resolve, reject) => {
+    ownerWs.once('open', () => resolve());
+    ownerWs.once('error', reject);
+  });
+
   const grokToken = await env.desktop('operator.tokens.create', { name: 'Grok Bot' });
   assert.ok(grokToken.token.startsWith('cn_op_'));
   assert.equal(grokToken.is_local_default, false);
@@ -532,17 +739,73 @@ test('instant pause/resume via desktop and MobileGateway, plus token create, rot
   assert.ok(grokSummary);
   assert.ok(grokSummary.request_count >= 1);
 
+  const grokLiveWs = await openOperatorWs(grokToken.token);
+  const grokLiveMux = await openOperatorMuxSse(grokToken.token);
+  const localLiveWsKeep = await openOperatorWs(initialLocalToken);
+  t.after(() => localLiveWsKeep.ws.close());
+
   const revoked = await env.desktop('operator.tokens.revoke', { id: grokToken.id });
   assert.equal(revoked.revoked, true);
+  await withTimeout(
+    Promise.all([grokLiveWs.closed, grokLiveMux.waitClosed]),
+    1500,
+    'Revoked token live streams did not disconnect immediately',
+  );
+  // Unrelated Operator token and Owner Cookie WebSocket stay open after single-token revoke.
+  assert.equal(localLiveWsKeep.ws.readyState, NodeWebSocket.OPEN);
+  assert.equal(ownerWs.readyState, NodeWebSocket.OPEN);
+  localLiveWsKeep.ws.close();
   assert.equal((await env.operatorRpcRaw(grokToken.token, 'projects.list', {})).status, 401);
   assert.equal((await env.operatorRpcRaw(initialLocalToken, 'projects.list', {})).status, 200);
 
-  // Rotating local token updates credentials.operator.json and invalidates previous local token.
+  // Rotating local token updates credentials.operator.json and invalidates previous local token + its streams.
+  const preRotateWs = await openOperatorWs(initialLocalToken);
   const rotated = await env.desktop('operator.tokens.rotate_local', {});
+  await withTimeout(
+    preRotateWs.closed,
+    1500,
+    'Rotated default token WS did not disconnect immediately',
+  );
   assert.notEqual(rotated.token, initialLocalToken);
   assert.equal(await readLocalToken(), rotated.token);
   assert.equal((await env.operatorRpcRaw(initialLocalToken, 'projects.list', {})).status, 401);
   assert.equal((await env.operatorRpcRaw(rotated.token, 'projects.list', {})).status, 200);
+
+  // operator.disable immediately disconnects all active Operator WebSockets and mux SSE streams, sparing Owner Cookie WS.
+  const pauseTargetWs = await openOperatorWs(rotated.token);
+  const pauseTargetMux = await openOperatorMuxSse(rotated.token);
+  await env.desktop('operator.disable', {});
+  await withTimeout(
+    Promise.all([pauseTargetWs.closed, pauseTargetMux.waitClosed]),
+    1500,
+    'Paused operator live streams did not disconnect immediately',
+  );
+  assert.equal(ownerWs.readyState, NodeWebSocket.OPEN);
+  const ownerWsPing = await new Promise<boolean>((resolve, reject) => {
+    const onMsg = (raw: unknown) => {
+      const frame = JSON.parse(String(raw)) as {
+        type?: string;
+        id?: string;
+        payload?: { ok?: boolean };
+      };
+      if (frame.type === 'rpc_res' && frame.id === 'owner_still_alive') {
+        ownerWs.off('message', onMsg);
+        resolve(Boolean(frame.payload?.ok));
+      }
+    };
+    ownerWs.on('message', onMsg);
+    ownerWs.once('error', reject);
+    ownerWs.send(
+      JSON.stringify({
+        type: 'rpc',
+        id: 'owner_still_alive',
+        method: 'projects.list',
+        params: {},
+      }),
+    );
+  });
+  assert.equal(ownerWsPing, true);
+  await env.desktop('operator.enable', {});
 });
 
 test('Automation Webhook local HTTP delivery, HMAC signature, secret preservation, event mapping, and deduplication', async (t) => {
@@ -609,6 +872,9 @@ test('Automation Webhook local HTTP delivery, HMAC signature, secret preservatio
       `Expected at least ${targetCount} webhook deliveries, got ${received.length}`,
     );
   };
+
+  // 0. Events emitted while webhook is disabled are NOT replayed when webhook is subsequently enabled.
+  env.host.store.event('grant_test', 'op_history_before_enable', 'question.requested', {});
 
   // 1. Configure webhook with secret; status() masks secret and never leaks plaintext.
   const secret = 'grok_hook_secret_987654';
@@ -705,4 +971,41 @@ test('Automation Webhook local HTTP delivery, HMAC signature, secret preservatio
   const cleared = await env.desktop('operator.configure', { clear_webhook_secret: true });
   assert.equal(cleared.config.has_webhook_secret, false);
   assert.equal(cleared.config.webhook_secret_preview, '');
+  assert.equal(
+    received.some((item) => item.body.operation_id === 'op_history_before_enable'),
+    false,
+  );
+
+  // 6. OperatorAccess.close() aborts in-flight slow webhooks immediately instead of blocking for 10s.
+  const hangServer = createServer((_req, _res) => {
+    // Intentionally never respond so fetch stays in-flight until aborted.
+  });
+  await new Promise<void>((resolve) => hangServer.listen(0, '127.0.0.1', resolve));
+  t.after(
+    () =>
+      new Promise<void>((resolve) => {
+        hangServer.closeAllConnections();
+        hangServer.close(() => resolve());
+      }),
+  );
+  const hangPort = (hangServer.address() as { port: number }).port;
+  const fastCloseFolder = await tempDir();
+  t.after(() => fastCloseFolder.cleanup());
+  const fastCloseAccess = new OperatorAccess(path.join(fastCloseFolder.dir, 'state'));
+  fastCloseAccess.configure({
+    webhook_enabled: true,
+    webhook_url: `http://127.0.0.1:${hangPort}/hang`,
+  });
+  fastCloseAccess.notifyEvent({
+    source: 'project',
+    project_id: 'proj_1',
+    operation_id: 'op_hang_1',
+    kind: 'question.requested',
+    payload: {},
+    created_at: new Date().toISOString(),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const closeStarted = Date.now();
+  await fastCloseAccess.close();
+  assert.ok(Date.now() - closeStarted < 1500, 'close() must abort in-flight webhook promptly');
 });

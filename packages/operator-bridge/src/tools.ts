@@ -1,5 +1,10 @@
 import path from 'node:path';
 import {
+  countSwarmAttentionItems,
+  isSwarmSettled,
+  type SwarmStandbySnapshotLike,
+} from '../../swarm/src/standby.ts';
+import {
   getEventSequenceCursor,
   newOperatorId,
   OperatorRpcError,
@@ -217,11 +222,15 @@ function extractInlineImagesAndRedact(
   return out;
 }
 
+type ArtifactImageReadOutcome =
+  | { ok: true; image: { data: string; mimeType: string } }
+  | { ok: false; artifactId?: string; reason: string };
+
 async function readArtifactAsBase64Image(
   executor: OperatorExecutor,
   projectId: string,
   artifact: Record<string, unknown>,
-): Promise<{ data: string; mimeType: string } | null> {
+): Promise<ArtifactImageReadOutcome | null> {
   const artifactId = asString(artifact.id) ?? asString(artifact.artifact_id);
   const mimeType =
     (typeof artifact.mime_type === 'string' && artifact.mime_type) ||
@@ -229,12 +238,24 @@ async function readArtifactAsBase64Image(
     '';
   const totalBytes = asNumber(artifact.bytes);
   if (!artifactId || !mimeType.startsWith('image/')) return null;
-  if (totalBytes !== undefined && (totalBytes <= 0 || totalBytes > 4 * 1024 * 1024)) {
-    return null;
+  if (totalBytes !== undefined && totalBytes <= 0) {
+    return {
+      ok: false,
+      artifactId,
+      reason: 'Screenshot artifact contains 0 bytes.',
+    };
+  }
+  if (totalBytes !== undefined && totalBytes > 4 * 1024 * 1024) {
+    return {
+      ok: false,
+      artifactId,
+      reason: `Screenshot artifact (${totalBytes} bytes) exceeds 4 MiB inline MCP vision budget; inspect via artifacts.read (${artifactId}).`,
+    };
   }
 
   try {
     const chunks: Buffer[] = [];
+    let totalRead = 0;
     let offset = 0;
     const chunkLimit = 262144;
     for (let step = 0; step < 32; step++) {
@@ -249,22 +270,50 @@ async function readArtifactAsBase64Image(
         encoding: 'base64',
       });
       if (!slice || typeof slice.content !== 'string') break;
-      chunks.push(Buffer.from(slice.content, 'base64'));
+      const buf = Buffer.from(slice.content, 'base64');
+      totalRead += buf.length;
+      if (totalRead > 4 * 1024 * 1024) {
+        return {
+          ok: false,
+          artifactId,
+          reason: `Screenshot artifact exceeds 4 MiB inline MCP vision budget; inspect via artifacts.read (${artifactId}).`,
+        };
+      }
+      chunks.push(buf);
       if (typeof slice.next_offset === 'number' && slice.next_offset > offset) {
         offset = slice.next_offset;
       } else {
         break;
       }
     }
-    if (chunks.length === 0) return null;
+    if (chunks.length === 0) {
+      return {
+        ok: false,
+        artifactId,
+        reason: `artifacts.read returned empty content for ${artifactId}.`,
+      };
+    }
     const combined = Buffer.concat(chunks);
-    if (combined.length === 0) return null;
+    if (combined.length === 0) {
+      return {
+        ok: false,
+        artifactId,
+        reason: `artifacts.read decoded 0 bytes for ${artifactId}.`,
+      };
+    }
     return {
-      data: combined.toString('base64'),
-      mimeType,
+      ok: true,
+      image: {
+        data: combined.toString('base64'),
+        mimeType,
+      },
     };
-  } catch {
-    return null;
+  } catch (err) {
+    return {
+      ok: false,
+      artifactId,
+      reason: `Failed to stream screenshot artifact ${artifactId}: ${err instanceof Error ? err.message : String(err)}`,
+    };
   }
 }
 
@@ -301,6 +350,22 @@ function extractTurnsList(raw: unknown): Array<Record<string, unknown>> {
   return [];
 }
 
+function extractSwarmsList(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) {
+    return raw.filter(isRecord);
+  }
+  if (isRecord(raw) && Array.isArray(raw.swarms)) {
+    return raw.swarms.filter(isRecord);
+  }
+  return [];
+}
+
+const MAX_SAFE_TIMER_MS = 2_147_483_647;
+
+function clampWaitTimeoutMs(timeoutMs: number): number {
+  return Math.min(MAX_SAFE_TIMER_MS, Math.max(50, Math.floor(timeoutMs)));
+}
+
 async function inspectConversationState(
   executor: OperatorExecutor,
   projectId: string | undefined,
@@ -314,7 +379,7 @@ async function inspectConversationState(
   const msgsPromise = executor
     .invokeRpc<unknown>('conversations.messages', {
       conversation_id: conversationId,
-      limit: 20,
+      ...(expectedTurnId ? { turn_id: expectedTurnId } : { limit: 20 }),
     })
     .catch(() => []);
   const questionsPromise = projectId
@@ -348,8 +413,7 @@ async function inspectConversationState(
   let latestTurn: Record<string, unknown> | null = null;
   if (expectedTurnId) {
     latestTurn = turns.find((t) => t.id === expectedTurnId) ?? null;
-  }
-  if (!latestTurn && turns.length > 0) {
+  } else if (turns.length > 0) {
     latestTurn = turns[turns.length - 1] ?? null;
   }
 
@@ -360,22 +424,36 @@ async function inspectConversationState(
     if (!isRecord(q)) return false;
     const st = asString(q.status);
     if (st && st !== 'pending' && st !== 'unanswered') return false;
-    const qConv = asString(q.conversation_id) ?? asString(q.host_conversation_id);
-    if (qConv && qConv !== conversationId) return false;
+    const qConv = asString(q.conversation_id);
+    const qHostConv = asString(q.host_conversation_id);
+    if ((qConv || qHostConv) && qConv !== conversationId && qHostConv !== conversationId) {
+      return false;
+    }
     return true;
   });
 
   const pendingApprovals = (Array.isArray(rawApprovals) ? rawApprovals : []).filter((a) => {
     if (!isRecord(a)) return false;
     const st = asString(a.approval_state) ?? asString(a.state) ?? asString(a.status);
-    if (st && st !== 'pending' && st !== 'awaiting' && !(st === 'approved' && a.execution_state === 'not_started')) {
+    if (
+      st &&
+      st !== 'pending' &&
+      st !== 'awaiting' &&
+      !(st === 'approved' && a.execution_state === 'not_started')
+    ) {
       return false;
     }
-    const aConv = asString(a.conversation_id) ?? asString(a.host_conversation_id);
-    if (aConv && aConv !== conversationId) return false;
-    const aSess = asString(a.session_id) ?? asString(a.source_session_id);
-    if (!aConv && aSess && activeSessionId && aSess !== activeSessionId && aSess !== latestTurnSessionId) {
-      return false;
+    const aConv = asString(a.conversation_id);
+    const aHostConv = asString(a.host_conversation_id);
+    if (aConv || aHostConv) {
+      if (aConv !== conversationId && aHostConv !== conversationId) {
+        return false;
+      }
+    } else {
+      const aSess = asString(a.session_id) ?? asString(a.source_session_id);
+      if (!aSess || (aSess !== activeSessionId && aSess !== latestTurnSessionId)) {
+        return false;
+      }
     }
     return true;
   });
@@ -460,7 +538,7 @@ async function waitForConversationAttentionOrDone(
     signal?: AbortSignal;
   },
 ) {
-  const clampedTimeout = Math.min(600_000, Math.max(50, Math.floor(options.timeoutMs)));
+  const clampedTimeout = clampWaitTimeoutMs(options.timeoutMs);
   const deadline = Date.now() + clampedTimeout;
   let projectSeq = options.initialProjectSeq;
   let systemSeq = options.initialSystemSeq;
@@ -479,6 +557,8 @@ async function waitForConversationAttentionOrDone(
     if (remaining <= 0) break;
 
     const activeSessionId = asString(snapshot.conversation.active_session_id);
+    const targetSessionId =
+      (snapshot.latestTurn && asString(snapshot.latestTurn.session_id)) ?? activeSessionId;
     const sliceMs = Math.min(remaining, 4000);
 
     await waitEventsWithFallback(executor, {
@@ -489,6 +569,25 @@ async function waitForConversationAttentionOrDone(
       timeoutMs: sliceMs,
       signal: options.signal,
       onEvent: async (ev: OperatorEvent) => {
+        if (ev.kind === 'stream.reset') {
+          const [nextPSeq, nextSSeq] = await Promise.all([
+            options.projectId
+              ? getEventSequenceCursor(executor, 'project', { projectId: options.projectId })
+              : Promise.resolve(projectSeq),
+            getEventSequenceCursor(executor, 'system'),
+          ]);
+          projectSeq = nextPSeq;
+          systemSeq = nextSSeq;
+          snapshot = await inspectConversationState(
+            executor,
+            options.projectId,
+            options.conversationId,
+            options.turnId,
+            sawTurnFinishedEvent,
+          );
+          return snapshot.outcome !== null;
+        }
+
         if (ev.source === 'project' && ev.sequence > projectSeq) {
           projectSeq = ev.sequence;
         } else if (ev.source === 'system' && ev.sequence > systemSeq) {
@@ -496,16 +595,41 @@ async function waitForConversationAttentionOrDone(
         }
 
         const payload = isRecord(ev.payload) ? ev.payload : null;
-        const evConvId =
-          (payload && asString(payload.conversation_id)) ||
-          (payload && asString(payload.host_conversation_id));
+        const evConv = payload ? asString(payload.conversation_id) : undefined;
+        const evHostConv = payload ? asString(payload.host_conversation_id) : undefined;
+        const matchesConversation =
+          (!evConv && !evHostConv) ||
+          evConv === options.conversationId ||
+          evHostConv === options.conversationId;
 
         if (ev.kind === 'conversation.turn_finished') {
-          if (!evConvId || evConvId === options.conversationId) {
-            sawTurnFinishedEvent = true;
-            return true;
+          if (!matchesConversation) return false;
+          const evTurnId = payload ? asString(payload.turn_id) : undefined;
+          if (options.turnId && evTurnId && evTurnId !== options.turnId) {
+            return false;
           }
-          return false;
+          const evSessionId =
+            (payload && asString(payload.session_id)) ??
+            (ev.source === 'session' ? ev.target : undefined);
+          if (!evTurnId && targetSessionId && evSessionId && evSessionId !== targetSessionId) {
+            return false;
+          }
+          sawTurnFinishedEvent = true;
+          return true;
+        }
+
+        const isSessionTerminal =
+          ev.kind === 'session.succeeded' ||
+          ev.kind === 'session.failed' ||
+          ev.kind === 'session.cancelled' ||
+          ev.kind === 'session.unknown';
+        if (isSessionTerminal) {
+          const evSessionId =
+            (payload && asString(payload.session_id)) ??
+            (ev.source === 'session' ? ev.target : undefined);
+          if (targetSessionId && evSessionId && evSessionId !== targetSessionId) {
+            return false;
+          }
         }
 
         const relevantKind =
@@ -513,15 +637,10 @@ async function waitForConversationAttentionOrDone(
           ev.kind.includes('user_input') ||
           ev.kind.startsWith('approval') ||
           ev.kind.includes('usage_limit') ||
-          ev.kind === 'session.succeeded' ||
-          ev.kind === 'session.failed' ||
-          ev.kind === 'session.cancelled' ||
-          ev.kind === 'session.unknown' ||
-          (ev.kind === 'conversation.updated' &&
-            (!evConvId || evConvId === options.conversationId));
+          isSessionTerminal ||
+          (ev.kind === 'conversation.updated' && matchesConversation);
 
-        if (!relevantKind) return false;
-        if (evConvId && evConvId !== options.conversationId) return false;
+        if (!relevantKind || !matchesConversation) return false;
 
         const checked = await inspectConversationState(
           executor,
@@ -554,6 +673,7 @@ async function waitForConversationAttentionOrDone(
 
   return {
     wait_outcome: snapshot.outcome ?? 'timeout_still_running',
+    effective_wait_timeout_ms: clampedTimeout,
     conversation: snapshot.conversation,
     latest_turn: snapshot.latestTurn,
     pending_questions: snapshot.pendingQuestions,
@@ -562,42 +682,87 @@ async function waitForConversationAttentionOrDone(
   };
 }
 
-const SWARM_BUSY_MEMBER_STATES = new Set(['working', 'queued', 'spawning', 'killing']);
+function toSwarmStandbySnapshot(snapshot: Record<string, unknown>): SwarmStandbySnapshotLike {
+  const swarm = isRecord(snapshot.swarm) ? snapshot.swarm : snapshot;
+  const overview = isRecord(swarm.overview) ? swarm.overview : null;
+  const workstreams =
+    overview && Array.isArray(overview.workstreams)
+      ? overview.workstreams.filter(isRecord).map((ws) => ({
+          status: asString(ws.status) ?? 'pending',
+          owner: asString(ws.owner) ?? null,
+        }))
+      : undefined;
+  const members = (Array.isArray(snapshot.members) ? snapshot.members : [])
+    .filter(isRecord)
+    .map((m) => ({
+      name: asString(m.name),
+      role: asString(m.role),
+      member_state: asString(m.member_state) ?? 'waiting',
+      runtime_state: asString(m.runtime_state) ?? null,
+      pending_wake_seq: asNumber(m.pending_wake_seq),
+      delivered_seq: asNumber(m.delivered_seq),
+    }));
+  const landings = (Array.isArray(snapshot.landings) ? snapshot.landings : [])
+    .filter(isRecord)
+    .map((l) => ({ status: asString(l.status) ?? 'unknown' }));
+  const activeLoopEdges = (
+    Array.isArray(snapshot.active_loop_edges) ? snapshot.active_loop_edges : []
+  )
+    .filter(isRecord)
+    .map((e) => ({ paused: e.paused === true }));
+  const budget = isRecord(snapshot.budget)
+    ? { exhausted: snapshot.budget.exhausted === true }
+    : undefined;
+
+  return {
+    swarm: {
+      status: asString(swarm.status) ?? 'active',
+      attention_reason: asString(swarm.attention_reason) ?? null,
+      overview: workstreams ? { workstreams } : null,
+    },
+    members,
+    landings,
+    active_loop_edges: activeLoopEdges,
+    budget,
+  };
+}
 
 function classifySwarmSnapshotOutcome(snapshot: Record<string, unknown>): string | null {
-  const swarm = isRecord(snapshot.swarm) ? snapshot.swarm : snapshot;
-  const status = asString(swarm.status);
-  const budget = isRecord(snapshot.budget) ? snapshot.budget : null;
-  const landings = Array.isArray(snapshot.landings) ? snapshot.landings.filter(isRecord) : [];
-  const members = Array.isArray(snapshot.members) ? snapshot.members.filter(isRecord) : [];
+  const standbySnap = toSwarmStandbySnapshot(snapshot);
+  const status = standbySnap.swarm.status;
+  const attentionReason = standbySnap.swarm.attention_reason;
 
   if (status === 'paused') return 'paused';
-  if (status === 'budget_exhausted' || budget?.exhausted === true) return 'budget_exhausted';
   if (
-    landings.some((l) => {
-      const lst = asString(l.status);
-      return lst === 'held_for_user' || lst === 'conflict' || lst === 'failed';
-    })
+    status === 'budget_exhausted' ||
+    standbySnap.budget?.exhausted === true ||
+    attentionReason === 'EPOCH_WAKE_BUDGET_EXHAUSTED'
+  ) {
+    return 'budget_exhausted';
+  }
+  if (
+    standbySnap.landings?.some((l) => l.status === 'held_for_user' || l.status === 'conflict')
   ) {
     return 'held_for_user';
   }
   if (
-    members.some((m) => {
-      const mst = asString(m.member_state);
-      return mst === 'failed' || mst === 'unknown';
-    })
+    standbySnap.members.some((m) => m.member_state === 'failed' || m.member_state === 'unknown')
   ) {
     return 'member_failed_or_unknown';
   }
-  if (status === 'closed' || status === 'shutdown' || status === 'completed' || status === 'failed') {
+  if (status === 'needs_attention' || countSwarmAttentionItems(standbySnap) > 0) {
+    return 'needs_attention';
+  }
+  if (
+    status === 'cancelled' ||
+    status === 'closed' ||
+    status === 'shutdown' ||
+    status === 'completed' ||
+    status === 'failed'
+  ) {
     return status;
   }
-
-  const liveMembers = members.filter((m) => asString(m.member_state) !== 'killed');
-  if (
-    liveMembers.length > 0 &&
-    liveMembers.every((m) => !SWARM_BUSY_MEMBER_STATES.has(asString(m.member_state) ?? ''))
-  ) {
+  if (isSwarmSettled(standbySnap)) {
     return 'settled';
   }
   return null;
@@ -614,7 +779,7 @@ async function waitForSwarmAttentionOrSettled(
     signal?: AbortSignal;
   },
 ) {
-  const clampedTimeout = Math.min(600_000, Math.max(50, Math.floor(options.timeoutMs)));
+  const clampedTimeout = clampWaitTimeoutMs(options.timeoutMs);
   const deadline = Date.now() + clampedTimeout;
   let projectSeq = options.initialProjectSeq;
   let systemSeq = options.initialSystemSeq;
@@ -639,6 +804,22 @@ async function waitForSwarmAttentionOrSettled(
       timeoutMs: Math.min(remaining, 4000),
       signal: options.signal,
       onEvent: async (ev: OperatorEvent) => {
+        if (ev.kind === 'stream.reset') {
+          const [nextPSeq, nextSSeq] = await Promise.all([
+            projectId
+              ? getEventSequenceCursor(executor, 'project', { projectId })
+              : Promise.resolve(projectSeq),
+            getEventSequenceCursor(executor, 'system'),
+          ]);
+          projectSeq = nextPSeq;
+          systemSeq = nextSSeq;
+          snapshot = await executor.invokeRpc<Record<string, unknown>>('swarm.snapshot', {
+            swarm_id: options.swarmId,
+            recent_messages_limit: 30,
+          });
+          outcome = classifySwarmSnapshotOutcome(snapshot);
+          return outcome !== null;
+        }
         if (ev.source === 'project' && ev.sequence > projectSeq) {
           projectSeq = ev.sequence;
         } else if (ev.source === 'system' && ev.sequence > systemSeq) {
@@ -667,6 +848,7 @@ async function waitForSwarmAttentionOrSettled(
 
   return {
     wait_outcome: outcome ?? 'timeout_still_running',
+    effective_wait_timeout_ms: clampedTimeout,
     snapshot,
   };
 }
@@ -693,6 +875,49 @@ function buildConversationSettings(
       ...existingAuth,
     },
   };
+}
+
+function mergeExistingConversationSettings(
+  existingSettings: Record<string, unknown> | undefined,
+  explicitPermissionMode: string | undefined,
+  explicitSettings: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (explicitPermissionMode === undefined && !explicitSettings) {
+    return undefined;
+  }
+  const base = existingSettings ? { ...existingSettings } : {};
+  const custom = explicitSettings ? { ...explicitSettings } : {};
+  const merged: Record<string, unknown> = { ...base, ...custom };
+  const existingAuth = isRecord(base.authorization) ? base.authorization : {};
+  const customAuth = isRecord(custom.authorization) ? custom.authorization : {};
+  const effectivePerm =
+    explicitPermissionMode ??
+    asString(customAuth.permission_mode) ??
+    asString(existingAuth.permission_mode);
+  if (
+    effectivePerm !== undefined ||
+    Object.keys(existingAuth).length > 0 ||
+    Object.keys(customAuth).length > 0
+  ) {
+    const nextAuth: Record<string, unknown> = {
+      ...existingAuth,
+      ...customAuth,
+    };
+    if (explicitPermissionMode !== undefined) {
+      nextAuth.permission_mode = explicitPermissionMode;
+      if (explicitPermissionMode === 'full_access') {
+        nextAuth.full_access_confirmed = true;
+      }
+      if (!Array.isArray(customAuth.modes)) {
+        nextAuth.modes =
+          explicitPermissionMode === 'read_only' ? ['read'] : ['read', 'edit', 'execute'];
+      }
+    } else if (effectivePerm === 'full_access' && nextAuth.full_access_confirmed === undefined) {
+      nextAuth.full_access_confirmed = true;
+    }
+    merged.authorization = nextAuth;
+  }
+  return merged;
 }
 
 function buildRuntimeOptions(args: Record<string, unknown>): Record<string, unknown> | undefined {
@@ -734,7 +959,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
       const filterProjectId = asString(args.project_id);
       const refreshQuota = asBoolean(args.refresh_quota) ?? false;
 
-      const [projects, profiles, pendingSummary, directDashboard] = await Promise.all([
+      const [projects, profiles, pendingSummary] = await Promise.all([
         executor.invokeRpc<Array<Record<string, unknown>>>('projects.list', {}),
         executor
           .invokeRpc<Array<Record<string, unknown>>>('agent_profiles.list', {
@@ -742,7 +967,6 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           })
           .catch(() => []),
         executor.invokeRpc<unknown>('pending.summary', {}).catch(() => null),
-        executor.invokeRpc<unknown>('dashboard.get', {}).catch(() => null),
       ]);
 
       const projectList = Array.isArray(projects) ? projects : [];
@@ -754,7 +978,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
       const perProjectActivity = await Promise.all(
         openProjects.map(async (proj) => {
           const projectId = String(proj.id);
-          const [conversations, swarms] = await Promise.all([
+          const [conversations, rawSwarms] = await Promise.all([
             executor
               .invokeRpc<Array<Record<string, unknown>>>('conversations.list', {
                 project_id: projectId,
@@ -763,11 +987,11 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               })
               .catch(() => []),
             executor
-              .invokeRpc<Array<Record<string, unknown>>>('swarm.list', {
+              .invokeRpc<unknown>('swarm.list', {
                 project_id: projectId,
                 include_closed: false,
               })
-              .catch(() => []),
+              .catch(() => ({ swarms: [] })),
           ]);
           const convList = Array.isArray(conversations) ? conversations : [];
           const activeConversations = convList.filter(
@@ -776,9 +1000,9 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               ACTIVE_TURN_STATUSES.has(asString(c.status) ?? '') ||
               (asString(c.attention) && asString(c.attention) !== 'none'),
           );
-          const swarmList = (Array.isArray(swarms) ? swarms : []).filter((s) => {
+          const swarmList = extractSwarmsList(rawSwarms).filter((s) => {
             const st = asString(s.status);
-            return st !== 'closed' && st !== 'shutdown';
+            return st !== 'closed' && st !== 'shutdown' && st !== 'cancelled';
           });
           return {
             project_id: projectId,
@@ -808,7 +1032,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         }),
       );
 
-      let quotaSnapshot: unknown = directDashboard;
+      let quotaSnapshot: unknown = null;
       const anchorProject = openProjects[0];
       if (!quotaSnapshot && anchorProject) {
         const anchorProjectId = String(anchorProject.id);
@@ -894,10 +1118,19 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
       const approvals: Array<Record<string, unknown>> = [];
       const unknownOperations: Array<Record<string, unknown>> = [];
       const attentionSwarms: Array<Record<string, unknown>> = [];
+      const errors: Array<{ project_id: string; source: string; message: string }> = [];
+
+      const recordErr = (projectId: string, source: string, err: unknown) => {
+        errors.push({
+          project_id: projectId,
+          source,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      };
 
       await Promise.all(
         projectIds.map(async (projectId) => {
-          const [projQuestions, projApprovals, projOps, projSwarms] = await Promise.all([
+          const [projQuestions, projApprovals, projOps, rawProjSwarms] = await Promise.all([
             executor
               .invokeRpc<Array<Record<string, unknown>>>('questions.list', {
                 project_id: projectId,
@@ -905,26 +1138,38 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                 include_resolved: false,
                 include_calls: true,
               })
-              .catch(() => []),
+              .catch((err) => {
+                recordErr(projectId, 'questions.list', err);
+                return [];
+              }),
             executor
               .invokeRpc<Array<Record<string, unknown>>>('approvals.list', {
                 project_id: projectId,
                 ...(conversationId ? { conversation_id: conversationId } : {}),
                 include_calls: true,
               })
-              .catch(() => []),
+              .catch((err) => {
+                recordErr(projectId, 'approvals.list', err);
+                return [];
+              }),
             executor
               .invokeRpc<Array<Record<string, unknown>>>('operations.list', {
                 project_id: projectId,
-                limit: 100,
+                limit: 500,
               })
-              .catch(() => []),
+              .catch((err) => {
+                recordErr(projectId, 'operations.list', err);
+                return [];
+              }),
             executor
-              .invokeRpc<Array<Record<string, unknown>>>('swarm.list', {
+              .invokeRpc<unknown>('swarm.list', {
                 project_id: projectId,
                 include_closed: false,
               })
-              .catch(() => []),
+              .catch((err) => {
+                recordErr(projectId, 'swarm.list', err);
+                return { swarms: [] };
+              }),
           ]);
 
           for (const q of Array.isArray(projQuestions) ? projQuestions : []) {
@@ -950,14 +1195,14 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
 
           for (const op of Array.isArray(projOps) ? projOps : []) {
             if (!isRecord(op)) continue;
-            if (op.status === 'unknown' && !op.reconciliation) {
+            if ((op.status === 'unknown' || op.status === 'partial') && !op.reconciliation) {
               unknownOperations.push({ project_id: projectId, ...op });
             }
           }
 
-          const openSwarms = (Array.isArray(projSwarms) ? projSwarms : []).filter((s) => {
+          const openSwarms = extractSwarmsList(rawProjSwarms).filter((s) => {
             const st = asString(s.status);
-            return st !== 'closed' && st !== 'shutdown';
+            return st !== 'closed' && st !== 'shutdown' && st !== 'cancelled';
           });
           const snapshots = await Promise.all(
             openSwarms.map(async (s) => {
@@ -968,7 +1213,10 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                   swarm_id: swarmId,
                   recent_messages_limit: 10,
                 })
-                .catch(() => null);
+                .catch((err) => {
+                  recordErr(projectId, `swarm.snapshot(${swarmId})`, err);
+                  return null;
+                });
               return { summary: s, snapshot: snap };
             }),
           );
@@ -978,6 +1226,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             const { summary, snapshot } = entry;
             const swarmRecord = snapshot && isRecord(snapshot.swarm) ? snapshot.swarm : summary;
             const status = asString(swarmRecord.status);
+            const attentionReason = asString(swarmRecord.attention_reason);
             const budget = snapshot && isRecord(snapshot.budget) ? snapshot.budget : null;
             const landings =
               snapshot && Array.isArray(snapshot.landings)
@@ -987,21 +1236,29 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               snapshot && Array.isArray(snapshot.members)
                 ? snapshot.members.filter(isRecord)
                 : [];
+            const pausedLoops =
+              snapshot && Array.isArray(snapshot.active_loop_edges)
+                ? snapshot.active_loop_edges.filter((e) => isRecord(e) && e.paused === true)
+                : [];
 
             const heldLandings = landings.filter((l) => {
               const lst = asString(l.status);
-              return lst === 'held_for_user' || lst === 'conflict' || lst === 'failed';
+              return lst === 'held_for_user' || lst === 'conflict';
             });
             const unknownOrFailedMembers = members.filter((m) => {
               const mst = asString(m.member_state);
               return mst === 'unknown' || mst === 'failed';
             });
             const budgetExhausted =
-              status === 'budget_exhausted' || budget?.exhausted === true;
+              status === 'budget_exhausted' ||
+              budget?.exhausted === true ||
+              attentionReason === 'EPOCH_WAKE_BUDGET_EXHAUSTED';
             const isPaused = status === 'paused';
+            const needsAttention = status === 'needs_attention' || pausedLoops.length > 0;
 
             if (
               isPaused ||
+              needsAttention ||
               budgetExhausted ||
               heldLandings.length > 0 ||
               unknownOrFailedMembers.length > 0 ||
@@ -1012,11 +1269,14 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                 swarm_id: swarmRecord.id ?? summary.id,
                 title: swarmRecord.title ?? summary.title,
                 status,
+                ...(attentionReason ? { attention_reason: attentionReason } : {}),
                 reasons: [
                   ...(isPaused ? ['paused'] : []),
+                  ...(needsAttention ? ['needs_attention'] : []),
                   ...(budgetExhausted ? ['budget_exhausted'] : []),
                   ...(heldLandings.length > 0 ? ['landing_held_for_user'] : []),
                   ...(unknownOrFailedMembers.length > 0 ? ['unknown_or_failed_members'] : []),
+                  ...(pausedLoops.length > 0 ? ['loop_guard_paused'] : []),
                 ],
                 held_landings: heldLandings,
                 unknown_or_failed_members: unknownOrFailedMembers.map((m) => ({
@@ -1032,6 +1292,8 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
       );
 
       return jsonTextResult({
+        complete: errors.length === 0,
+        ...(errors.length > 0 ? { errors } : {}),
         total_attention_items:
           questions.length +
           approvals.length +
@@ -1091,6 +1353,10 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         elicitation_response: {
           type: 'object',
           description: 'MCP elicitation response { action: "accept"|"decline"|"cancel", content?: {...} }.',
+        },
+        elicitation_content: {
+          type: 'object',
+          description: 'Optional structured content object when accepting an MCP elicitation prompt.',
         },
         cancel: {
           type: 'boolean',
@@ -1156,7 +1422,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         },
         worktree_action: {
           type: 'string',
-          enum: ['require_landed', 'keep_branch', 'discard'],
+          enum: ['require_landed', 'keep_branch', 'force_discard'],
           description: 'Worktree handling for swarm_unknown_member (default "keep_branch").',
         },
         idempotency_key: {
@@ -1217,23 +1483,45 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           (q) => isRecord(q) && q.id === questionId,
         );
         if (record && isRecord(record.elicitation)) {
-          const decision = asString(args.decision) ?? 'accept';
-          const action =
-            decision === 'decline' || decision === 'deny'
-              ? 'decline'
-              : decision === 'cancel'
-                ? 'cancel'
-                : 'accept';
+          const rawDecision = (asString(args.decision) ?? 'accept').toLowerCase();
+          let action: 'accept' | 'decline' | 'cancel';
+          if (rawDecision === 'accept' || rawDecision === 'allow' || rawDecision === 'approve') {
+            action = 'accept';
+          } else if (
+            rawDecision === 'decline' ||
+            rawDecision === 'deny' ||
+            rawDecision === 'reject'
+          ) {
+            action = 'decline';
+          } else if (rawDecision === 'cancel' || rawDecision === 'abort') {
+            action = 'cancel';
+          } else {
+            throw new Error(
+              `Invalid elicitation decision "${rawDecision}"; expected "accept", "decline", or "cancel".`,
+            );
+          }
+          const contentPayload = isRecord(args.elicitation_content)
+            ? args.elicitation_content
+            : undefined;
           const responded = await executor.invokeRpc('questions.respond', {
             project_id: projectId,
             question_id: questionId,
-            response: { action },
+            response: {
+              action,
+              ...(action === 'accept' && contentPayload ? { content: contentPayload } : {}),
+            },
           });
           return jsonTextResult({ kind, action: 'elicitation_responded', result: responded });
         }
 
         const subQuestions =
           record && Array.isArray(record.questions) ? record.questions.filter(isRecord) : [];
+        if (subQuestions.length > 1) {
+          const subIds = subQuestions.map((sq, idx) => asString(sq.id) ?? String(idx));
+          throw new Error(
+            `Question "${questionId}" contains ${subQuestions.length} sub-questions (${subIds.join(', ')}); pass structured answers: [{ id, selected?: string[], custom?: string }].`,
+          );
+        }
         const firstSub = subQuestions[0];
         const subId = (firstSub && asString(firstSub.id)) ?? 'q1';
         const options =
@@ -1344,7 +1632,9 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             !revalidated &&
             knownRequestHash &&
             error instanceof OperatorRpcError &&
-            (error.code.includes('REVALIDAT') || error.code.includes('GRANT'))
+            error.outcome === 'rejected' &&
+            (error.code === 'APPROVAL_REVALIDATION_REQUIRED' ||
+              error.code === 'APPROVAL_GRANT_EXPIRED')
           ) {
             await executor.invokeRpc('approvals.revalidate', {
               project_id: projectId,
@@ -1419,7 +1709,9 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             recent_messages_limit: 5,
           });
           const landings = Array.isArray(snap.landings) ? snap.landings.filter(isRecord) : [];
-          const held = landings.find((l) => l.status === 'held_for_user');
+          const held = landings.find(
+            (l) => l.status === 'held_for_user' || l.status === 'conflict',
+          );
           landingId = held ? asString(held.id) : undefined;
         }
         if (!landingId) {
@@ -1427,7 +1719,13 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         }
         const decision = (asString(args.decision) ?? 'confirm').toLowerCase();
         const idempotencyKey = asString(args.idempotency_key) ?? newOperatorId('sland');
-        if (decision === 'abort' || decision === 'cancel' || decision === 'deny') {
+        if (
+          decision === 'abort' ||
+          decision === 'cancel' ||
+          decision === 'deny' ||
+          decision === 'reject' ||
+          decision === 'decline'
+        ) {
           const aborted = await executor.invokeRpc('swarm.landing_abort', {
             project_id: projectId,
             swarm_id: swarmId,
@@ -1435,6 +1733,16 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             idempotency_key: idempotencyKey,
           });
           return jsonTextResult({ kind, decision: 'abort', result: aborted });
+        }
+        if (
+          decision !== 'confirm' &&
+          decision !== 'approve' &&
+          decision !== 'allow' &&
+          decision !== 'accept'
+        ) {
+          throw new Error(
+            `Invalid swarm_landing decision "${decision}"; expected "confirm" or "abort".`,
+          );
         }
         const confirmed = await executor.invokeRpc('swarm.landing_confirm', {
           project_id: projectId,
@@ -1458,22 +1766,32 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           open_new_epoch: openNewEpoch,
         });
         let resumed: unknown = null;
+        let resumeError: string | undefined;
         if (autoResume) {
-          resumed = await executor
-            .invokeRpc('swarm.resume', {
+          try {
+            resumed = await executor.invokeRpc('swarm.resume', {
               swarm_id: swarmId,
               open_new_epoch: false,
-            })
-            .catch(() => null);
+            });
+          } catch (err) {
+            resumeError = err instanceof Error ? err.message : String(err);
+          }
         }
-        return jsonTextResult({ kind, refill, resumed });
+        return jsonTextResult({
+          kind,
+          refill,
+          resumed,
+          ...(resumeError ? { resume_error: resumeError } : {}),
+        });
       }
 
       if (kind === 'swarm_unknown_member') {
         const swarmId = requireField(args, 'swarm_id');
         const memberName = requireField(args, 'member_name');
         const resolution = asString(args.resolution) ?? 'stopped';
-        const worktreeAction = asString(args.worktree_action) ?? 'keep_branch';
+        const rawWorktreeAction = asString(args.worktree_action) ?? 'keep_branch';
+        const worktreeAction =
+          rawWorktreeAction === 'discard' ? 'force_discard' : rawWorktreeAction;
         const note = asString(args.note);
         const result = await executor.invokeRpc('swarm.reconcile_unknown', {
           swarm_id: swarmId,
@@ -1676,20 +1994,23 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             : undefined;
           let inspectionHash = asString(args.inspection_hash);
 
-          if (!paths || paths.length === 0 || !inspectionHash) {
+          if (!paths || paths.length === 0) {
             const changes = await executor.invokeRpc<{
               files?: Array<Record<string, unknown>>;
+              truncated?: boolean;
               inspection_hash?: string;
             }>('workspaces.changes', {
               project_id: projectId,
               workspace_id: workspaceId,
             });
-            inspectionHash = inspectionHash ?? asString(changes?.inspection_hash);
-            if (!paths || paths.length === 0) {
-              paths = (Array.isArray(changes?.files) ? changes.files : [])
-                .filter((f) => isRecord(f) && f.unchanged !== true && typeof f.path === 'string')
-                .map((f) => String(f.path));
+            if (changes?.truncated === true) {
+              throw new Error(
+                'Worktree has too many changed files (workspaces.changes truncated); use merge_mode: "merge" (or pass explicit batches of <= 100 paths).',
+              );
             }
+            paths = (Array.isArray(changes?.files) ? changes.files : [])
+              .filter((f) => isRecord(f) && f.unchanged !== true && typeof f.path === 'string')
+              .map((f) => String(f.path));
           }
 
           if (!paths || paths.length === 0) {
@@ -1699,8 +2020,25 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               workspace_id: workspaceId,
             });
           }
+          if (paths.length > 100) {
+            throw new Error(
+              `workspaces.compare / workspaces.integrate accepts at most 100 paths per call (found ${paths.length}); use merge_mode: "merge" or integrate in batches of <= 100 paths.`,
+            );
+          }
+
           if (!inspectionHash) {
-            throw new Error('Could not obtain inspection_hash for workspaces.integrate.');
+            const compared = await executor.invokeRpc<{ inspection_hash?: string }>(
+              'workspaces.compare',
+              {
+                project_id: projectId,
+                workspace_id: workspaceId,
+                paths,
+              },
+            );
+            inspectionHash = asString(compared?.inspection_hash);
+          }
+          if (!inspectionHash) {
+            throw new Error('Could not obtain inspection_hash from workspaces.compare.');
           }
 
           return jsonTextResult(
@@ -1919,6 +2257,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           enum: [
             'create_and_send',
             'send',
+            'wait',
             'list',
             'get',
             'messages',
@@ -1998,7 +2337,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         },
         wait_timeout_ms: {
           type: 'number',
-          description: 'Max wait time in ms for until_attention_or_done (default 180000, max 600000).',
+          description: 'Max wait time in ms for until_attention_or_done / wait (default 180000).',
         },
         mode: {
           type: 'string',
@@ -2182,6 +2521,39 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             }),
           );
         }
+        case 'wait': {
+          const conversationId = requireField(args, 'conversation_id');
+          let projectId = asString(args.project_id);
+          if (!projectId) {
+            const existing = await executor.invokeRpc<Record<string, unknown>>(
+              'conversations.get',
+              { conversation_id: conversationId },
+            );
+            projectId = asString(existing.project_id);
+          }
+          const [beforeProjectSeq, beforeSystemSeq] = await Promise.all([
+            projectId
+              ? getEventSequenceCursor(executor, 'project', { projectId })
+              : Promise.resolve(0),
+            getEventSequenceCursor(executor, 'system'),
+          ]);
+          const targetTurnId = asString(args.turn_id);
+          const waitTimeoutMs = asNumber(args.wait_timeout_ms) ?? 180_000;
+          const settled = await waitForConversationAttentionOrDone(executor, {
+            projectId,
+            conversationId,
+            turnId: targetTurnId,
+            initialProjectSeq: beforeProjectSeq,
+            initialSystemSeq: beforeSystemSeq,
+            timeoutMs: waitTimeoutMs,
+            signal,
+          });
+          return jsonTextResult({
+            conversation_id: conversationId,
+            ...(targetTurnId ? { turn_id: targetTurnId } : {}),
+            ...settled,
+          });
+        }
         case 'create_and_send':
         case 'send': {
           const text = asString(args.text) ?? '';
@@ -2190,19 +2562,22 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             throw new Error('Provide non-empty "text" or at least one attachment.');
           }
 
-          const permissionMode = asString(args.permission_mode) ?? 'full_access';
-          const settings = buildConversationSettings(
-            permissionMode,
-            isRecord(args.settings) ? args.settings : undefined,
-          );
-          const runtimeOptions = buildRuntimeOptions(args);
+          const explicitPermissionMode = asString(args.permission_mode);
+          const explicitSettings = isRecord(args.settings) ? args.settings : undefined;
+          const explicitRuntimeOptions = buildRuntimeOptions(args);
           const useNewWorktree = asBoolean(args.use_new_worktree) ?? false;
 
           let conversationId = asString(args.conversation_id);
           let projectId = asString(args.project_id);
           let expectedRevision = asNumber(args.expected_revision);
+          let sendSettings: Record<string, unknown> | undefined;
+          let sendRuntimeOptions: Record<string, unknown> | undefined = explicitRuntimeOptions;
 
           if (action === 'create_and_send') {
+            sendSettings = buildConversationSettings(
+              explicitPermissionMode ?? 'full_access',
+              explicitSettings,
+            );
             if (!projectId) {
               const scratch = await executor.invokeRpc<{ id: string }>(
                 'projects.ensure_scratch',
@@ -2259,8 +2634,8 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               project_id: projectId,
               agent_profile_id: profileId,
               expected_profile_revision: profileRevision,
-              settings,
-              ...(runtimeOptions ? { runtime_options: runtimeOptions } : {}),
+              settings: sendSettings,
+              ...(sendRuntimeOptions ? { runtime_options: sendRuntimeOptions } : {}),
               ...(workLocation ? { work_location: workLocation } : {}),
             };
 
@@ -2273,7 +2648,8 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             } catch (err) {
               if (
                 err instanceof OperatorRpcError &&
-                (err.code.includes('NOT_OPEN') || err.message.toLowerCase().includes('open'))
+                err.outcome === 'rejected' &&
+                err.code === 'PROJECT_CLOSED'
               ) {
                 await executor.invokeRpc('projects.open', { project_id: projectId });
                 created = await executor.invokeRpc<Record<string, unknown>>(
@@ -2288,13 +2664,33 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             expectedRevision = asNumber(created.revision) ?? 1;
           } else {
             conversationId = requireField(args, 'conversation_id');
-            if (expectedRevision === undefined || !projectId) {
-              const existing = await executor.invokeRpc<Record<string, unknown>>(
+            const needExisting =
+              expectedRevision === undefined ||
+              !projectId ||
+              explicitPermissionMode !== undefined ||
+              Boolean(explicitSettings) ||
+              Boolean(explicitRuntimeOptions);
+            let existing: Record<string, unknown> | undefined;
+            if (needExisting) {
+              existing = await executor.invokeRpc<Record<string, unknown>>(
                 'conversations.get',
                 { conversation_id: conversationId },
               );
               expectedRevision = expectedRevision ?? asNumber(existing.revision) ?? 1;
               projectId = projectId ?? asString(existing.project_id);
+            }
+            sendSettings = mergeExistingConversationSettings(
+              existing && isRecord(existing.settings) ? existing.settings : undefined,
+              explicitPermissionMode,
+              explicitSettings,
+            );
+            if (explicitRuntimeOptions) {
+              const existingRuntime =
+                existing && isRecord(existing.runtime_options) ? existing.runtime_options : {};
+              sendRuntimeOptions = {
+                ...existingRuntime,
+                ...explicitRuntimeOptions,
+              };
             }
           }
 
@@ -2312,15 +2708,19 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                 ])
               : [0, 0];
 
-          const turnId = newOperatorId('turn');
+          const explicitIdemKey = asString(args.idempotency_key);
+          const idempotencyKey = explicitIdemKey ?? newOperatorId('send');
+          const requestedTurnId =
+            asString(args.turn_id) ??
+            (explicitIdemKey ? `turn_${explicitIdemKey}`.slice(0, 100) : newOperatorId('turn'));
           const sendParams: Record<string, unknown> = {
             conversation_id: conversationId,
-            id: turnId,
+            id: requestedTurnId,
             expected_revision: expectedRevision,
             text,
             attachments,
-            settings,
-            ...(runtimeOptions ? { runtime_options: runtimeOptions } : {}),
+            ...(sendSettings ? { settings: sendSettings } : {}),
+            ...(sendRuntimeOptions ? { runtime_options: sendRuntimeOptions } : {}),
             ...(action === 'send' && useNewWorktree
               ? {
                   work_location: {
@@ -2332,33 +2732,74 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                   },
                 }
               : {}),
-            idempotency_key: asString(args.idempotency_key) ?? newOperatorId('send'),
+            idempotency_key: idempotencyKey,
           };
 
-          const sendResult = await executor.invokeRpc<Record<string, unknown>>(
-            'conversations.send',
-            sendParams,
-          );
+          let sendResult: Record<string, unknown>;
+          try {
+            sendResult = await executor.invokeRpc<Record<string, unknown>>(
+              'conversations.send',
+              sendParams,
+            );
+          } catch (err) {
+            if (
+              projectId &&
+              err instanceof OperatorRpcError &&
+              err.outcome === 'rejected' &&
+              err.code === 'PROJECT_CLOSED'
+            ) {
+              await executor.invokeRpc('projects.open', { project_id: projectId });
+              sendResult = await executor.invokeRpc<Record<string, unknown>>(
+                'conversations.send',
+                sendParams,
+              );
+            } else {
+              throw err;
+            }
+          }
+
+          const actualTurnId =
+            (isRecord(sendResult.turn) ? asString(sendResult.turn.id) : undefined) ??
+            (isRecord(sendResult.swarm_delivery)
+              ? asString(sendResult.swarm_delivery.turn_id)
+              : undefined) ??
+            asString(sendResult.turn_id) ??
+            requestedTurnId;
 
           if (waitMode === 'none') {
             return jsonTextResult({
               wait_outcome: 'not_waited',
               conversation_id: conversationId,
-              turn_id: turnId,
+              turn_id: actualTurnId,
               send_result: sendResult,
             });
           }
 
-          const settled = await waitForConversationAttentionOrDone(executor, {
-            projectId,
-            conversationId,
-            turnId,
-            initialProjectSeq: beforeProjectSeq,
-            initialSystemSeq: beforeSystemSeq,
-            timeoutMs: waitTimeoutMs,
-            signal,
-          });
-          return jsonTextResult(settled);
+          try {
+            const settled = await waitForConversationAttentionOrDone(executor, {
+              projectId,
+              conversationId,
+              turnId: actualTurnId,
+              initialProjectSeq: beforeProjectSeq,
+              initialSystemSeq: beforeSystemSeq,
+              timeoutMs: waitTimeoutMs,
+              signal,
+            });
+            return jsonTextResult({
+              conversation_id: conversationId,
+              turn_id: actualTurnId,
+              send_result: sendResult,
+              ...settled,
+            });
+          } catch (waitErr) {
+            return jsonTextResult({
+              wait_outcome: 'wait_error',
+              wait_error: waitErr instanceof Error ? waitErr.message : String(waitErr),
+              conversation_id: conversationId,
+              turn_id: actualTurnId,
+              send_result: sendResult,
+            });
+          }
         }
         default:
           throw new Error(`Unsupported cn_chat_drive action "${action}".`);
@@ -2417,7 +2858,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           enum: ['read_only', 'workspace_full'],
           description: 'Swarm permission ceiling (default "workspace_full").',
         },
-        base_mode: { type: 'string', enum: ['head', 'working_tree'] },
+        base_mode: { type: 'string', enum: ['head', 'snapshot_patch'] },
         authorized_slots: {
           type: 'array',
           items: { type: 'object' },
@@ -2444,7 +2885,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         cancel_active_turn: { type: 'boolean' },
         worktree_action: {
           type: 'string',
-          enum: ['require_landed', 'keep_branch', 'discard'],
+          enum: ['require_landed', 'keep_branch', 'force_discard'],
         },
         member_names: {
           type: 'array',
@@ -2463,7 +2904,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         },
         wait_timeout_ms: {
           type: 'number',
-          description: 'Wait timeout in ms (default 300000, max 600000).',
+          description: 'Wait timeout in ms (default 300000).',
         },
         idempotency_key: { type: 'string' },
       },
@@ -2500,6 +2941,62 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         });
       };
 
+      const prepareSwarmWaitCursors = async (
+        swarmId: string,
+        explicitProjectId?: string,
+      ): Promise<{ projectId: string | undefined; beforePSeq: number; beforeSSeq: number }> => {
+        if (waitMode !== 'until_attention_or_settled') {
+          return { projectId: explicitProjectId, beforePSeq: 0, beforeSSeq: 0 };
+        }
+        let resolvedProjectId = explicitProjectId;
+        if (!resolvedProjectId) {
+          const snap = await executor
+            .invokeRpc<Record<string, unknown>>('swarm.snapshot', {
+              swarm_id: swarmId,
+              recent_messages_limit: 1,
+            })
+            .catch(() => null);
+          if (snap && isRecord(snap.swarm)) {
+            resolvedProjectId = asString(snap.swarm.project_id);
+          }
+        }
+        const [beforePSeq, beforeSSeq] = await Promise.all([
+          resolvedProjectId
+            ? getEventSequenceCursor(executor, 'project', { projectId: resolvedProjectId })
+            : Promise.resolve(0),
+          getEventSequenceCursor(executor, 'system'),
+        ]);
+        return { projectId: resolvedProjectId, beforePSeq, beforeSSeq };
+      };
+
+      const resolveSwarmLandingMembers = async (swarmId: string): Promise<string[]> => {
+        const explicit = Array.isArray(args.member_names)
+          ? args.member_names.map(String).filter((m) => m.trim().length > 0)
+          : [];
+        if (explicit.length > 0) return explicit;
+        const snap = await executor.invokeRpc<Record<string, unknown>>('swarm.snapshot', {
+          swarm_id: swarmId,
+          recent_messages_limit: 1,
+        });
+        const members = Array.isArray(snap.members) ? snap.members.filter(isRecord) : [];
+        const autoNames = members
+          .filter(
+            (m) =>
+              m.role !== 'coordinator' &&
+              m.member_state !== 'killed' &&
+              typeof m.name === 'string' &&
+              typeof m.checkout_id === 'string' &&
+              m.checkout_id !== 'primary',
+          )
+          .map((m) => String(m.name));
+        if (autoNames.length === 0) {
+          throw new Error(
+            'No worktree member_names provided and no active isolated worktree members found in swarm.snapshot; pass member_names: ["..."].',
+          );
+        }
+        return autoNames;
+      };
+
       switch (action) {
         case 'list': {
           return jsonTextResult(
@@ -2515,20 +3012,16 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         case 'status': {
           const swarmId = requireField(args, 'swarm_id');
           if (waitMode === 'until_attention_or_settled') {
-            const [pSeq, sSeq] = await Promise.all([
-              asString(args.project_id)
-                ? getEventSequenceCursor(executor, 'project', {
-                    projectId: asString(args.project_id),
-                  })
-                : Promise.resolve(0),
-              getEventSequenceCursor(executor, 'system'),
-            ]);
+            const { projectId, beforePSeq, beforeSSeq } = await prepareSwarmWaitCursors(
+              swarmId,
+              asString(args.project_id),
+            );
             return jsonTextResult(
               await waitForSwarmAttentionOrSettled(executor, {
-                projectId: asString(args.project_id),
+                projectId,
                 swarmId,
-                initialProjectSeq: pSeq,
-                initialSystemSeq: sSeq,
+                initialProjectSeq: beforePSeq,
+                initialSystemSeq: beforeSSeq,
                 timeoutMs: waitTimeoutMs,
                 signal,
               }),
@@ -2606,6 +3099,8 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
                 ])
               : [0, 0];
 
+          const rawBaseMode = asString(args.base_mode) ?? 'head';
+          const baseMode = rawBaseMode === 'working_tree' ? 'snapshot_patch' : rawBaseMode;
           const started = await executor.invokeRpc<Record<string, unknown>>('swarm.start', {
             project_id: projectId,
             host_conversation_id: hostConvId,
@@ -2615,7 +3110,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             attachments,
             permission_ceiling: ceiling,
             ...(ceiling === 'workspace_full' ? { write_ceiling_confirmed: true } : {}),
-            base_mode: asString(args.base_mode) ?? 'head',
+            base_mode: baseMode,
             authorized_slots: Array.isArray(args.authorized_slots) ? args.authorized_slots : [],
             idempotency_key: idempotencyKey,
           });
@@ -2631,17 +3126,10 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         case 'send': {
           const swarmId = requireField(args, 'swarm_id');
           const text = asString(args.text) ?? asString(args.prompt) ?? '';
-          const [beforePSeq, beforeSSeq] =
-            waitMode === 'until_attention_or_settled'
-              ? await Promise.all([
-                  asString(args.project_id)
-                    ? getEventSequenceCursor(executor, 'project', {
-                        projectId: asString(args.project_id),
-                      })
-                    : Promise.resolve(0),
-                  getEventSequenceCursor(executor, 'system'),
-                ])
-              : [0, 0];
+          const { projectId, beforePSeq, beforeSSeq } = await prepareSwarmWaitCursors(
+            swarmId,
+            asString(args.project_id),
+          );
           const sent = await executor.invokeRpc('swarm.send', {
             swarm_id: swarmId,
             text,
@@ -2651,13 +3139,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             authorized_slots: Array.isArray(args.authorized_slots) ? args.authorized_slots : [],
             idempotency_key: idempotencyKey,
           });
-          return await maybeWait(
-            swarmId,
-            asString(args.project_id),
-            beforePSeq,
-            beforeSSeq,
-            sent,
-          );
+          return await maybeWait(swarmId, projectId, beforePSeq, beforeSSeq, sent);
         }
         case 'pause': {
           const swarmId = requireField(args, 'swarm_id');
@@ -2670,17 +3152,10 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         }
         case 'resume': {
           const swarmId = requireField(args, 'swarm_id');
-          const [beforePSeq, beforeSSeq] =
-            waitMode === 'until_attention_or_settled'
-              ? await Promise.all([
-                  asString(args.project_id)
-                    ? getEventSequenceCursor(executor, 'project', {
-                        projectId: asString(args.project_id),
-                      })
-                    : Promise.resolve(0),
-                  getEventSequenceCursor(executor, 'system'),
-                ])
-              : [0, 0];
+          const { projectId, beforePSeq, beforeSSeq } = await prepareSwarmWaitCursors(
+            swarmId,
+            asString(args.project_id),
+          );
           const resumed = await executor.invokeRpc('swarm.resume', {
             swarm_id: swarmId,
             open_new_epoch: asBoolean(args.open_new_epoch) ?? false,
@@ -2688,13 +3163,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               ? { extra_budget: asNumber(args.extra_budget) }
               : {}),
           });
-          return await maybeWait(
-            swarmId,
-            asString(args.project_id),
-            beforePSeq,
-            beforeSSeq,
-            resumed,
-          );
+          return await maybeWait(swarmId, projectId, beforePSeq, beforeSSeq, resumed);
         }
         case 'refill_budget': {
           const swarmId = requireField(args, 'swarm_id');
@@ -2712,17 +3181,10 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           const swarmId = requireField(args, 'swarm_id');
           const memberName =
             asString(args.member_name) ?? requireField(args, 'target_name', 'member_name');
-          const [beforePSeq, beforeSSeq] =
-            waitMode === 'until_attention_or_settled'
-              ? await Promise.all([
-                  asString(args.project_id)
-                    ? getEventSequenceCursor(executor, 'project', {
-                        projectId: asString(args.project_id),
-                      })
-                    : Promise.resolve(0),
-                  getEventSequenceCursor(executor, 'system'),
-                ])
-              : [0, 0];
+          const { projectId, beforePSeq, beforeSSeq } = await prepareSwarmWaitCursors(
+            swarmId,
+            asString(args.project_id),
+          );
           const res = await executor.invokeRpc('swarm.member_message', {
             swarm_id: swarmId,
             member_name: memberName,
@@ -2732,13 +3194,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
             interrupt_if_unsteerable: asBoolean(args.interrupt_if_unsteerable) ?? false,
             idempotency_key: idempotencyKey,
           });
-          return await maybeWait(
-            swarmId,
-            asString(args.project_id),
-            beforePSeq,
-            beforeSSeq,
-            res,
-          );
+          return await maybeWait(swarmId, projectId, beforePSeq, beforeSSeq, res);
         }
         case 'member_cancel': {
           const swarmId = requireField(args, 'swarm_id');
@@ -2788,20 +3244,21 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           const swarmId = requireField(args, 'swarm_id');
           const targetName =
             asString(args.target_name) ?? requireField(args, 'member_name', 'target_name');
+          const rawWorktreeAction = asString(args.worktree_action) ?? 'require_landed';
+          const worktreeAction =
+            rawWorktreeAction === 'discard' ? 'force_discard' : rawWorktreeAction;
           return jsonTextResult(
             await executor.invokeRpc('swarm.member_kill', {
               swarm_id: swarmId,
               target_name: targetName,
-              worktree_action: asString(args.worktree_action) ?? 'require_landed',
+              worktree_action: worktreeAction,
               idempotency_key: idempotencyKey,
             }),
           );
         }
         case 'land_plan': {
           const swarmId = requireField(args, 'swarm_id');
-          const memberNames = Array.isArray(args.member_names)
-            ? args.member_names.map(String)
-            : [];
+          const memberNames = await resolveSwarmLandingMembers(swarmId);
           return jsonTextResult(
             await executor.invokeRpc('swarm.land_plan', {
               swarm_id: swarmId,
@@ -2811,9 +3268,7 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         }
         case 'land_execute': {
           const swarmId = requireField(args, 'swarm_id');
-          const memberNames = Array.isArray(args.member_names)
-            ? args.member_names.map(String)
-            : [];
+          const memberNames = await resolveSwarmLandingMembers(swarmId);
           return jsonTextResult(
             await executor.invokeRpc('swarm.land_execute', {
               swarm_id: swarmId,
@@ -3004,49 +3459,104 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         case 'browser_open': {
           const projectId = requireField(args, 'project_id');
           const browserId = asString(args.browser_id) ?? newOperatorId('br');
-          const conversationId = asString(args.conversation_id);
+          let conversationId = asString(args.conversation_id);
           const serviceId = asString(args.service_id);
           const url = asString(args.url);
 
-          if (conversationId) {
-            return jsonTextResult(
-              await executor.invokeRpc('task_browsers.open', {
-                project_id: projectId,
-                target: { kind: 'conversation', id: conversationId },
-                id: browserId,
-                ...(url ? { url } : {}),
-                ...(serviceId ? { service_id: serviceId } : {}),
-                ...(asNumber(args.width) ? { width: asNumber(args.width) } : {}),
-                ...(asNumber(args.height) ? { height: asNumber(args.height) } : {}),
-              }),
-            );
-          }
-          if (serviceId) {
-            return jsonTextResult(
-              await executor.invokeRpc('browsers.create', {
-                project_id: projectId,
-                id: browserId,
-                service_id: serviceId,
-                channel: asString(args.channel) ?? 'msedge',
-                width: asNumber(args.width) ?? 1280,
-                height: asNumber(args.height) ?? 800,
-              }),
-            );
-          }
-          return jsonTextResult(
-            await executor.invokeRpc('tools.invoke', {
+          const extractOpenedBrowserId = (opened: unknown): string => {
+            if (isRecord(opened)) {
+              const direct = asString(opened.browser_id) ?? asString(opened.id);
+              if (direct) return direct;
+              if (isRecord(opened.tab)) {
+                const tabId = asString(opened.tab.browser_id) ?? asString(opened.tab.id);
+                if (tabId) return tabId;
+              }
+            }
+            return browserId;
+          };
+
+          if (!conversationId && serviceId) {
+            const created = await executor.invokeRpc<Record<string, unknown>>('browsers.create', {
               project_id: projectId,
-              request: {
-                protocol_version: '0.1',
-                tool: 'browser_open',
-                arguments: {
-                  ...(url ? { url } : {}),
-                  ...(asNumber(args.width) ? { width: asNumber(args.width) } : {}),
-                  ...(asNumber(args.height) ? { height: asNumber(args.height) } : {}),
+              id: browserId,
+              service_id: serviceId,
+              channel: asString(args.channel) ?? 'msedge',
+              width: asNumber(args.width) ?? 1280,
+              height: asNumber(args.height) ?? 800,
+            });
+            if (url) {
+              const actualId = extractOpenedBrowserId(created);
+              const navigated = await executor.invokeRpc('browsers.navigate', {
+                project_id: projectId,
+                browser_id: actualId,
+                url,
+                idempotency_key: asString(args.idempotency_key) ?? newOperatorId('bnav'),
+              });
+              return jsonTextResult({ browser: created, navigated });
+            }
+            return jsonTextResult(created);
+          }
+
+          if (!conversationId) {
+            const convs = await executor
+              .invokeRpc<Array<Record<string, unknown>>>('conversations.list', {
+                project_id: projectId,
+                include_archived: false,
+                limit: 1,
+              })
+              .catch(() => []);
+            const firstConv = Array.isArray(convs) ? convs[0] : undefined;
+            if (firstConv && typeof firstConv.id === 'string') {
+              conversationId = firstConv.id;
+            } else {
+              const profiles = await executor.invokeRpc<Array<Record<string, unknown>>>(
+                'agent_profiles.list',
+                { include_archived: false },
+              );
+              const firstProfile = Array.isArray(profiles) ? profiles[0] : undefined;
+              if (!firstProfile || typeof firstProfile.id !== 'string') {
+                throw new Error(
+                  'browser_open without service_id requires a conversation_id (or at least one Agent profile to create an anchor conversation).',
+                );
+              }
+              const anchor = await executor.invokeRpc<Record<string, unknown>>(
+                'conversations.create',
+                {
+                  id: newOperatorId('bconv'),
+                  project_id: projectId,
+                  agent_profile_id: firstProfile.id,
+                  expected_profile_revision: asNumber(firstProfile.revision) ?? 1,
+                  settings: buildConversationSettings('full_access'),
                 },
-              },
-            }),
-          );
+              );
+              conversationId = asString(anchor.id);
+            }
+          }
+
+          if (!conversationId) {
+            throw new Error('Provide conversation_id or service_id for browser_open.');
+          }
+
+          const opened = await executor.invokeRpc<Record<string, unknown>>('task_browsers.open', {
+            project_id: projectId,
+            target: { kind: 'conversation', id: conversationId },
+            id: browserId,
+            ...(url ? { url } : {}),
+            ...(serviceId ? { service_id: serviceId } : {}),
+            ...(asNumber(args.width) ? { width: asNumber(args.width) } : {}),
+            ...(asNumber(args.height) ? { height: asNumber(args.height) } : {}),
+          });
+          if (serviceId && url) {
+            const actualId = extractOpenedBrowserId(opened);
+            const navigated = await executor.invokeRpc('browsers.navigate', {
+              project_id: projectId,
+              browser_id: actualId,
+              url,
+              idempotency_key: asString(args.idempotency_key) ?? newOperatorId('bnav'),
+            });
+            return jsonTextResult({ browser: opened, navigated });
+          }
+          return jsonTextResult(opened);
         }
         case 'browser_navigate': {
           const projectId = requireField(args, 'project_id');
@@ -3108,14 +3618,30 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
               });
 
           const images: Array<{ data: string; mimeType: string }> = [];
-          const sanitized = extractInlineImagesAndRedact(rawResult, images);
+          let sanitized = extractInlineImagesAndRedact(rawResult, images);
 
           // When browsers.screenshot returns an Artifact metadata record without inline base64,
           // automatically stream the bytes via artifacts.read so MCP vision clients get the image!
           if (images.length === 0 && isRecord(rawResult)) {
-            const artifactImg = await readArtifactAsBase64Image(executor, projectId, rawResult);
-            if (artifactImg) {
-              images.push(artifactImg);
+            const artifactOutcome = await readArtifactAsBase64Image(executor, projectId, rawResult);
+            if (artifactOutcome?.ok === true) {
+              images.push(artifactOutcome.image);
+            } else if (artifactOutcome?.ok === false) {
+              sanitized = isRecord(sanitized)
+                ? {
+                    ...sanitized,
+                    ...(artifactOutcome.artifactId
+                      ? { artifact_id: artifactOutcome.artifactId }
+                      : {}),
+                    image_unavailable_reason: artifactOutcome.reason,
+                  }
+                : {
+                    result: sanitized,
+                    ...(artifactOutcome.artifactId
+                      ? { artifact_id: artifactOutcome.artifactId }
+                      : {}),
+                    image_unavailable_reason: artifactOutcome.reason,
+                  };
             }
           }
 
@@ -3226,6 +3752,12 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
         target_rev: { type: 'number' },
         swarm_id: { type: 'string' },
         swarm_title: { type: 'string' },
+        decisions: {
+          type: 'array',
+          items: { type: 'string' },
+          description:
+            'Swarm decisions to promote into persistent memory (auto-read from swarm.snapshot overview.decisions when omitted).',
+        },
         idempotency_key: { type: 'string' },
       },
       required: ['action'],
@@ -3342,11 +3874,48 @@ export const OPERATOR_TOOLS: readonly OperatorToolDefinition[] = [
           );
         }
         case 'memory_promote_swarm_decisions': {
+          const projectId = requireField(args, 'project_id');
+          const swarmId = requireField(args, 'swarm_id');
+          let swarmTitle = asString(args.swarm_title);
+          let decisions = Array.isArray(args.decisions)
+            ? args.decisions
+                .map((d) => (typeof d === 'string' ? d.trim() : ''))
+                .filter((d) => d.length > 0)
+            : [];
+          if (decisions.length === 0 || !swarmTitle) {
+            const snap = await executor
+              .invokeRpc<Record<string, unknown>>('swarm.snapshot', {
+                swarm_id: swarmId,
+                recent_messages_limit: 5,
+              })
+              .catch(() => null);
+            const swarmRec = snap && isRecord(snap.swarm) ? snap.swarm : null;
+            if (!swarmTitle && swarmRec) {
+              swarmTitle = asString(swarmRec.title);
+            }
+            if (decisions.length === 0 && swarmRec && isRecord(swarmRec.overview)) {
+              const rawDecisions = swarmRec.overview.decisions;
+              if (Array.isArray(rawDecisions)) {
+                decisions = rawDecisions
+                  .map((d) => (typeof d === 'string' ? d.trim() : ''))
+                  .filter((d) => d.length > 0);
+              }
+            }
+          }
+          if (decisions.length === 0) {
+            throw new Error(
+              'No decisions provided and swarm.overview.decisions is empty; pass decisions: ["..."].',
+            );
+          }
           return jsonTextResult(
             await executor.invokeRpc('memory.promote_swarm_decisions', {
-              project_id: requireField(args, 'project_id'),
-              swarm_id: requireField(args, 'swarm_id'),
-              ...(asString(args.swarm_title) ? { swarm_title: asString(args.swarm_title) } : {}),
+              project_id: projectId,
+              swarm_id: swarmId,
+              ...(swarmTitle ? { swarm_title: swarmTitle } : {}),
+              decisions,
+              ...(asString(args.slug) ? { slug: asString(args.slug) } : {}),
+              ...(asString(args.title) ? { title: asString(args.title) } : {}),
+              idempotency_key: asString(args.idempotency_key) ?? newOperatorId('memprom'),
             }),
           );
         }

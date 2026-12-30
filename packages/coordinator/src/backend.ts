@@ -976,6 +976,8 @@ export class Backend {
   private goalTimer?: ReturnType<typeof setInterval>;
   private usageLimitTimer?: ReturnType<typeof setInterval>;
   private operatorEventTimer?: ReturnType<typeof setInterval>;
+  private operatorEventsInitialized = false;
+  private wasOperatorWebhookActive = false;
   private operatorSystemCursor = 0;
   private operatorProjectCursors = new Map<string, number>();
   private streamPruneTimer?: ReturnType<typeof setTimeout>;
@@ -1103,6 +1105,7 @@ export class Backend {
     const bootstrapRemoved = this.isProjectRemoved(this.primary);
     if (!bootstrapRemoved) this.hosts.set(this.primary, host);
     this.operator = new OperatorAccess(host.config.state_dir);
+    this.operator.onWebhookActiveChanged(() => this.deliverOperatorEvents());
     const clientInstanceId = loadOrCreateClientInstanceId(host.config.state_dir);
     this.nodes = new Nodes(this.db, { clientInstanceId });
     observeAgentModelCatalogs(this.nodes, (profile, catalog) => {
@@ -2286,19 +2289,8 @@ export class Backend {
       });
     }, 10_000);
     this.usageLimitTimer.unref();
-    try {
-      this.operatorSystemCursor = this.eventState({ source: 'system' }).last_sequence;
-      for (const [id, openHost] of this.hosts) {
-        if (!openHost.closed) {
-          this.operatorProjectCursors.set(
-            id,
-            this.eventState({ source: 'project', project_id: id }).last_sequence,
-          );
-        }
-      }
-    } catch {
-      // Event cursors fall back to lazy initialization on the next poll tick.
-    }
+    this.operatorEventsInitialized = true;
+    this.deliverOperatorEvents();
     this.operatorEventTimer = setInterval(() => this.deliverOperatorEvents(), 200);
     this.operatorEventTimer.unref();
     this.resourceTimer = setInterval(() => {
@@ -2631,6 +2623,7 @@ export class Backend {
       request.method === 'operator.tokens.list' ||
       request.method === 'operator.tokens.revoke' ||
       request.method === 'operator.activity.list' ||
+      request.method === 'operator.webhook.test' ||
       request.method === 'mobile.status' ||
       request.method === 'mobile.devices.list' ||
       request.method === 'mobile.devices.revoke' ||
@@ -4885,8 +4878,26 @@ export class Backend {
     if (errors.length) throw new AggregateError(errors, 'Backend shutdown incomplete: ' + errors.map(String).join('; '));
   }
   private deliverOperatorEvents(): void {
-    if (this.closing || !this.operator) return;
+    if (this.closing || !this.operator || !this.operatorEventsInitialized) return;
+    if (!this.operator.isWebhookActive()) {
+      this.wasOperatorWebhookActive = false;
+      return;
+    }
     try {
+      if (!this.wasOperatorWebhookActive) {
+        this.operatorSystemCursor = this.eventState({ source: 'system' }).last_sequence;
+        this.operatorProjectCursors.clear();
+        for (const [id, host] of this.hosts) {
+          if (!host.closed) {
+            this.operatorProjectCursors.set(
+              id,
+              this.eventState({ source: 'project', project_id: id }).last_sequence,
+            );
+          }
+        }
+        this.wasOperatorWebhookActive = true;
+        return;
+      }
       for (const event of this.managementEvents(this.operatorSystemCursor, 200)) {
         this.operatorSystemCursor = event.sequence;
         try {

@@ -11,7 +11,7 @@ const SERVER_INFO = {
   name: 'crossnode-operator',
   version: '0.6.3',
 } as const;
-const MAX_HTTP_BODY_BYTES = 16 * 1024 * 1024;
+const MAX_HTTP_BODY_BYTES = Math.ceil((128 * 1024 * 1024) / 3) * 4 + 4 * 1024 * 1024;
 
 type JsonRpcId = string | number | null;
 
@@ -33,6 +33,13 @@ interface JsonRpcErrorResponse {
 
 type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 
+class PayloadTooLargeError extends Error {
+  constructor(maxBytes: number) {
+    super(`Request body exceeds ${maxBytes} bytes limit.`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -46,6 +53,7 @@ function isValidJsonRpcId(value: unknown): value is JsonRpcId {
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
@@ -55,14 +63,39 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(body);
 }
 
+async function drainRemainingRequest(req: IncomingMessage): Promise<void> {
+  req.resume();
+  if (req.complete || req.destroyed) return;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      req.off('end', finish);
+      req.off('close', finish);
+      req.off('error', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, 2000);
+    timer.unref?.();
+    req.once('end', finish);
+    req.once('close', finish);
+    req.once('error', finish);
+  });
+}
+
 async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+  const declaredLength = Number(req.headers['content-length']);
+  if (Number.isSafeInteger(declaredLength) && declaredLength > maxBytes) {
+    await drainRemainingRequest(req);
+    throw new PayloadTooLargeError(maxBytes);
+  }
   const chunks: Buffer[] = [];
   let total = 0;
-  for await (const chunk of req) {
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
     total += buf.length;
     if (total > maxBytes) {
-      throw new Error(`Request body exceeds ${maxBytes} bytes limit.`);
+      await drainRemainingRequest(req);
+      throw new PayloadTooLargeError(maxBytes);
     }
     chunks.push(buf);
   }
@@ -253,14 +286,15 @@ export async function handleOperatorMcpHttpRequest(
       abortController.abort();
     }
   };
-  req.on('close', onClose);
+  res.on('close', onClose);
 
   try {
     let rawBody: string;
     try {
       rawBody = await readRequestBody(req, MAX_HTTP_BODY_BYTES);
     } catch (error) {
-      sendJson(res, 413, {
+      const statusCode = error instanceof PayloadTooLargeError ? 413 : 400;
+      sendJson(res, statusCode, {
         jsonrpc: '2.0',
         id: null,
         error: {
@@ -301,6 +335,7 @@ export async function handleOperatorMcpHttpRequest(
       const responses = await Promise.all(
         parsed.map((item) => dispatchJsonRpcMessage(item, executor, abortController.signal)),
       );
+      if (res.writableEnded || res.destroyed) return;
       const nonNull = responses.filter((item): item is JsonRpcResponse => item !== null);
       if (nonNull.length === 0) {
         res.writeHead(202, { 'Cache-Control': 'no-store' });
@@ -316,6 +351,7 @@ export async function handleOperatorMcpHttpRequest(
       executor,
       abortController.signal,
     );
+    if (res.writableEnded || res.destroyed) return;
     if (singleResponse === null) {
       res.writeHead(202, { 'Cache-Control': 'no-store' });
       res.end();
@@ -323,6 +359,6 @@ export async function handleOperatorMcpHttpRequest(
     }
     sendJson(res, 200, singleResponse);
   } finally {
-    req.off('close', onClose);
+    res.off('close', onClose);
   }
 }

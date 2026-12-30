@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { mutate, read, type Data, type Params } from './lib-api.ts';
 import { useResource } from './lib-hooks.ts';
 import { useVisiblePoll } from './lib-hooks2.ts';
 import { t, useLocale } from './lib-i18n.ts';
 import { toast } from './lib-store.ts';
-import { Button, ErrorNote, Field, Loading, useAction } from './ui-kit.tsx';
+import { Button, ErrorNote, Field, Loading, Notice, useAction } from './ui-kit.tsx';
 
 type WebhookEventType = NonNullable<Params<'operator.configure'>['webhook_events']>[number];
 
@@ -43,8 +43,13 @@ export function OperatorSettings() {
   const [secretInput, setSecretInput] = useState('');
   const [clearSecret, setClearSecret] = useState(false);
   const [testDelivery, setTestDelivery] = useState<Data<'operator.webhook.test'> | null>(null);
+  const [savedStatus, setSavedStatus] = useState<Data<'operator.status'> | null>(null);
 
-  const info = status.data;
+  useEffect(() => {
+    if (status.data) setSavedStatus(null);
+  }, [status.data]);
+
+  const info = savedStatus ?? status.data;
   const reloadAll = () => {
     status.reload();
     tokens.reload();
@@ -84,14 +89,17 @@ export function OperatorSettings() {
     (typeof window !== 'undefined' ? `${window.location.origin}/api/v1/operator/mcp` : '');
 
   const buildGrokBotMcpJson = () => {
-    const args = info.mcp_stdio_script.endsWith('.ts')
+    const scriptArgs = info.mcp_stdio_script.endsWith('.ts')
       ? ['--experimental-strip-types', info.mcp_stdio_script]
       : [info.mcp_stdio_script];
+    const args = info.state_endpoint_file
+      ? [...scriptArgs, '--endpoint-file', info.state_endpoint_file]
+      : scriptArgs;
     return JSON.stringify(
       {
         mcpServers: {
           'crossnode-operator': {
-            command: 'node',
+            command: info.node_command || 'node',
             args,
           },
         },
@@ -101,7 +109,21 @@ export function OperatorSettings() {
     );
   };
 
-  const buildCliExample = () => `node "${info.cli_script}" overview`;
+  const buildCliExample = () => {
+    const cliScript =
+      !info.mcp_stdio_script.endsWith('.ts') && info.bundled_cli_script
+        ? info.bundled_cli_script
+        : info.cli_script || info.bundled_cli_script;
+    const nodeCmd =
+      !info.node_command || info.node_command === 'node'
+        ? 'node'
+        : `"${info.node_command}"`;
+    const stripTypesFlag = cliScript.endsWith('.ts') ? ' --experimental-strip-types' : '';
+    const endpointFlag = info.state_endpoint_file
+      ? ` --endpoint-file "${info.state_endpoint_file}"`
+      : '';
+    return `${nodeCmd}${stripTypesFlag} "${cliScript}" overview${endpointFlag}`;
+  };
 
   const toggleEnabled = () =>
     action.run('toggle', async () => {
@@ -158,16 +180,35 @@ export function OperatorSettings() {
         : {}),
   });
 
+  const clearUnchangedWebhookDraft = (
+    snapEdits: typeof webhookEdits,
+    snapSecret: string,
+    snapClear: boolean,
+  ) => {
+    setWebhookEdits((current) => {
+      const next = { ...current };
+      if (next.webhook_enabled === snapEdits.webhook_enabled) delete next.webhook_enabled;
+      if (next.webhook_url === snapEdits.webhook_url) delete next.webhook_url;
+      if (next.webhook_header === snapEdits.webhook_header) delete next.webhook_header;
+      if (next.webhook_events === snapEdits.webhook_events) delete next.webhook_events;
+      return next;
+    });
+    setSecretInput((current) => (current === snapSecret ? '' : current));
+    setClearSecret((current) => (current === snapClear ? false : current));
+  };
+
   const saveWebhook = () =>
     action.run('save-webhook', async () => {
-      await mutate(
+      const snapEdits = { ...webhookEdits };
+      const snapSecret = secretInput;
+      const snapClear = clearSecret;
+      const updated = await mutate(
         'operator.configure',
         buildWebhookConfigurePayload(),
         t('保存反向唤醒配置', 'Save webhook settings'),
       );
-      setWebhookEdits({});
-      setSecretInput('');
-      setClearSecret(false);
+      setSavedStatus(updated);
+      clearUnchangedWebhookDraft(snapEdits, snapSecret, snapClear);
       toast(t('Webhook 配置已保存', 'Webhook settings saved'), 'ok');
       status.reload();
     });
@@ -175,14 +216,16 @@ export function OperatorSettings() {
   const sendTestWebhook = () =>
     action.run('test-webhook', async () => {
       if (hasWebhookDraft) {
-        await mutate(
+        const snapEdits = { ...webhookEdits };
+        const snapSecret = secretInput;
+        const snapClear = clearSecret;
+        const updated = await mutate(
           'operator.configure',
           buildWebhookConfigurePayload(),
           t('保存反向唤醒配置', 'Save webhook settings'),
         );
-        setWebhookEdits({});
-        setSecretInput('');
-        setClearSecret(false);
+        setSavedStatus(updated);
+        clearUnchangedWebhookDraft(snapEdits, snapSecret, snapClear);
       }
       const delivery = await mutate(
         'operator.webhook.test',
@@ -207,7 +250,12 @@ export function OperatorSettings() {
     setWebhookEdits((prev) => ({ ...prev, webhook_events: next }));
   };
 
-  const latestDelivery = testDelivery ?? info.last_delivery;
+  const latestDelivery =
+    testDelivery && info.last_delivery
+      ? info.last_delivery.sent_at >= testDelivery.sent_at
+        ? info.last_delivery
+        : testDelivery
+      : (testDelivery ?? info.last_delivery);
 
   return (
     <div className="mobile-settings">
@@ -267,6 +315,40 @@ export function OperatorSettings() {
             <code>{info.credentials_file}</code>
           </p>
         </div>
+
+        {info.init_error && (
+          <Notice
+            tone="bad"
+            title={t(
+              '本地凭据或发现文件初始化未完成',
+              'Local credentials or discovery file initialization incomplete',
+            )}
+            detail={<span className="mono">{info.init_error}</span>}
+            action={
+              <Button
+                small
+                busy={action.busy === 'retry-init'}
+                onClick={() =>
+                  action.run('retry-init', async () => {
+                    await mutate(
+                      'operator.enable',
+                      {},
+                      t('重试初始化外部接管', 'Retry operator bridge initialization'),
+                    );
+                    reloadAll();
+                  })
+                }
+              >
+                {t('重试初始化', 'Retry')}
+              </Button>
+            }
+          >
+            {t(
+              'Crossnode 已正常启动，但本地状态目录写入受阻。请检查目录权限或安全软件锁文件后点击重试，也可点击下方「轮换默认令牌」重新写入凭据。',
+              'Crossnode started normally, but writing to the local state directory failed. Check folder permissions or file locks, then click Retry or rotate the default token below.',
+            )}
+          </Notice>
+        )}
 
         <div className="mobile-buttons">
           <Button

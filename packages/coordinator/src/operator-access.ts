@@ -91,6 +91,7 @@ export type OperatorWebhookDelivery = {
 
 export type OperatorStatus = {
   enabled: boolean;
+  init_error: string | null;
   config: OperatorPublicConfig;
   endpoint: string;
   rpc_url: string;
@@ -101,7 +102,9 @@ export type OperatorStatus = {
   credentials_file: string;
   mcp_stdio_script: string;
   cli_script: string;
+  bundled_cli_script: string;
   skill_file: string;
+  node_command: string;
   local_token: OperatorTokenSummary | null;
   active_token_count: number;
   last_delivery: OperatorWebhookDelivery | null;
@@ -198,7 +201,9 @@ export function classifyOperatorWebhookEvent(
 
   if (kind === 'conversation.turn_finished') {
     const status = typeof record?.status === 'string' ? record.status : '';
-    return status === 'failed' || status === 'unknown' ? 'turn_failed' : 'turn_finished';
+    return status === 'failed' || status === 'unknown' || status === 'cancelled'
+      ? 'turn_failed'
+      : 'turn_finished';
   }
 
   if (
@@ -236,11 +241,14 @@ export function classifyOperatorWebhookEvent(
   if (
     kind === 'swarm.paused' ||
     kind === 'swarm.needs_attention' ||
+    kind === 'swarm.round_settled' ||
+    kind === 'swarm.waiting_for_user' ||
     kind === 'swarm.budget_exhausted' ||
     kind === 'swarm.failed' ||
     kind === 'swarm.landing.held_for_user' ||
     kind === 'swarm.landing.conflict' ||
     kind === 'swarm.dispatch.error' ||
+    kind === 'swarm.watchdog.error' ||
     kind === 'swarm.recovery.fenced_unknown' ||
     kind === 'swarm.watchdog.stall_unresolved' ||
     kind === 'swarm.watchdog.silent_hang' ||
@@ -254,10 +262,13 @@ export function classifyOperatorWebhookEvent(
   }
   if (kind === 'swarm.member.state_changed') {
     const memberState = typeof record?.member_state === 'string' ? record.member_state : '';
+    const prevMemberState =
+      typeof record?.previous_member_state === 'string' ? record.previous_member_state : '';
     const runtimeState = typeof record?.runtime_state === 'string' ? record.runtime_state : '';
     if (
       memberState === 'failed' ||
       memberState === 'unknown' ||
+      (memberState === 'waiting_for_user' && prevMemberState !== 'waiting_for_user') ||
       runtimeState === 'error' ||
       runtimeState === 'failed'
     ) {
@@ -276,6 +287,21 @@ export function classifyOperatorWebhookEvent(
   return null;
 }
 
+function defaultOperatorConfig(): OperatorStoredConfig {
+  return {
+    enabled: true,
+    webhook_enabled: false,
+    webhook_url: '',
+    webhook_header: 'Authorization',
+    webhook_secret: '',
+    webhook_events: [...OPERATOR_WEBHOOK_EVENTS],
+  };
+}
+
+function formatOperatorInitError(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export class OperatorAccess {
   private readonly stateDir: string;
   private readonly operatorDir: string;
@@ -284,7 +310,13 @@ export class OperatorAccess {
   private readonly stateEndpointFile: string;
   private readonly globalEndpointFile: string;
   private readonly syncGlobalEndpoint: boolean;
-  private readonly db: DatabaseSync;
+  private db: DatabaseSync | null = null;
+  private initError: string | null = null;
+  private readonly closingAbort = new AbortController();
+  private readonly authInvalidatedListeners = new Set<
+    (predicate: (tokenId: string) => boolean) => void
+  >();
+  private readonly webhookActiveListeners = new Set<(active: boolean) => void>();
   private readonly activeTokens = new Map<string, ActiveTokenRecord>();
   private readonly recentDispatches = new Map<string, number>();
   private readonly inFlightWebhooks = new Set<Promise<unknown>>();
@@ -297,126 +329,205 @@ export class OperatorAccess {
     this.stateDir = path.resolve(stateDir);
     this.repoRoot = path.resolve(options.repoRoot ?? DEFAULT_REPO_ROOT);
     this.operatorDir = path.join(this.stateDir, 'operator');
-    mkdirSync(this.operatorDir, { recursive: true, mode: 0o700 });
     this.credentialsFile = path.join(this.operatorDir, 'credentials.operator.json');
     this.stateEndpointFile = path.join(this.stateDir, 'operator-endpoint.json');
     const resolvedAppData = path.resolve(options.appDataDir ?? applicationDataDirectory());
     this.syncGlobalEndpoint = inside(resolvedAppData, this.stateDir);
     this.globalEndpointFile = path.join(resolvedAppData, 'operator-endpoint.json');
+    this.config = defaultOperatorConfig();
 
-    this.db = new DatabaseSync(path.join(this.operatorDir, 'operator-access.sqlite'));
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS config(
-        id INTEGER PRIMARY KEY,
-        json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS tokens(
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
-        token_prefix TEXT NOT NULL,
-        is_local_default INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        last_seen_at INTEGER,
-        last_method TEXT,
-        request_count INTEGER NOT NULL DEFAULT 0,
-        revoked_at INTEGER
-      );
-      CREATE TABLE IF NOT EXISTS audit_log(
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        token_id TEXT NOT NULL,
-        token_name TEXT NOT NULL,
-        method TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL
-      );
-    `);
+    try {
+      this.initializeStorage();
+    } catch (err) {
+      this.initError = formatOperatorInitError(err);
+    }
+  }
 
-    const row = this.db.prepare('SELECT json FROM config WHERE id=1').get() as
-      | { json?: unknown }
-      | undefined;
-    let saved: Partial<OperatorStoredConfig> = {};
-    if (row && typeof row.json === 'string') {
-      try {
-        const parsed = JSON.parse(row.json);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          saved = parsed as Partial<OperatorStoredConfig>;
+  private openDatabaseIfNeeded(): DatabaseSync {
+    if (this.db) return this.db;
+    mkdirSync(this.operatorDir, { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(path.join(this.operatorDir, 'operator-access.sqlite'));
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS config(
+          id INTEGER PRIMARY KEY,
+          json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tokens(
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          token_prefix TEXT NOT NULL,
+          is_local_default INTEGER NOT NULL DEFAULT 0,
+          created_at INTEGER NOT NULL,
+          last_seen_at INTEGER,
+          last_method TEXT,
+          request_count INTEGER NOT NULL DEFAULT 0,
+          revoked_at INTEGER
+        );
+        CREATE TABLE IF NOT EXISTS audit_log(
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          token_id TEXT NOT NULL,
+          token_name TEXT NOT NULL,
+          method TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL
+        );
+      `);
+
+      const row = db.prepare('SELECT json FROM config WHERE id=1').get() as
+        | { json?: unknown }
+        | undefined;
+      let saved: Partial<OperatorStoredConfig> = {};
+      if (row && typeof row.json === 'string') {
+        try {
+          const parsed = JSON.parse(row.json);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            saved = parsed as Partial<OperatorStoredConfig>;
+          }
+        } catch {
+          saved = {};
         }
+      }
+      const defaults = defaultOperatorConfig();
+      const validEvents = Array.isArray(saved.webhook_events)
+        ? saved.webhook_events.filter((item): item is OperatorWebhookEventType =>
+            (OPERATOR_WEBHOOK_EVENTS as readonly string[]).includes(String(item)),
+          )
+        : defaults.webhook_events;
+      const loadedConfig: OperatorStoredConfig = {
+        enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
+        webhook_enabled:
+          typeof saved.webhook_enabled === 'boolean'
+            ? saved.webhook_enabled
+            : defaults.webhook_enabled,
+        webhook_url:
+          typeof saved.webhook_url === 'string' ? saved.webhook_url : defaults.webhook_url,
+        webhook_header:
+          typeof saved.webhook_header === 'string' && saved.webhook_header.trim()
+            ? saved.webhook_header.trim()
+            : defaults.webhook_header,
+        webhook_secret:
+          typeof saved.webhook_secret === 'string'
+            ? saved.webhook_secret
+            : defaults.webhook_secret,
+        webhook_events: validEvents,
+      };
+      this.db = db;
+      if (!row || Object.keys(defaults).some((key) => !Object.hasOwn(saved, key))) {
+        this.saveConfig(loadedConfig);
+      } else {
+        this.setConfigAndNotify(loadedConfig);
+      }
+
+      const activeRows = db
+        .prepare(
+          'SELECT * FROM tokens WHERE revoked_at IS NULL ORDER BY is_local_default DESC, created_at DESC',
+        )
+        .all() as Array<Record<string, unknown>>;
+      this.activeTokens.clear();
+      for (const tokenRow of activeRows) {
+        const id = String(tokenRow.id);
+        const hex = String(tokenRow.token_hash);
+        const hashBuf = Buffer.from(hex, 'hex');
+        if (hashBuf.length !== 32) continue;
+        const createdAt = Number(tokenRow.created_at);
+        const lastSeen =
+          tokenRow.last_seen_at === null || tokenRow.last_seen_at === undefined
+            ? null
+            : Number(tokenRow.last_seen_at);
+        this.activeTokens.set(id, {
+          hashBytes: new Uint8Array(hashBuf),
+          flushedAt: lastSeen ?? createdAt,
+          dirty: false,
+          summary: {
+            id,
+            name: String(tokenRow.name),
+            token_prefix: String(tokenRow.token_prefix),
+            is_local_default: Number(tokenRow.is_local_default) === 1,
+            created_at: createdAt,
+            last_seen_at: lastSeen,
+            last_method:
+              typeof tokenRow.last_method === 'string' && tokenRow.last_method
+                ? tokenRow.last_method
+                : null,
+            request_count: Number(tokenRow.request_count ?? 0),
+          },
+        });
+      }
+      return db;
+    } catch (err) {
+      this.db = null;
+      try {
+        db.close();
       } catch {
-        saved = {};
+        // Ignore rollback close errors.
+      }
+      throw err;
+    }
+  }
+
+  private initializeStorage(): void {
+    this.openDatabaseIfNeeded();
+    this.ensureLocalDefaultToken();
+    if (this.publishedEndpoint) {
+      this.writePublishedEndpointFiles(this.publishedEndpoint);
+    }
+    this.initError = null;
+  }
+
+  private setConfigAndNotify(next: OperatorStoredConfig): void {
+    const wasActive = this.isWebhookActive();
+    this.config = next;
+    const nowActive = this.isWebhookActive();
+    if (wasActive !== nowActive) {
+      for (const listener of [...this.webhookActiveListeners]) {
+        try {
+          listener(nowActive);
+        } catch {
+          // Listener errors must not break config updates.
+        }
       }
     }
-    const defaults: OperatorStoredConfig = {
-      enabled: true,
-      webhook_enabled: false,
-      webhook_url: '',
-      webhook_header: 'Authorization',
-      webhook_secret: '',
-      webhook_events: [...OPERATOR_WEBHOOK_EVENTS],
-    };
-    const validEvents = Array.isArray(saved.webhook_events)
-      ? saved.webhook_events.filter((item): item is OperatorWebhookEventType =>
-          (OPERATOR_WEBHOOK_EVENTS as readonly string[]).includes(String(item)),
-        )
-      : defaults.webhook_events;
-    this.config = {
-      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
-      webhook_enabled:
-        typeof saved.webhook_enabled === 'boolean'
-          ? saved.webhook_enabled
-          : defaults.webhook_enabled,
-      webhook_url: typeof saved.webhook_url === 'string' ? saved.webhook_url : defaults.webhook_url,
-      webhook_header:
-        typeof saved.webhook_header === 'string' && saved.webhook_header.trim()
-          ? saved.webhook_header.trim()
-          : defaults.webhook_header,
-      webhook_secret:
-        typeof saved.webhook_secret === 'string' ? saved.webhook_secret : defaults.webhook_secret,
-      webhook_events: validEvents,
-    };
-    if (!row || Object.keys(defaults).some((key) => !Object.hasOwn(saved, key))) {
-      this.saveConfig(this.config);
-    }
-
-    const activeRows = this.db
-      .prepare('SELECT * FROM tokens WHERE revoked_at IS NULL ORDER BY is_local_default DESC, created_at DESC')
-      .all() as Array<Record<string, unknown>>;
-    for (const tokenRow of activeRows) {
-      const id = String(tokenRow.id);
-      const hex = String(tokenRow.token_hash);
-      const hashBuf = Buffer.from(hex, 'hex');
-      if (hashBuf.length !== 32) continue;
-      const createdAt = Number(tokenRow.created_at);
-      const lastSeen =
-        tokenRow.last_seen_at === null || tokenRow.last_seen_at === undefined
-          ? null
-          : Number(tokenRow.last_seen_at);
-      this.activeTokens.set(id, {
-        hashBytes: new Uint8Array(hashBuf),
-        flushedAt: lastSeen ?? createdAt,
-        dirty: false,
-        summary: {
-          id,
-          name: String(tokenRow.name),
-          token_prefix: String(tokenRow.token_prefix),
-          is_local_default: Number(tokenRow.is_local_default) === 1,
-          created_at: createdAt,
-          last_seen_at: lastSeen,
-          last_method:
-            typeof tokenRow.last_method === 'string' && tokenRow.last_method
-              ? tokenRow.last_method
-              : null,
-          request_count: Number(tokenRow.request_count ?? 0),
-        },
-      });
-    }
-
-    this.ensureLocalDefaultToken();
   }
 
   private saveConfig(next: OperatorStoredConfig): void {
-    this.db.prepare('INSERT OR REPLACE INTO config(id, json) VALUES(1, ?)').run(JSON.stringify(next));
-    this.config = next;
+    const db = this.openDatabaseIfNeeded();
+    db.prepare('INSERT OR REPLACE INTO config(id, json) VALUES(1, ?)').run(JSON.stringify(next));
+    this.setConfigAndNotify(next);
+  }
+
+  isWebhookActive(): boolean {
+    return Boolean(
+      !this.closed &&
+        this.config.enabled &&
+        this.config.webhook_enabled &&
+        this.config.webhook_url,
+    );
+  }
+
+  onWebhookActiveChanged(listener: (active: boolean) => void): () => void {
+    this.webhookActiveListeners.add(listener);
+    return () => {
+      this.webhookActiveListeners.delete(listener);
+    };
+  }
+
+  onAuthInvalidated(listener: (predicate: (tokenId: string) => boolean) => void): () => void {
+    this.authInvalidatedListeners.add(listener);
+    return () => {
+      this.authInvalidatedListeners.delete(listener);
+    };
+  }
+
+  private notifyAuthInvalidated(predicate: (tokenId: string) => boolean): void {
+    for (const listener of [...this.authInvalidatedListeners]) {
+      try {
+        listener(predicate);
+      } catch {
+        // Listener teardown errors must not block revocation or pause.
+      }
+    }
   }
 
   private ensureLocalDefaultToken(): void {
@@ -465,9 +576,13 @@ export class OperatorAccess {
   private resolveScriptPaths(): {
     mcp_stdio_script: string;
     cli_script: string;
+    bundled_cli_script: string;
     skill_file: string;
+    node_command: string;
   } {
-    const builtMcp = path.join(this.repoRoot, 'dist', 'remote', 'crossnode-operator-mcp.mjs');
+    const builtDir = path.join(this.repoRoot, 'dist', 'remote');
+    const builtMcp = path.join(builtDir, 'crossnode-operator-mcp.mjs');
+    const builtCli = path.join(builtDir, 'crossnode-operator-cli.mjs');
     const sourceMcp = path.join(
       this.repoRoot,
       'packages',
@@ -475,10 +590,16 @@ export class OperatorAccess {
       'src',
       'mcp-stdio.ts',
     );
+    const sourceCli = path.join(this.repoRoot, 'scripts', 'cn.ts');
+    const nodeCommand = path.basename(process.execPath).toLowerCase().startsWith('node')
+      ? process.execPath
+      : 'node';
     return {
       mcp_stdio_script: existsSync(builtMcp) ? builtMcp : sourceMcp,
-      cli_script: path.join(this.repoRoot, 'scripts', 'cn.ts'),
+      cli_script: existsSync(builtCli) ? builtCli : sourceCli,
+      bundled_cli_script: builtCli,
       skill_file: path.join(this.repoRoot, 'skills', 'crossnode-operator', 'SKILL.md'),
+      node_command: nodeCommand,
     };
   }
 
@@ -489,6 +610,7 @@ export class OperatorAccess {
     const scripts = this.resolveScriptPaths();
     return {
       enabled: this.config.enabled,
+      init_error: this.initError,
       config: this.publicConfig(),
       endpoint: this.publishedEndpoint,
       rpc_url: this.publishedEndpoint ? `${this.publishedEndpoint}/api/v1/rpc` : '',
@@ -499,7 +621,9 @@ export class OperatorAccess {
       credentials_file: this.credentialsFile,
       mcp_stdio_script: scripts.mcp_stdio_script,
       cli_script: scripts.cli_script,
+      bundled_cli_script: scripts.bundled_cli_script,
       skill_file: scripts.skill_file,
+      node_command: scripts.node_command,
       local_token: localToken ? { ...localToken } : null,
       active_token_count: this.activeTokens.size,
       last_delivery: this.lastDelivery ? { ...this.lastDelivery } : null,
@@ -557,31 +681,62 @@ export class OperatorAccess {
     };
 
     this.saveConfig(nextConfig);
+    if (prev.enabled && !nextConfig.enabled) {
+      this.notifyAuthInvalidated(() => true);
+    }
     return this.status();
   }
 
   enable(): OperatorStatus {
+    if (!this.db || this.initError !== null) {
+      try {
+        this.initializeStorage();
+      } catch (err) {
+        this.initError = formatOperatorInitError(err);
+      }
+    }
     if (!this.config.enabled) {
-      this.saveConfig({ ...this.config, enabled: true });
+      const next = { ...this.config, enabled: true };
+      if (this.db) {
+        try {
+          this.saveConfig(next);
+        } catch (err) {
+          this.initError = formatOperatorInitError(err);
+          this.setConfigAndNotify(next);
+        }
+      } else {
+        this.setConfigAndNotify(next);
+      }
     }
     return this.status();
   }
 
   disable(): OperatorStatus {
     if (this.config.enabled) {
-      this.saveConfig({ ...this.config, enabled: false });
+      const next = { ...this.config, enabled: false };
+      if (this.db) {
+        try {
+          this.saveConfig(next);
+        } catch {
+          this.setConfigAndNotify(next);
+        }
+      } else {
+        this.setConfigAndNotify(next);
+      }
     }
+    this.notifyAuthInvalidated(() => true);
     return this.status();
   }
 
   private issueTokenInternal(name: string, isLocalDefault: boolean): OperatorIssuedToken {
+    const db = this.openDatabaseIfNeeded();
     const trimmedName = name.trim() || (isLocalDefault ? 'Local Operator Bridge' : 'Operator');
     const rawToken = generateOperatorToken();
     const { hex, bytes } = sha256Bytes(rawToken);
     const prefix = rawToken.slice(0, 12);
     const id = randomUUID();
     const now = Date.now();
-    this.db
+    db
       .prepare(
         `INSERT INTO tokens(id, name, token_hash, token_prefix, is_local_default, created_at, last_seen_at, last_method, request_count, revoked_at)
          VALUES(?, ?, ?, ?, ?, ?, NULL, NULL, 0, NULL)`,
@@ -612,13 +767,16 @@ export class OperatorAccess {
   }
 
   rotateLocalToken(): OperatorIssuedToken {
+    const db = this.openDatabaseIfNeeded();
     const now = Date.now();
-    this.db
+    db
       .prepare('UPDATE tokens SET revoked_at=? WHERE is_local_default=1 AND revoked_at IS NULL')
       .run(now);
+    const revokedIds = new Set<string>();
     for (const [id, entry] of this.activeTokens) {
       if (entry.summary.is_local_default) {
         this.activeTokens.delete(id);
+        revokedIds.add(id);
       }
     }
     const issued = this.issueTokenInternal('Local Operator Bridge', true);
@@ -629,6 +787,19 @@ export class OperatorAccess {
       token: issued.token,
       created_at: issued.created_at,
     });
+    if (this.publishedEndpoint) {
+      try {
+        this.writePublishedEndpointFiles(this.publishedEndpoint);
+        this.initError = null;
+      } catch (err) {
+        this.initError = formatOperatorInitError(err);
+      }
+    } else {
+      this.initError = null;
+    }
+    if (revokedIds.size > 0) {
+      this.notifyAuthInvalidated((tokenId) => revokedIds.has(tokenId));
+    }
     return issued;
   }
 
@@ -644,8 +815,9 @@ export class OperatorAccess {
   }
 
   revokeToken(id: string): { id: string; revoked: boolean } {
+    const db = this.openDatabaseIfNeeded();
     const existing = this.activeTokens.get(id);
-    const result = this.db
+    const result = db
       .prepare('UPDATE tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL')
       .run(Date.now(), id);
     this.activeTokens.delete(id);
@@ -661,7 +833,11 @@ export class OperatorAccess {
         // Ignore malformed credentials file on revoke.
       }
     }
-    return { id, revoked: Number(result.changes) > 0 || Boolean(existing) };
+    const revoked = Number(result.changes) > 0 || Boolean(existing);
+    if (revoked) {
+      this.notifyAuthInvalidated((tokenId) => tokenId === id);
+    }
+    return { id, revoked };
   }
 
   isPrincipalActive(tokenId: string): boolean {
@@ -722,19 +898,23 @@ export class OperatorAccess {
   }
 
   private flushTokenStats(entry: ActiveTokenRecord, now = Date.now()): void {
-    if (!entry.dirty || this.closed) return;
-    this.db
-      .prepare(
-        'UPDATE tokens SET last_seen_at=?, last_method=?, request_count=? WHERE id=?',
-      )
-      .run(
-        entry.summary.last_seen_at,
-        entry.summary.last_method,
-        entry.summary.request_count,
-        entry.summary.id,
-      );
-    entry.flushedAt = now;
-    entry.dirty = false;
+    if (!entry.dirty || this.closed || !this.db) return;
+    try {
+      this.db
+        .prepare(
+          'UPDATE tokens SET last_seen_at=?, last_method=?, request_count=? WHERE id=?',
+        )
+        .run(
+          entry.summary.last_seen_at,
+          entry.summary.last_method,
+          entry.summary.request_count,
+          entry.summary.id,
+        );
+      entry.flushedAt = now;
+      entry.dirty = false;
+    } catch {
+      // Ignore transient SQLite flush failures.
+    }
   }
 
   recordActivity(
@@ -742,7 +922,7 @@ export class OperatorAccess {
     method: string,
     summary = '',
   ): void {
-    if (this.closed) return;
+    if (this.closed || !this.db) return;
     const now = Date.now();
     const boundedSummary = summary.slice(0, 400);
     const active = this.activeTokens.get(token.id);
@@ -752,19 +932,24 @@ export class OperatorAccess {
       active.dirty = true;
       this.flushTokenStats(active, now);
     }
-    this.db
-      .prepare(
-        'INSERT INTO audit_log(token_id, token_name, method, summary, created_at) VALUES(?, ?, ?, ?, ?)',
-      )
-      .run(token.id, token.name, method, boundedSummary, now);
-    this.db
-      .prepare(
-        'DELETE FROM audit_log WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM audit_log)',
-      )
-      .run(AUDIT_RING_LIMIT);
+    try {
+      this.db
+        .prepare(
+          'INSERT INTO audit_log(token_id, token_name, method, summary, created_at) VALUES(?, ?, ?, ?, ?)',
+        )
+        .run(token.id, token.name, method, boundedSummary, now);
+      this.db
+        .prepare(
+          'DELETE FROM audit_log WHERE seq <= (SELECT COALESCE(MAX(seq), 0) - ? FROM audit_log)',
+        )
+        .run(AUDIT_RING_LIMIT);
+    } catch {
+      // Audit log persistence failure must never crash live RPC execution.
+    }
   }
 
   listActivity(limit = 50): OperatorActivityEntry[] {
+    if (!this.db) return [];
     const clamped = Math.max(1, Math.min(AUDIT_RING_LIMIT, Math.trunc(limit)));
     const rows = this.db
       .prepare(
@@ -781,9 +966,7 @@ export class OperatorAccess {
     }));
   }
 
-  publishEndpoint(endpoint: string): void {
-    const normalized = endpoint.replace(/\/$/, '');
-    this.publishedEndpoint = normalized;
+  private writePublishedEndpointFiles(normalized: string): void {
     const payload = {
       version: 1,
       endpoint: normalized,
@@ -796,6 +979,16 @@ export class OperatorAccess {
     writeAtomicPrivateJson(this.stateEndpointFile, payload);
     if (this.syncGlobalEndpoint) {
       writeAtomicPrivateJson(this.globalEndpointFile, payload);
+    }
+  }
+
+  publishEndpoint(endpoint: string): void {
+    const normalized = endpoint.replace(/\/$/, '');
+    this.publishedEndpoint = normalized;
+    try {
+      this.writePublishedEndpointFiles(normalized);
+    } catch (err) {
+      this.initError = this.initError ?? formatOperatorInitError(err);
     }
   }
 
@@ -932,9 +1125,12 @@ export class OperatorAccess {
         method: 'POST',
         headers,
         body: rawBody,
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+        signal: AbortSignal.any([
+          this.closingAbort.signal,
+          AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+        ]),
       });
-      await response.arrayBuffer().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       const latency_ms = Math.max(0, Date.now() - startedAt);
       delivery = {
         sent_at: startedAt,
@@ -961,14 +1157,31 @@ export class OperatorAccess {
 
   async close(): Promise<void> {
     if (this.closed) return;
+    this.closingAbort.abort();
     const now = Date.now();
     for (const entry of this.activeTokens.values()) {
       this.flushTokenStats(entry, now);
     }
     this.closed = true;
     if (this.inFlightWebhooks.size > 0) {
-      await Promise.allSettled([...this.inFlightWebhooks]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled([...this.inFlightWebhooks]),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 100);
+          timer.unref();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
     }
-    this.db.close();
+    this.inFlightWebhooks.clear();
+    this.authInvalidatedListeners.clear();
+    this.webhookActiveListeners.clear();
+    try {
+      this.db?.close();
+    } catch {
+      // Ignore SQLite close errors during shutdown.
+    }
+    this.db = null;
   }
 }
