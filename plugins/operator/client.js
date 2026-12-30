@@ -1,1786 +1,445 @@
 export default function (cn) {
-  const { h, React, ui } = cn;
-  const { useEffect, useState, useSyncExternalStore } = React;
+  const { h, React, ui, Icon } = cn;
+  const { Fragment, useEffect, useRef, useState, useSyncExternalStore } = React;
   const t = (zh, en) => (cn.locale() === 'en' ? en : zh);
+  const reason = (error) => (error instanceof Error ? error.message : String(error));
 
-  const WEBHOOK_EVENTS = [
-    {
-      id: 'turn_finished',
-      zh: '回合执行结束',
-      en: 'Turn finished',
-      descZh: '会话单轮回复完成、失败或中断时主动回推',
-      descEn: 'Push when a conversation turn succeeds, fails, or stops',
-    },
-    {
-      id: 'question_asked',
-      zh: '待回答提问',
-      en: 'Question asked',
-      descZh: 'Agent 发起澄清问题并等待外部拍板',
-      descEn: 'Push when an Agent asks a clarifying question',
-    },
-    {
-      id: 'approval_requested',
-      zh: '待审批操作',
-      en: 'Approval requested',
-      descZh: '高危命令或外部路径写入请求人工批准',
-      descEn: 'Push when a command or external write awaits approval',
-    },
-    {
-      id: 'swarm_attention',
-      zh: '编队需关注',
-      en: 'Swarm attention',
-      descZh: 'Swarm 出现阻塞上报、唤醒预算预警或待合入审查',
-      descEn: 'Push when a Swarm hits a blocker, budget warning, or review gate',
-    },
-    {
-      id: 'swarm_settled',
-      zh: '编队回合收束',
-      en: 'Swarm settled',
-      descZh: 'Swarm 全体成员完成当前波次并进入静默待命',
-      descEn: 'Push when all Swarm members finish work and settle',
-    },
-    {
-      id: 'usage_limit',
-      zh: '额度触顶等待',
-      en: 'Usage limit hit',
-      descZh: 'Agent 触发 5 小时或周期速率额度上限',
-      descEn: 'Push when an Agent hits a rate or quota window limit',
-    },
+  const EVENTS = [
+    ['turn_finished', '回合结束', 'Turn finished'],
+    ['question_asked', '有提问', 'Question asked'],
+    ['approval_requested', '有审批', 'Approval needed'],
+    ['swarm_attention', 'Swarm 需要处理', 'Swarm needs you'],
+    ['swarm_settled', 'Swarm 已完成', 'Swarm settled'],
+    ['usage_limit', '额度用完', 'Usage limit hit'],
   ];
+  const EVENT_IDS = EVENTS.map(([id]) => id);
+  function eventName(kind) {
+    const event = EVENTS.find(([id]) => id === kind);
+    return event ? t(event[1], event[2]) : kind === 'test' ? t('测试', 'Test') : kind;
+  }
 
-  const ALL_EVENT_IDS = WEBHOOK_EVENTS.map((item) => item.id);
+  /* ---------- state, shared by the popover and the page ---------- */
 
-  /* ---------- Shared external store across Titlebar Popover & Sidebar Page ---------- */
-
-  let state = {
-    status: null,
-    loading: false,
-    toggling: false,
-    error: null,
-    rotatedToken: null,
-    issuedToken: null,
-    webhookReceipt: null,
-    webhookDraft: null,
-    webhookDirty: false,
-    localeTick: 0,
-  };
+  // `target` is where the switch was just moved to, until the host confirms it.
+  // `plain` holds new tokens in clear, by id. `draft` is the Webhook form; `dirty` keeps refreshes off it.
+  let state = { status: null, error: null, target: null, plain: {}, draft: null, dirty: false };
   let active = true;
-  let inflightStatus = null;
   const listeners = new Set();
-
-  const emitStore = () => {
+  const update = (change) => {
+    if (!active) return;
+    state = { ...state, ...change };
     for (const listener of listeners) listener();
   };
+  const useOperator = () => useSyncExternalStore(
+    (listener) => { listeners.add(listener); return () => listeners.delete(listener); },
+    () => state,
+  );
 
-  const update = (patch) => {
-    if (!active) return;
-    state = { ...state, ...patch };
-    emitStore();
-  };
-
-  const useOperator = () =>
-    useSyncExternalStore(
-      (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      () => state,
-    );
-
-  function buildWebhookDraft(webhook) {
-    const wh = webhook ?? {};
-    const explicitEmpty =
-      Array.isArray(wh.events) && wh.events.length === 0 && Boolean(wh.url || wh.enabled);
-    return {
-      enabled: Boolean(wh.enabled),
-      url: wh.url ?? '',
-      events: explicitEmpty
-        ? []
-        : Array.isArray(wh.events) && wh.events.length
-          ? [...wh.events]
-          : [...ALL_EVENT_IDS],
-      secretInput: '',
-      clearSecret: false,
-      authHeaderName: wh.auth_header_name ?? '',
-      authHeaderValueInput: '',
-      clearAuthHeaderValue: false,
-    };
-  }
-
-  function applyStatus(nextStatus, forceResetDraft = false) {
-    if (!active || !nextStatus) return;
-    const nextPatch = { status: nextStatus, error: null };
-    if (forceResetDraft || !state.webhookDirty || !state.webhookDraft) {
-      nextPatch.webhookDraft = buildWebhookDraft(nextStatus.webhook);
-      nextPatch.webhookDirty = false;
-    }
-    update(nextPatch);
-  }
-
-  async function refreshStatus(quiet = false) {
-    if (inflightStatus) return inflightStatus;
-    if (!quiet) update({ loading: true, error: null });
-    inflightStatus = (async () => {
-      try {
-        const nextStatus = await cn.host('status', {});
-        applyStatus(nextStatus, false);
-        return nextStatus;
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (!quiet || !state.status) update({ error: msg });
-        return null;
-      } finally {
-        inflightStatus = null;
-        if (!quiet) update({ loading: false });
-      }
-    })();
-    return inflightStatus;
-  }
-
-  async function toggleEnabled() {
-    if (state.toggling) return;
-    const current = state.status?.enabled ?? true;
-    const nextEnabled = !current;
-    update({ toggling: true });
-    try {
-      const nextStatus = await cn.host('set_enabled', { enabled: nextEnabled });
-      applyStatus(nextStatus, false);
-      cn.toast(
-        nextEnabled
-          ? t('外部接管桥接已恢复导通', 'Operator bridge resumed')
-          : t('外部接管已暂停隔离，外部请求将立即拒绝', 'Operator bridge paused and isolated'),
-        'ok',
-      );
-    } catch (err) {
-      cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-    } finally {
-      update({ toggling: false });
-    }
-  }
-
-  // Subscribe to host updates & document locale mutations
-  cn.onHost('updated', () => {
-    void refreshStatus(true);
+  const draftOf = (webhook) => ({
+    enabled: Boolean(webhook?.enabled),
+    url: webhook?.url ?? '',
+    // An empty list is a choice once a Webhook was set up; before that it means all of them.
+    events: webhook?.events?.length || webhook?.url || webhook?.enabled ? [...(webhook.events ?? [])] : [...EVENT_IDS],
+    secret: '',
+    clearSecret: false,
+    headerName: webhook?.auth_header_name ?? '',
+    headerValue: '',
+    clearHeader: false,
   });
+  function accept(status, resetDraft = false) {
+    if (!status) return;
+    update({ status, error: null, ...(resetDraft || !state.dirty ? { draft: draftOf(status.webhook), dirty: false } : {}) });
+  }
 
-  if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
-    const observer = new MutationObserver(() => update({ localeTick: state.localeTick + 1 }));
-    observer.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['lang', 'data-locale'],
+  let reading = null;
+  let again = false;
+  function refresh() {
+    // A change that arrives during a read is not in its answer yet.
+    if (reading) { again = true; return; }
+    reading = cn.host('status', {}).then((status) => accept(status), (error) => update({ error: reason(error) })).finally(() => {
+      reading = null;
+      if (!again) return;
+      again = false;
+      refresh();
     });
-    cn.onDispose(() => observer.disconnect());
+  }
+  async function call(method, params = {}, resetDraft = false) {
+    const result = await cn.host(method, params);
+    accept(result?.status ?? result, resetDraft);
+    return result;
+  }
+  async function setEnabled(enabled) {
+    if (state.target !== null) return;
+    update({ target: enabled });
+    try { await call('set_enabled', { enabled }); }
+    catch (error) { cn.toast(reason(error), 'bad'); }
+    finally { update({ target: null }); }
   }
 
-  cn.onDispose(() => {
-    active = false;
+  cn.onHost('updated', refresh);
+  const locale = new MutationObserver(() => update({}));
+  locale.observe(document.documentElement, { attributes: true, attributeFilter: ['lang', 'data-locale'] });
+  cn.onDispose(() => { active = false; locale.disconnect(); });
+  refresh();
+
+  /** Reads again on opening, then twice a minute so connections and times stay true. */
+  function useLive() {
+    useEffect(() => {
+      refresh();
+      const timer = setInterval(refresh, 30_000);
+      return () => clearInterval(timer);
+    }, []);
+    return useOperator();
+  }
+  /** Names the action in progress and reports the one that failed. */
+  function useAction() {
+    const [busy, setBusy] = useState(null);
+    const act = async (name, work) => {
+      setBusy(name);
+      try { await work(); } catch (error) { cn.toast(reason(error), 'bad'); } finally { setBusy(null); }
+    };
+    return [busy, act];
+  }
+  /** The copied item answers in place for a moment, without a toast. */
+  function useCopy() {
+    const [copied, setCopied] = useState(null);
+    const timer = useRef();
+    useEffect(() => () => clearTimeout(timer.current), []);
+    const copy = async (id, produce) => {
+      try {
+        await navigator.clipboard.writeText(await produce());
+        clearTimeout(timer.current);
+        setCopied(id);
+        timer.current = setTimeout(() => setCopied(null), 1600);
+      } catch (error) { cn.toast(reason(error), 'bad'); }
+    };
+    return [copied, copy];
+  }
+
+  /* ---------- wording ---------- */
+
+  const stamp = (time) => new Date(time).toLocaleString(cn.locale());
+  function ago(time) {
+    const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(time)) / 1000));
+    if (seconds < 60) return t('刚刚', 'just now');
+    if (seconds < 3600) return t(`${Math.floor(seconds / 60)} 分钟前`, `${Math.floor(seconds / 60)}m ago`);
+    if (seconds < 86_400) return t(`${Math.floor(seconds / 3600)} 小时前`, `${Math.floor(seconds / 3600)}h ago`);
+    return t(`${Math.floor(seconds / 86_400)} 天前`, `${Math.floor(seconds / 86_400)}d ago`);
+  }
+  function condition({ status, error, target }) {
+    if (!status) return error ? ['fault', t('读取失败', 'Unavailable')] : ['loading', t('正在读取', 'Loading')];
+    if (status.init_error) return ['fault', t('服务出错', 'Service error')];
+    if (!(target ?? status.enabled)) return ['off', t('已暂停', 'Paused')];
+    return status.listening ? ['live', t('监听中', 'Listening')] : ['fault', t('端口未监听', 'Not listening')];
+  }
+
+  /* ---------- what gets copied ---------- */
+
+  const mcpConfig = (server) => JSON.stringify({ mcpServers: { 'crossnode-operator': server } }, null, 2);
+  const stdioConfig = (status) => mcpConfig({
+    command: status?.node_command || 'node',
+    args: [status?.mcp_stdio_script || '<plugin_dir>/mcp-stdio.mjs', '--endpoint-file', status?.endpoint_file || '<data_dir>/operator-endpoint.json'],
   });
-
-  void refreshStatus(false);
-
-  /* ---------- Formatting & Clipboard Helpers ---------- */
-
-  function parseTimestamp(raw) {
-    if (raw == null || raw === '') return null;
-    if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-    const parsed = Date.parse(String(raw));
-    return Number.isFinite(parsed) ? parsed : null;
+  const httpConfig = (status, token) => mcpConfig({
+    type: 'http',
+    url: status?.mcp_http_url || 'http://127.0.0.1:<port>/mcp',
+    headers: { Authorization: `Bearer ${token ?? `${status?.default_token?.prefix ?? 'cn_op_'}…`}` },
+  });
+  async function localToken() {
+    const { token } = await cn.host('reveal_local_token', {});
+    if (!token) throw new Error(t('没有可用的本机令牌，请先在“令牌”里更换一次。', 'There is no local token. Replace it under Tokens first.'));
+    return token;
   }
 
-  function formatClock(raw) {
-    const ms = parseTimestamp(raw);
-    if (ms === null) return '--:--:--';
-    const d = new Date(ms);
-    const pad = (n) => String(n).padStart(2, '0');
-    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  /** `cn.mjs` with its paths quoted for PowerShell on Windows and for a POSIX shell elsewhere. */
+  function commandLine(status) {
+    const node = status?.node_command || 'node';
+    const script = status?.cli_script || '<plugin_dir>/cn.mjs';
+    const windows = [node, script].some((file) => /^[a-z]:[\\/]/i.test(file) || file.includes('\\'));
+    const quote = windows ? (value) => `'${value.replace(/'/g, "''")}'`
+      : (value) => (/[\s"'\\]/.test(value) ? `"${value.replace(/"/g, '\\"')}"` : value);
+    const program = node === 'node' ? node : windows ? `& ${quote(node)}` : quote(node);
+    const endpoint = status?.endpoint_file ? ` --endpoint-file ${quote(status.endpoint_file)}` : '';
+    const string = (value) => (windows ? `'${value}'` : `"${value}"`);
+    return { string, run: (args) => `${program} ${quote(script)} ${args}${endpoint}` };
   }
-
-  function formatDateTime(raw) {
-    const ms = parseTimestamp(raw);
-    if (ms === null) return t('尚无记录', 'Never');
-    try {
-      return new Intl.DateTimeFormat(cn.locale(), {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-      }).format(new Date(ms));
-    } catch {
-      return new Date(ms).toISOString();
-    }
-  }
-
-  function formatRelative(raw) {
-    const ms = parseTimestamp(raw);
-    if (ms === null) return t('尚未使用', 'Unused');
-    const diffSec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
-    if (diffSec < 10) return t('刚刚', 'just now');
-    if (diffSec < 60) return t(`${diffSec} 秒前`, `${diffSec}s ago`);
-    const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return t(`${mins} 分钟前`, `${mins}m ago`);
-    const hrs = Math.floor(mins / 60);
-    if (hrs < 24) return t(`${hrs} 小时前`, `${hrs}h ago`);
-    const days = Math.floor(hrs / 24);
-    return t(`${days} 天前`, `${days}d ago`);
-  }
-
-  async function copyText(text, label) {
-    try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const area = document.createElement('textarea');
-        area.value = text;
-        area.style.position = 'fixed';
-        area.style.opacity = '0';
-        document.body.append(area);
-        area.select();
-        document.execCommand('copy');
-        area.remove();
-      }
-      cn.toast(label || t('已复制到剪贴板', 'Copied to clipboard'), 'ok');
-      return true;
-    } catch (err) {
-      cn.toast(err instanceof Error ? err.message : t('复制失败', 'Copy failed'), 'bad');
-      return false;
-    }
-  }
-
-  function quoteShellArg(val) {
-    const str = String(val ?? '');
-    if (!str) return '""';
-    return /[\s"'\\]/.test(str) ? `"${str.replace(/"/g, '\\"')}"` : str;
-  }
-
-  function buildStdioMcpJson(status) {
-    const command = status?.node_command || 'node';
-    const script = status?.mcp_stdio_script || '<plugin_dir>/mcp-stdio.mjs';
-    const endpointFile = status?.endpoint_file || '<data_dir>/operator-endpoint.json';
-    return JSON.stringify(
-      {
-        mcpServers: {
-          'crossnode-operator': {
-            command,
-            args: [script, '--endpoint-file', endpointFile],
-          },
-        },
-      },
-      null,
-      2,
-    );
-  }
-
-  function buildHttpMcpJson(status, bearerToken) {
-    const url =
-      status?.mcp_http_url ||
-      (status?.port ? `http://127.0.0.1:${status.port}/mcp` : 'http://127.0.0.1:<port>/mcp');
-    const tokenPlaceholder = status?.default_token?.prefix
-      ? `${status.default_token.prefix}...`
-      : '<local_operator_token>';
-    return JSON.stringify(
-      {
-        mcpServers: {
-          'crossnode-operator': {
-            type: 'http',
-            url,
-            headers: {
-              Authorization: `Bearer ${bearerToken || tokenPlaceholder}`,
-            },
-          },
-        },
-      },
-      null,
-      2,
-    );
-  }
-
-  function isWindowsCommandPath(cmd) {
-    return /^[a-zA-Z]:[\\/]/.test(cmd) || cmd.includes('\\');
-  }
-
-  function formatCliInvocationPrefix(status) {
-    const rawNode = status?.node_command || 'node';
-    const rawCli = status?.cli_script || '<plugin_dir>/cn.mjs';
-    const rawEp = status?.endpoint_file;
-    const isWin = isWindowsCommandPath(rawNode) || isWindowsCommandPath(rawCli);
-    if (isWin) {
-      const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
-      const callNode = rawNode === 'node' ? 'node' : `& ${psQuote(rawNode)}`;
-      const epPart = rawEp ? ` --endpoint-file ${psQuote(rawEp)}` : '';
-      return { base: `${callNode} ${psQuote(rawCli)}`, epPart, isWin: true };
-    }
-    const epPart = rawEp ? ` --endpoint-file ${quoteShellArg(rawEp)}` : '';
-    return {
-      base: `${quoteShellArg(rawNode)} ${quoteShellArg(rawCli)}`,
-      epPart,
-      isWin: false,
-    };
-  }
-
-  function buildCliSnippet(status, concise = false) {
-    const { base, epPart, isWin } = formatCliInvocationPrefix(status);
-    if (concise) {
-      return `${base} overview${epPart}`;
-    }
-    const projPlaceholder = isWin ? "'<project_id>'" : '"<project_id>"';
-    const promptText = isWin
-      ? `'${t('运行核心检查并汇报结果', 'Run core checks and report status')}'`
-      : `"${t('运行核心检查并汇报结果', 'Run core checks and report status')}"`;
+  function cliExamples(status) {
+    const { run, string } = commandLine(status);
     return [
-      t('# 1. 查看全局项目、Agent 5h/周额度与活跃会话总览', '# 1. Global overview of projects, quotas, and live sessions'),
-      `${base} overview${epPart}`,
-      '',
-      t('# 2. 查看待回答提问、待审批请求与异常操作收件箱', '# 2. Pending questions, approvals, and attention inbox'),
-      `${base} inbox${epPart}`,
-      '',
-      t('# 3. 驱动指定项目对话并等待回合完成', '# 3. Drive a project conversation and wait for completion'),
-      `${base} chat send --project ${projPlaceholder} --text ${promptText} --wait${epPart}`,
-      '',
-      t('# 4. 输出本机 Grok Bot 完整自动接入指南', '# 4. Print full local Grok Bot setup & discovery report'),
-      `${base} grokbot-setup${epPart}`,
-    ].join('\n');
+      [t('查看项目、额度和会话', 'Projects, quotas and conversations'), 'overview'],
+      [t('查看待回答的提问和待审批的操作', 'Pending questions and approvals'), 'inbox'],
+      [t('发一条消息，等它完成', 'Send a message and wait for the turn'),
+        `chat send --project ${string('<project_id>')} --text ${string(t('运行检查并汇报结果', 'Run the checks and report'))} --wait`],
+      [t('完整的接入说明', 'The full setup guide'), 'grokbot-setup'],
+    ].map(([title, args]) => `# ${title}\n${run(args)}`).join('\n\n');
   }
-
-  function buildGrokPrompt(status) {
+  function botPrompt(status) {
     const skill = status?.skill_path || '<plugin_dir>/SKILL.md';
-    const { base, epPart } = formatCliInvocationPrefix(status);
+    const overview = commandLine(status).run('overview --json');
     return t(
-      `请先阅读本机 Crossnode 外部接管手册 ${skill}，然后运行 ${base} overview${epPart} --json 查看当前工作台状态，替我接管后续开发与巡检。`,
-      `Read the local Crossnode operator guide at ${skill}, then run ${base} overview${epPart} --json to inspect workstation state and drive tasks on my behalf.`,
+      `请先阅读本机 Crossnode 外部接管手册 ${skill}，然后运行 ${overview} 查看当前工作台状态，替我接管后续开发与巡检。`,
+      `Read the local Crossnode operator guide at ${skill}, then run ${overview} to inspect the workstation and drive tasks on my behalf.`,
     );
   }
+  const connections = () => [
+    { id: 'stdio', name: 'stdio MCP', brief: t('推荐，重启后自动重连', 'Recommended'), preview: stdioConfig, produce: stdioConfig,
+      note: t('推荐。Crossnode 重启或更换令牌后会自动重连。', 'Recommended. Reconnects by itself after a restart or a new token.') },
+    { id: 'http', name: 'HTTP MCP', brief: t('已填好本机令牌', 'Token included'), preview: httpConfig,
+      produce: async (status) => httpConfig(status, await localToken()),
+      note: t('这里的令牌是缩写，复制时会填入完整的。', 'The token is shortened here. The copy has it in full.') },
+    { id: 'cli', name: t('命令行', 'CLI'), brief: t('cn.mjs 示例', 'cn.mjs examples'), preview: cliExamples, produce: cliExamples,
+      note: t('能运行命令的 Bot 不用配置 MCP，把引导词发给它就行。', 'A bot that can run commands needs no MCP. Send it the prompt.') },
+  ];
 
-  async function copyHttpMcpWithToken(status) {
-    try {
-      const revealed = await cn.host('reveal_local_token', {});
-      const token = revealed?.token;
-      if (!token) {
-        cn.toast(
-          t('未能读取本机默认令牌，请在接管台轮换生成新令牌', 'Local token unavailable; rotate it in the console'),
-          'bad',
-        );
-        return;
-      }
-      await copyText(
-        buildHttpMcpJson(status, token),
-        t('已复制含 Bearer 令牌的 HTTP MCP 配置', 'Copied HTTP MCP config with Bearer token'),
-      );
-    } catch (err) {
-      cn.toast(err instanceof Error ? err.message : String(err), 'bad');
+  /* ---------- shared pieces ---------- */
+
+  const Switch = ({ on, label, ...rest }) => h('button', { type: 'button', role: 'switch', className: 'memory-switch', 'aria-checked': on, 'aria-label': label, ...rest },
+    h('span', { className: 'memory-switch-thumb', 'aria-hidden': true }));
+
+  const CopyRow = ({ name, brief, mono, done, ...rest }) => h('button', { type: 'button', className: 'op-row', 'data-done': done || undefined, ...rest },
+    h('span', null, name),
+    h('small', { className: mono && !done ? 'mono' : undefined, role: done ? 'status' : undefined }, done ? t('已复制', 'Copied') : brief),
+    h(Icon, { name: done ? 'check' : 'copy', size: 15 }));
+
+  /** The two nodes of the Crossnode mark. The baton joins them only while the bridge is open. */
+  const Mark = () => h('svg', { className: 'op-mark', viewBox: '3 5.6 26 20.8', 'aria-hidden': true },
+    h('circle', { cx: 9, cy: 20, r: 6 }),
+    h('circle', { cx: 23, cy: 12, r: 6 }),
+    h('g', { transform: 'rotate(-34 16 16)' }, h('rect', { x: 11, y: 14.2, width: 10, height: 3.6, rx: 1.8 })));
+
+  function Bridge({ page }) {
+    const current = useOperator();
+    const { status, target } = current;
+    const [mood, word] = condition(current);
+    const enabled = target ?? Boolean(status?.enabled);
+    const problem = status?.init_error ?? current.error;
+    const line = page ? [] : [word];
+    if (mood === 'off') line.push(t('外部请求会被拒绝', 'requests are refused'));
+    if (mood === 'live') {
+      line.push(`127.0.0.1:${status.port}`);
+      if (status.active_streams) line.push(t(`${status.active_streams} 个连接`, `${status.active_streams} connected`));
+      if (page && status.stats?.last_request_at) line.push(t(`${ago(status.stats.last_request_at)}有调用`, `last call ${ago(status.stats.last_request_at)}`));
     }
+    return h(Fragment, null,
+      h('div', { className: 'op-bridge', 'data-mood': mood },
+        h(Mark),
+        h('div', null, h('b', null, page ? word : t('外部接管', 'Operator bridge')), line.length ? h('span', null, line.join(' · ')) : null),
+        h(Switch, { on: enabled, label: t('允许外部接管', 'Allow outside control'), disabled: !status, onClick: () => setEnabled(!enabled) })),
+      problem ? h('div', { className: 'op-problem' }, h(ui.Notice, {
+        tone: 'bad', title: t('桥接服务出错', 'The bridge has a problem'), detail: problem,
+        action: current.error ? h(ui.Button, { small: true, onClick: refresh }, t('重试', 'Retry')) : undefined,
+      })) : null);
   }
 
-  function deriveCircuitState(status) {
-    if (!status) return 'loading';
-    if (status.init_error) return 'fault';
-    if (!status.enabled) return 'paused';
-    if (!status.listening) return 'fault';
-    return 'live';
-  }
+  /** `local` is the name of this computer's own token, which goes without saying. */
+  const Log = ({ entries, page, local }) => h('ul', { className: 'op-log' }, entries.map((entry) => h('li', {
+    key: entry.id, title: [stamp(entry.timestamp), entry.channel, entry.token_name, entry.method, entry.summary].filter(Boolean).join('\n'),
+  },
+    h('span', null, h('span', { className: 'mono' }, entry.method), entry.summary),
+    entry.ok ? null : h('em', null, page && entry.error_code ? entry.error_code : t('失败', 'Failed')),
+    page && entry.token_name !== local ? h('small', null, entry.token_name) : null,
+    h('time', null, ago(entry.timestamp)))));
 
-  function statusPillProps(circuit) {
-    switch (circuit) {
-      case 'live':
-        return { tone: 'accepted', label: t('导通监听中', 'Conducting') };
-      case 'paused':
-        return { tone: 'wait', label: t('已暂停隔离', 'Paused') };
-      case 'fault':
-        return { tone: 'bad', label: t('端口异常', 'Fault') };
-      default:
-        return { tone: 'muted', label: t('读取中', 'Loading') };
-    }
-  }
-
-  /* ---------- Custom SVG: Relay Gate Schematic (信号桥接闸刀拓扑盘) ---------- */
-
-  function RelaySchematic({ status, toggling, onToggle, framed = false }) {
-    const circuit = deriveCircuitState(status);
-    const wh = status?.webhook;
-    const lastDel = wh?.last_delivery;
-    const webhookState =
-      wh?.enabled && wh?.url ? (lastDel && !lastDel.ok ? 'bad' : 'on') : 'off';
-
-    const hostAddr = status?.port ? `127.0.0.1:${status.port}` : '127.0.0.1:--';
-
-    const gateWord =
-      circuit === 'live'
-        ? t('闭合导通 · 点击断开', 'CLOSED · CLICK TO OPEN')
-        : circuit === 'paused'
-          ? t('闸刀断开 · 点击恢复', 'OPEN · CLICK TO CLOSE')
-          : circuit === 'fault'
-            ? t('监听异常 · 点击切换', 'FAULT · TOGGLE')
-            : t('正在同步状态…', 'SYNCING…');
-
-    const webhookWord =
-      webhookState === 'bad'
-        ? t(
-            `Webhook · 投递异常 (${lastDel?.status_code ?? 'ERR'})`,
-            `Webhook · Failed (${lastDel?.status_code ?? 'ERR'})`,
-          )
-        : webhookState === 'on'
-          ? t(
-              `Webhook · 回推已启用 (${wh?.events?.length ?? 0} 类事件)`,
-              `Webhook · Active (${wh?.events?.length ?? 0} events)`,
-            )
-          : t('Webhook · 反向唤醒未启用', 'Webhook · Reverse push off');
-
-    const onKey = (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        if (!toggling && status) onToggle();
-      }
-    };
-
-    return h(
-      'div',
-      {
-        className: 'op-schematic-wrap' + (framed ? ' op-schematic-card' : ''),
-        'data-state': circuit,
-      },
-      h(
-        'svg',
-        {
-          className: 'op-schematic-svg',
-          viewBox: '0 0 436 122',
-          role: 'img',
-          'aria-label': t('外部接管信号桥接闸刀拓扑图', 'Operator bridge relay gate schematic'),
-        },
-        // Subtle architectural drafting registration marks
-        h('path', {
-          className: 'op-grid-tick',
-          d: 'M8 14h6M11 11v6M422 14h6M425 11v6M8 108h6M11 105v6M422 108h6M425 105v6',
-        }),
-
-        // Left Node: Grok Bot · MCP / CLI
-        h('g', { className: 'op-node-agent' },
-          h('rect', { className: 'op-node-box', x: 14, y: 20, width: 124, height: 56, rx: 8 }),
-          h('rect', { className: 'op-node-badge', x: 23, y: 31, width: 24, height: 24, rx: 6 }),
-          h('path', { className: 'op-node-glyph', d: 'M30 39.5 34 43l-4 3.5M36.5 46.5h4.5' }),
-          h('text', { className: 'op-node-title', x: 54, y: 42 }, 'Grok Bot'),
-          h('text', { className: 'op-node-sub', x: 54, y: 58 }, 'MCP · CLI'),
-        ),
-
-        // Right Node: Crossnode 127.0.0.1:<port>
-        h('g', null,
-          h('rect', { className: 'op-node-box op-node-host', x: 298, y: 20, width: 124, height: 56, rx: 8 }),
-          h('rect', { className: 'op-node-badge', x: 307, y: 31, width: 24, height: 24, rx: 6 }),
-          h('circle', { cx: 315, cy: 46, r: 2.3, fill: 'var(--persimmon)' }),
-          h('circle', { cx: 323, cy: 40, r: 2.3, fill: 'var(--plum)' }),
-          h('path', { className: 'op-node-glyph', d: 'M316.5 44.8 321.5 41.2' }),
-          h('text', { className: 'op-node-title', x: 338, y: 42 }, 'Crossnode'),
-          h('text', { className: 'op-node-sub op-node-host-sub', x: 338, y: 58 }, hostAddr),
-        ),
-
-        // Bus Wires + Throw Guide Arc
-        h('line', { className: 'op-wire op-wire-in', x1: 138, y1: 48, x2: 174, y2: 48 }),
-        h('line', { className: 'op-wire op-wire-out', x1: 262, y1: 48, x2: 298, y2: 48 }),
-        h('path', { className: 'op-throw-guide', d: 'M 252 43 A 80 80 0 0 0 241 13' }),
-
-        // Contact Jaw (Right)
-        h('path', { className: 'op-contact-jaw', d: 'M 255 41 L 262 41 L 262 55 L 255 55' }),
-        h('circle', { className: 'op-contact-post', cx: 262, cy: 48, r: 3.6 }),
-
-        // Physical Knife-Gate Lever Blade (rotates smoothly around 174,48)
-        h('g', { className: 'op-blade-group' },
-          h('line', { className: 'op-blade-arm', x1: 174, y1: 48, x2: 257, y2: 48 }),
-          h('rect', { className: 'op-blade-grip', x: 207, y: 41.5, width: 22, height: 6.5, rx: 3 }),
-        ),
-
-        // Pivot Post (Left)
-        h('circle', { className: 'op-contact-post op-contact-pivot', cx: 174, cy: 48, r: 4.3 }),
-
-        // Gate Status Label Pill
-        h('rect', { className: 'op-gate-pill-bg', x: 152, y: 61, width: 132, height: 19, rx: 9.5 }),
-        h('text', { className: 'op-gate-pill-text', x: 218, y: 74, textAnchor: 'middle' }, gateWord),
-
-        // Interactive Switch Hit Target over the Relay Gate
-        h('g', {
-          className: 'op-gate-hit',
-          role: 'switch',
-          tabIndex: status ? 0 : -1,
-          'aria-checked': Boolean(status?.enabled),
-          'aria-disabled': toggling || !status || undefined,
-          'aria-label': t('切换外部接管总闸刀', 'Toggle operator bridge master relay gate'),
-          onClick: () => {
-            if (!toggling && status) onToggle();
-          },
-          onKeyDown: onKey,
-        },
-          h('title', null, status?.enabled
-            ? t('点击抬起闸刀，立即暂停一切外部接管请求', 'Click to open relay gate and pause all external requests')
-            : t('点击闭合闸刀，恢复本机 127.0.0.1 接管监听', 'Click to close relay gate and resume 127.0.0.1 bridge')),
-          h('rect', { className: 'op-gate-hit-rect', x: 147, y: 8, width: 142, height: 76, rx: 8 }),
-        ),
-
-        // Bottom Webhook Reverse Wake-up Return Arc (Crossnode -> Grok Bot)
-        h('g', { className: 'op-webhook-group', 'data-webhook': webhookState },
-          h('path', { className: 'op-webhook-arc', d: 'M 360 76 C 360 108, 76 108, 76 78' }),
-          h('path', { className: 'op-webhook-arrow', d: 'M 72.2 83.5 L 76 77.5 L 79.8 83.5' }),
-          h('rect', { className: 'op-webhook-badge-bg', x: 130, y: 92, width: 176, height: 20, rx: 10 }),
-          h('circle', { className: 'op-webhook-dot', cx: 143, cy: 102, r: 3.2 }),
-          h('text', { className: 'op-webhook-text', x: 223, y: 105.5, textAnchor: 'middle' }, webhookWord),
-        ),
-      ),
-    );
-  }
-
-  /* ---------- Titlebar Quick-Control Popover (width: 468) ---------- */
+  /* ---------- popover ---------- */
 
   function Popover({ close }) {
-    const { status, loading, toggling, error } = useOperator();
-    useEffect(() => {
-      void refreshStatus(Boolean(status));
-    }, []);
-
-    const circuit = deriveCircuitState(status);
-    const pill = statusPillProps(circuit);
-    const stats = status?.stats ?? { total_requests: 0, total_writes: 0, last_request_at: null };
-    const wh = status?.webhook;
-    const lastDel = wh?.last_delivery;
-    const recent = (status?.recent_activity ?? []).slice(0, 4);
-
-    // Cell 1: Endpoint / Discovery
-    const portVal = status?.port ? `:${status.port}` : '--';
-    const portTone = circuit === 'live' ? 'ok' : circuit === 'paused' ? 'warn' : circuit === 'fault' ? 'bad' : undefined;
-    const portSub =
-      circuit === 'live'
-        ? t('127.0.0.1 自动发现就绪', '127.0.0.1 discovery ready')
-        : circuit === 'paused'
-          ? t('请求拦截 403 隔离态', 'Isolated · 403 blocked')
-          : status?.init_error
-            ? t('初始化告警', 'Init fault')
-            : t('等待后台就绪', 'Awaiting host');
-
-    // Cell 2: Streams / Cumulative Writes
-    const streams = status?.active_streams ?? 0;
-    const writes = stats.total_writes ?? 0;
-    const totalReq = stats.total_requests ?? 0;
-
-    // Cell 3: Webhook Latest Delivery
-    let whVal = t('未启用', 'Off');
-    let whTone;
-    let whSub = t('可配 6 类反向唤醒', '6 wake events available');
-    if (wh?.enabled && wh?.url) {
-      if (lastDel) {
-        whVal = lastDel.ok
-          ? `HTTP ${lastDel.status_code ?? 200}`
-          : t(`失败 ${lastDel.status_code ?? ''}`.trim(), `ERR ${lastDel.status_code ?? ''}`.trim());
-        whTone = lastDel.ok ? 'ok' : 'bad';
-        whSub = `${lastDel.event_kind} · ${formatClock(lastDel.sent_at)}`;
-      } else {
-        whVal = t('待命就绪', 'Armed');
-        whTone = 'ok';
-        whSub = t(`已订阅 ${wh.events?.length ?? 0} 类事件`, `${wh.events?.length ?? 0} events subscribed`);
-      }
-    }
-
+    const { status } = useLive();
+    const [copied, copy] = useCopy();
+    const recent = (status?.recent_activity ?? []).slice(0, 3);
+    const { enabled, last_delivery: delivery } = status?.webhook ?? {};
     return h('div', { className: 'op-popover' },
-      // Header
-      h('div', { className: 'op-pop-head' },
-        h('div', { className: 'op-pop-title' },
-          h('b', null, t('外部接管', 'Operator bridge')),
-          h(ui.Pill, { tone: pill.tone }, pill.label),
-        ),
-        h('div', { className: 'op-pop-actions' },
-          h(ui.Button, {
-            small: true,
-            variant: 'quiet',
-            icon: 'refresh',
-            iconOnly: true,
-            busy: loading,
-            onClick: () => refreshStatus(false),
-            title: t('刷新桥接状态', 'Refresh bridge status'),
-          }, t('刷新', 'Refresh')),
-          h(ui.Button, {
-            small: true,
-            variant: status?.enabled ? undefined : 'primary',
-            icon: status?.enabled ? 'pause' : 'play',
-            busy: toggling,
-            disabled: !status,
-            className: 'op-gate-btn',
-            onClick: toggleEnabled,
-          }, status?.enabled ? t('暂停接管', 'Pause') : t('恢复接管', 'Resume')),
-        ),
-      ),
-
-      // Init Error or RPC Error Notice
-      error || status?.init_error
-        ? h('div', { style: { padding: '10px 14px 0' } },
-            h(ui.Notice, {
-              tone: 'bad',
-              title: t('桥接服务告警', 'Bridge service alert'),
-              detail: status?.init_error || error,
-            }),
-          )
-        : null,
-
-      // Top: Custom SVG Relay Gate Schematic
-      h(RelaySchematic, { status, toggling, onToggle: toggleEnabled, framed: false }),
-
-      // Middle: 3-Cell Tabular Readout Strip
-      h('div', { className: 'op-metrics' },
-        h('div', { className: 'op-metric' },
-          h('span', { className: 'op-metric-label' }, t('本机端口 · 发现', 'Local port')),
-          h('span', { className: 'op-metric-val', 'data-tone': portTone }, portVal),
-          h('span', { className: 'op-metric-sub', title: status?.endpoint_file || undefined }, portSub),
-        ),
-        h('div', { className: 'op-metric' },
-          h('span', { className: 'op-metric-label' }, t('活跃流 · 累计代写', 'Streams · Writes')),
-          h('span', { className: 'op-metric-val' }, `${streams} / ${writes}`),
-          h('span', { className: 'op-metric-sub' }, t(`累计 ${totalReq} 次调用`, `${totalReq} total calls`)),
-        ),
-        h('div', { className: 'op-metric' },
-          h('span', { className: 'op-metric-label' }, t('Webhook 最近投递', 'Webhook push')),
-          h('span', { className: 'op-metric-val', 'data-tone': whTone }, whVal),
-          h('span', { className: 'op-metric-sub', title: lastDel?.error || wh?.url || undefined }, whSub),
-        ),
-      ),
-
-      // One-Click Integration Capsule Bar
-      h('div', { className: 'op-QuickBar' },
-        h('div', { className: 'op-QuickBar-head' },
-          h('span', null, t('一键接入剪贴板', 'Quick integration snippets')),
-          h('span', { className: 'mono' }, status?.default_token?.prefix ? `${status.default_token.prefix}…` : '127.0.0.1'),
-        ),
-        h('div', { className: 'op-QuickBar-pills' },
-          h(ui.Button, {
-            small: true,
-            icon: 'terminal',
-            disabled: !status,
-            title: t('复制免重启自愈的 Grok Bot stdio MCP 配置', 'Copy zero-config self-healing stdio MCP JSON'),
-            onClick: () =>
-              copyText(
-                buildStdioMcpJson(status),
-                t('已复制 Grok Bot MCP（stdio）配置', 'Copied Grok Bot MCP (stdio) config'),
-              ),
-          }, h('span', null, t('复制 Grok Bot MCP（stdio）', 'Copy Grok Bot MCP (stdio)'))),
-          h(ui.Button, {
-            small: true,
-            icon: 'link',
-            disabled: !status,
-            title: t('读取本机默认令牌并复制 Streamable HTTP MCP 配置', 'Reveal local token and copy Streamable HTTP MCP JSON'),
-            onClick: () => copyHttpMcpWithToken(status),
-          }, h('span', null, t('复制 HTTP MCP', 'Copy HTTP MCP'))),
-          h(ui.Button, {
-            small: true,
-            icon: 'code',
-            disabled: !status,
-            title: t('复制 cn.mjs 命令行巡检与操控示例', 'Copy cn.mjs CLI command examples'),
-            onClick: () =>
-              copyText(
-                buildCliSnippet(status, false),
-                t('已复制 cn CLI 示例命令', 'Copied cn CLI example commands'),
-              ),
-          }, h('span', null, t('复制 CLI 示例', 'Copy CLI example'))),
-        ),
-      ),
-
-      // Bottom: Latest 4 Write Operations Micro Ledger
-      h('div', { className: 'op-mini-ledger' },
-        h('div', { className: 'op-mini-head' },
-          h('span', null, t('最近代操作写账本', 'Recent write ledger')),
-          stats.last_request_at
-            ? h('span', null, formatRelative(stats.last_request_at))
-            : null,
-        ),
-        recent.length
-          ? h('ul', { className: 'op-mini-list' },
-              recent.map((item) =>
-                h('li', { key: item.id, className: 'op-mini-row' },
-                  h('span', { className: 'op-mini-time', title: formatDateTime(item.timestamp) }, formatClock(item.timestamp)),
-                  h('span', { className: 'op-chan-tag', 'data-chan': String(item.channel || 'RPC').toUpperCase() },
-                    String(item.channel || 'RPC').toUpperCase(),
-                  ),
-                  h('span', { className: 'op-mini-summary', title: `${item.method}: ${item.summary || ''}` },
-                    h('span', { className: 'op-mini-method' }, item.method),
-                    item.summary || '',
-                  ),
-                  h('span', {
-                    className: 'op-mini-dot',
-                    'data-ok': String(Boolean(item.ok)),
-                    title: item.ok ? t('执行成功', 'Succeeded') : item.error_code || t('执行失败', 'Failed'),
-                  }),
-                ),
-              ),
-            )
-          : h('p', { className: 'op-mini-empty' },
-              t('尚无外部代写记录（只读巡检不计入写流水）。', 'No external write activity yet (read-only queries are omitted).'),
-            ),
-      ),
-
-      // Footer -> Open Full Console Page
-      h('div', { className: 'op-pop-foot' },
-        h('span', { className: 'op-pop-foot-hint' },
-          t('令牌签发、Webhook 与完整流水', 'Tokens, Webhook & full ledger'),
-        ),
-        h(ui.Button, {
-          small: true,
-          icon: 'manage',
-          onClick: () => {
-            close?.();
-            cn.openPage('console');
-          },
-        }, t('打开完整接管台', 'Open full console')),
-      ),
-    );
+      h(Bridge),
+      h('section', null,
+        h('h3', null, t('复制接入配置', 'Copy a config')),
+        connections().map((way) => h(CopyRow, {
+          key: way.id, name: way.name, brief: way.brief, done: copied === way.id, disabled: !status, onClick: () => copy(way.id, () => way.produce(status)),
+        }))),
+      recent.length ? h('section', null, h('h3', null, t('最近操作', 'Latest changes')), h(Log, { entries: recent })) : null,
+      h('section', null, h('button', { type: 'button', className: 'op-row op-more', onClick: () => { close(); cn.openPage('console'); } },
+        h('span', null, t('Webhook、令牌和记录', 'Webhook, tokens and log')),
+        enabled && delivery && !delivery.ok ? h('em', null, t('Webhook 投递失败', 'Webhook failed')) : null,
+        h(Icon, { name: 'chev', size: 14 }))));
   }
 
-  /* ---------- Console Section A: Master Relay & Local Endpoint Card ---------- */
+  /* ---------- page ---------- */
 
-  function MasterEndpointSection({ status, toggling }) {
-    const [showPaths, setShowPaths] = useState(false);
-    const circuit = deriveCircuitState(status);
-    const stats = status?.stats ?? { total_requests: 0, total_writes: 0, last_request_at: null };
+  const Section = ({ title, children }) => h('section', { className: 'op-section' }, h('h2', null, title), h('div', null, children));
 
-    const paths = status
-      ? [
-          { label: t('Streamable HTTP MCP', 'Streamable HTTP MCP'), val: status.mcp_http_url, icon: 'link' },
-          { label: t('Owner RPC 网关', 'Owner RPC gateway'), val: status.rpc_url, icon: 'code' },
-          { label: t('SSE 实时事件流', 'SSE event stream'), val: status.events_url, icon: 'bolt' },
-          { label: t('插件发现文件', 'Plugin endpoint file'), val: status.endpoint_file, icon: 'file' },
-          { label: t('工作台发现文件', 'State endpoint file'), val: status.state_endpoint_file, icon: 'file' },
-          { label: t('受保护凭据文件', 'Protected credentials'), val: status.credentials_file, icon: 'lock' },
-        ].filter((row) => row.val)
-      : [];
-
-    return h('section', { className: 'panel' },
-      h('div', { className: 'op-card-head' },
-        h('div', { className: 'op-card-titles' },
-          h('h2', null, t('桥接总闸与本机环回端点', 'Master relay gate & loopback endpoint')),
-          h('p', null, t(
-            '严格绑定 127.0.0.1 本机环回网卡；抬起闸刀即可在不卸载插件的情况下瞬间阻断全部外部调用。',
-            'Bound strictly to 127.0.0.1 loopback; lift the relay gate to block all external calls immediately without uninstalling.',
-          )),
-        ),
-        h(ui.Button, {
-          variant: status?.enabled ? undefined : 'primary',
-          icon: status?.enabled ? 'pause' : 'play',
-          busy: toggling,
-          disabled: !status,
-          className: 'op-gate-btn-lg',
-          onClick: toggleEnabled,
-        }, status?.enabled ? t('暂停外部接管', 'Pause bridge') : t('恢复外部接管', 'Resume bridge')),
-      ),
-      h('div', { className: 'op-card-body' },
-        status?.init_error
-          ? h(ui.Notice, {
-              tone: 'bad',
-              title: t('桥接服务启动或写盘异常', 'Bridge initialization or storage error'),
-              detail: status.init_error,
-            })
-          : null,
-
-        h(RelaySchematic, { status, toggling, onToggle: toggleEnabled, framed: true }),
-
-        h('div', { className: 'op-metrics op-metrics-4' },
-          h('div', { className: 'op-metric' },
-            h('span', { className: 'op-metric-label' }, t('本机监听地址', 'Loopback endpoint')),
-            h('span', {
-              className: 'op-metric-val',
-              'data-tone': circuit === 'live' ? 'ok' : circuit === 'paused' ? 'warn' : 'bad',
-            }, status?.port ? `127.0.0.1:${status.port}` : t('未监听', 'Offline')),
-            h('span', { className: 'op-metric-sub' },
-              status?.listening ? t('Bearer SHA-256 鉴权生效', 'Bearer SHA-256 active') : t('端口未就绪', 'Port inactive'),
-            ),
-          ),
-          h('div', { className: 'op-metric' },
-            h('span', { className: 'op-metric-label' }, t('实时活跃事件流', 'Active streams')),
-            h('span', { className: 'op-metric-val' }, String(status?.active_streams ?? 0)),
-            h('span', { className: 'op-metric-sub' }, t('SSE / HTTP MCP 长连接', 'SSE & HTTP MCP streams')),
-          ),
-          h('div', { className: 'op-metric' },
-            h('span', { className: 'op-metric-label' }, t('代写次数 / 总请求', 'Writes / Total calls')),
-            h('span', { className: 'op-metric-val' }, `${stats.total_writes ?? 0} / ${stats.total_requests ?? 0}`),
-            h('span', { className: 'op-metric-sub' },
-              stats.last_request_at
-                ? t(`最近活跃 ${formatRelative(stats.last_request_at)}`, `Last active ${formatRelative(stats.last_request_at)}`)
-                : t('等待外部智能体连接', 'Awaiting external agent'),
-            ),
-          ),
-          h('div', { className: 'op-metric' },
-            h('span', { className: 'op-metric-label' }, t('默认本机发现令牌', 'Default local token')),
-            h('span', { className: 'op-metric-val' },
-              status?.default_token?.prefix ? `${status.default_token.prefix}…` : '--',
-            ),
-            h('span', { className: 'op-metric-sub' }, t('p0-host 隔离保护已启用', 'Shielded by p0-host policy')),
-          ),
-        ),
-
-        paths.length
-          ? h('div', { className: 'op-paths-fold' },
-              h('button', {
-                type: 'button',
-                className: 'op-paths-toggle',
-                'aria-expanded': showPaths,
-                onClick: () => setShowPaths(!showPaths),
-              },
-                h(cn.Icon, { name: 'chev', size: 14 }),
-                t('查看本机自动发现文件与 HTTP 端点路径', 'View auto-discovery files & HTTP endpoint URLs'),
-              ),
-              showPaths
-                ? h('div', { className: 'op-path-list' },
-                    paths.map((item) =>
-                      h('div', { key: item.label, className: 'op-path-row' },
-                        h('span', { className: 'op-path-label' },
-                          h(cn.Icon, { name: item.icon, size: 14 }),
-                          item.label,
-                        ),
-                        h('span', { className: 'op-path-val', title: item.val }, item.val),
-                        h(ui.Button, {
-                          small: true,
-                          variant: 'quiet',
-                          icon: 'copy',
-                          iconOnly: true,
-                          onClick: () => copyText(item.val, t(`已复制 ${item.label}`, `Copied ${item.label}`)),
-                          title: t(`复制 ${item.label}`, `Copy ${item.label}`),
-                        }, t('复制', 'Copy')),
-                      ),
-                    ),
-                  )
-                : null,
-            )
-          : null,
-      ),
-    );
+  function Fold({ title, value, children }) {
+    const [open, setOpen] = useState(false);
+    return h('div', { className: 'op-fold' },
+      h('button', { type: 'button', 'aria-expanded': open, onClick: () => setOpen(!open) },
+        h(Icon, { name: 'chev', size: 13 }), title, value ? h('small', null, value) : null),
+      open ? h('div', null, children) : null);
   }
 
-  /* ---------- Console Section B: One-Click Agent Integration Kit ---------- */
-
-  function IntegrationKitSection({ status }) {
-    const [mode, setMode] = useState('stdio');
-    const [revealedHttpToken, setRevealedHttpToken] = useState(null);
-    const [revealing, setRevealing] = useState(false);
-
-    // Clear revealed token if default token prefix changes (e.g. after rotation)
-    useEffect(() => {
-      setRevealedHttpToken(null);
-    }, [status?.default_token?.prefix, status?.default_token?.id]);
-
-    const toggleRevealHttp = async () => {
-      if (revealedHttpToken) {
-        setRevealedHttpToken(null);
-        return;
-      }
-      setRevealing(true);
-      try {
-        const res = await cn.host('reveal_local_token', {});
-        if (res?.token) {
-          setRevealedHttpToken(res.token);
-        } else {
-          cn.toast(t('本机默认令牌不可用，请先轮换生成', 'Default token unavailable; rotate first'), 'bad');
-        }
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setRevealing(false);
-      }
-    };
-
-    const tabs = [
-      { id: 'stdio', icon: 'terminal', label: t('stdio MCP（推荐 · 免重启自愈）', 'stdio MCP (Recommended)') },
-      { id: 'http', icon: 'link', label: t('Streamable HTTP MCP', 'Streamable HTTP MCP') },
-      { id: 'cli', icon: 'code', label: t('cn CLI 与 SKILL.md 手册', 'cn CLI & SKILL.md') },
-    ];
-
-    return h('section', { className: 'panel' },
-      h('div', { className: 'op-card-head' },
-        h('div', { className: 'op-card-titles' },
-          h('h2', null, t('Grok Bot / 第三方智能体一键接入套件', 'Grok Bot & external agent integration kit')),
-          h('p', null, t(
-            '内含 11 项高层工作台驾驶工具（项目、对话、拍板、Swarm、验收、记忆）与全部 Owner RPC 逃生舱。',
-            'Exposes 11 high-level workstation driving tools plus a 100% Owner RPC & Schema escape hatch.',
-          )),
-        ),
-      ),
-      h('div', { className: 'op-card-body' },
-        h('div', {
-          className: 'op-segmented',
-          role: 'tablist',
-          'aria-label': t('接入方式选择', 'Integration method'),
-        },
-          tabs.map((tab) =>
-            h('button', {
-              key: tab.id,
-              type: 'button',
-              role: 'tab',
-              className: 'op-seg-btn',
-              'aria-selected': mode === tab.id,
-              onClick: () => setMode(tab.id),
-            },
-              h(cn.Icon, { name: tab.icon, size: 15 }),
-              tab.label,
-            ),
-          ),
-        ),
-
-        mode === 'stdio'
-          ? h(React.Fragment, null,
-              h('p', { className: 'op-kit-note' },
-                t(
-                  '推荐给本机 Grok Bot、Claude Desktop 或 Cursor：预打包单文件无需 npm install，每次调用按发现文件惰性寻址——Crossnode 重启换端口或轮换本机令牌后均自动自愈重连。',
-                  'Recommended for local Grok Bot, Claude Desktop, or Cursor: zero-install single-file bundle that lazily resolves operator-endpoint.json and self-heals across restarts or token rotations.',
-                ),
-              ),
-              h('div', { className: 'op-code-box' },
-                h('div', { className: 'op-code-toolbar' },
-                  h('span', { className: 'mono' }, 'mcpServers · stdio'),
-                  h('div', { className: 'op-code-toolbar-actions' },
-                    h(ui.Button, {
-                      small: true,
-                      variant: 'primary',
-                      icon: 'copy',
-                      disabled: !status,
-                      onClick: () =>
-                        copyText(
-                          buildStdioMcpJson(status),
-                          t('已复制 stdio MCP 配置', 'Copied stdio MCP configuration'),
-                        ),
-                    }, t('复制 stdio MCP 配置', 'Copy stdio MCP JSON')),
-                  ),
-                ),
-                h('pre', { className: 'op-code-pre' }, buildStdioMcpJson(status)),
-              ),
-            )
-          : null,
-
-        mode === 'http'
-          ? h(React.Fragment, null,
-              h('p', { className: 'op-kit-note' },
-                t(
-                  '适用于原生支持 Streamable HTTP 的 MCP 客户端。点击「复制 HTTP MCP 配置」将自动按需读取本机默认 Bearer 令牌并拼入剪贴板。',
-                  'For MCP clients with native Streamable HTTP transport. Clicking Copy automatically splices your live local Bearer token into the JSON.',
-                ),
-              ),
-              h('div', { className: 'op-code-box' },
-                h('div', { className: 'op-code-toolbar' },
-                  h('span', { className: 'mono' }, status?.mcp_http_url || 'http://127.0.0.1:<port>/mcp'),
-                  h('div', { className: 'op-code-toolbar-actions' },
-                    h(ui.Button, {
-                      small: true,
-                      variant: 'quiet',
-                      icon: 'eye',
-                      busy: revealing,
-                      disabled: !status,
-                      onClick: toggleRevealHttp,
-                    }, revealedHttpToken ? t('隐藏明文', 'Mask token') : t('预览明文令牌', 'Preview token')),
-                    h(ui.Button, {
-                      small: true,
-                      variant: 'primary',
-                      icon: 'copy',
-                      disabled: !status,
-                      onClick: () => copyHttpMcpWithToken(status),
-                    }, t('复制 HTTP MCP 配置', 'Copy HTTP MCP JSON')),
-                  ),
-                ),
-                h('pre', { className: 'op-code-pre' }, buildHttpMcpJson(status, revealedHttpToken)),
-              ),
-            )
-          : null,
-
-        mode === 'cli'
-          ? h(React.Fragment, null,
-              h('p', { className: 'op-kit-note' },
-                t(
-                  '零依赖命令行 cn.mjs 与面向外部智能体的 SKILL.md 接管手册——即使不挂载 MCP，外部 Bot 仅凭 Bash 工具也能完整操控 Crossnode。',
-                  'Zero-dependency cn.mjs CLI paired with SKILL.md instructions — external bots with shell execution can drive Crossnode even without MCP.',
-                ),
-              ),
-              status?.skill_path
-                ? h('div', { className: 'op-path-row' },
-                    h('span', { className: 'op-path-label' },
-                      h(cn.Icon, { name: 'file', size: 14 }),
-                      t('Grok Bot 驾驶手册 (SKILL.md)', 'Operator SKILL.md'),
-                    ),
-                    h('span', { className: 'op-path-val', title: status.skill_path }, status.skill_path),
-                    h('div', { className: 'op-code-toolbar-actions' },
-                      h(ui.Button, {
-                        small: true,
-                        icon: 'copy',
-                        onClick: () =>
-                          copyText(status.skill_path, t('已复制 SKILL.md 路径', 'Copied SKILL.md path')),
-                      }, t('复制路径', 'Copy path')),
-                      h(ui.Button, {
-                        small: true,
-                        variant: 'primary',
-                        icon: 'send',
-                        onClick: () =>
-                          copyText(
-                            buildGrokPrompt(status),
-                            t('已复制发给 Grok Bot 的接管引导词', 'Copied Grok Bot onboarding prompt'),
-                          ),
-                      }, t('复制接管引导词', 'Copy bot prompt')),
-                    ),
-                  )
-                : null,
-              h('div', { className: 'op-code-box' },
-                h('div', { className: 'op-code-toolbar' },
-                  h('span', { className: 'mono' }, status?.cli_script || 'cn.mjs'),
-                  h('div', { className: 'op-code-toolbar-actions' },
-                    h(ui.Button, {
-                      small: true,
-                      icon: 'copy',
-                      disabled: !status,
-                      onClick: () =>
-                        copyText(
-                          buildCliSnippet(status, false),
-                          t('已复制 cn CLI 示例命令', 'Copied cn CLI commands'),
-                        ),
-                    }, t('复制 CLI 示例', 'Copy CLI examples')),
-                  ),
-                ),
-                h('pre', { className: 'op-code-pre' }, buildCliSnippet(status, false)),
-              ),
-            )
-          : null,
-      ),
-    );
+  function Connect() {
+    const { status } = useOperator();
+    const [picked, setPicked] = useState('stdio');
+    const [copied, copy] = useCopy();
+    const ways = connections();
+    const way = ways.find((entry) => entry.id === picked);
+    const places = [
+      ['HTTP MCP', status?.mcp_http_url],
+      ['RPC', status?.rpc_url],
+      [t('事件流', 'Events'), status?.events_url],
+      [t('发现文件', 'Discovery file'), status?.endpoint_file],
+      [t('工作台发现文件', 'Workstation file'), status?.state_endpoint_file],
+      [t('凭据文件', 'Credentials'), status?.credentials_file],
+      [t('Bot 手册', 'Bot guide'), status?.skill_path],
+    ].filter(([, value]) => value);
+    const button = (id, label, produce, primary) => h(ui.Button, {
+      small: true, icon: copied === id ? 'check' : 'copy', variant: primary ? undefined : 'quiet', disabled: !status, onClick: () => copy(id, produce),
+    }, label);
+    return h(Section, { title: t('接入', 'Connect') },
+      h(ui.Tabs, { label: t('接入方式', 'Connection'), value: picked, onChange: setPicked, items: ways.map(({ id, name }) => ({ id, label: name })) }),
+      h('pre', { className: 'op-code' }, way.preview(status)),
+      h('div', { className: 'op-line' },
+        h('p', null, way.note),
+        picked === 'cli' ? button('prompt', t('复制引导词', 'Copy prompt'), () => botPrompt(status)) : null,
+        button(picked, t('复制', 'Copy'), () => way.produce(status), true)),
+      places.length ? h(Fold, { title: t('端点和文件位置', 'Endpoints and files') }, places.map(([name, value]) => h(CopyRow, {
+        key: name, name, brief: value, mono: true, title: value, done: copied === name, onClick: () => copy(name, () => value),
+      }))) : null);
   }
 
-  /* ---------- Console Section C: Automation Webhook Reverse Wake-up ---------- */
-
-  function WebhookSection({ status, draft, dirty, receipt }) {
-    const [saving, setSaving] = useState(false);
-    const [testing, setTesting] = useState(false);
-    const wh = status?.webhook ?? {};
-    const form = draft ?? buildWebhookDraft(wh);
-
-    const patchDraft = (changes) => {
-      update({
-        webhookDraft: { ...form, ...changes },
-        webhookDirty: true,
+  function Webhook() {
+    const { status, draft, dirty } = useOperator();
+    const [busy, act] = useAction();
+    const saved = status?.webhook ?? {};
+    const form = draft ?? draftOf(saved);
+    const edit = (change) => update({ draft: { ...form, ...change }, dirty: true });
+    const save = () => call('configure_webhook', {
+      enabled: form.enabled,
+      url: form.url.trim(),
+      events: form.events,
+      auth_header_name: form.headerName.trim(),
+      ...(form.secret.trim() ? { secret: form.secret.trim() } : form.clearSecret ? { clear_secret: true } : {}),
+      ...(form.headerValue.trim() ? { auth_header_value: form.headerValue.trim() } : form.clearHeader ? { clear_auth_header_value: true } : {}),
+    }, true);
+    const toggle = () => {
+      const enabled = !form.enabled;
+      // Without an address there is nothing to switch on yet: this only opens the form.
+      if (!saved.url && !saved.enabled) return edit({ enabled });
+      return act('toggle', async () => {
+        await call('configure_webhook', { enabled });
+        update({ draft: { ...state.draft, enabled } });
       });
     };
-
-    const toggleEvent = (eventId) => {
-      const set = new Set(form.events);
-      if (set.has(eventId)) set.delete(eventId);
-      else set.add(eventId);
-      patchDraft({ events: ALL_EVENT_IDS.filter((id) => set.has(id)) });
-    };
-
-    const buildSavePayload = () => {
-      const payload = {
-        enabled: Boolean(form.enabled),
-        url: form.url.trim(),
-        auth_header_name: form.authHeaderName.trim(),
-        events: form.events,
-      };
-      if (form.secretInput.trim()) {
-        payload.secret = form.secretInput.trim();
-      } else if (form.clearSecret) {
-        payload.clear_secret = true;
-      }
-      if (form.authHeaderValueInput.trim()) {
-        payload.auth_header_value = form.authHeaderValueInput.trim();
-      } else if (form.clearAuthHeaderValue) {
-        payload.clear_auth_header_value = true;
-      }
-      return payload;
-    };
-
-    const saveWebhook = async (event) => {
-      event?.preventDefault?.();
-      setSaving(true);
-      try {
-        const nextStatus = await cn.host('configure_webhook', buildSavePayload());
-        applyStatus(nextStatus, true);
-        cn.toast(t('Webhook 反向唤醒配置已保存', 'Webhook configuration saved'), 'ok');
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setSaving(false);
-      }
-    };
-
-    const testWebhook = async () => {
-      setTesting(true);
-      try {
-        if (dirty && form.url.trim()) {
-          const savedStatus = await cn.host('configure_webhook', buildSavePayload());
-          applyStatus(savedStatus, true);
-        }
-        const res = await cn.host('test_webhook', {});
-        if (res?.status) applyStatus(res.status, false);
-        update({
-          webhookReceipt: {
-            ok: Boolean(res?.ok),
-            status_code: res?.status_code ?? null,
-            error: res?.error ?? null,
-            tested_at: Date.now(),
-          },
-        });
-        cn.toast(
-          res?.ok
-            ? t(`测试推送成功（HTTP ${res.status_code ?? 200}）`, `Test push succeeded (HTTP ${res.status_code ?? 200})`)
-            : t(`测试推送失败：${res?.error || `HTTP ${res?.status_code ?? 'ERR'}`}`, `Test push failed: ${res?.error || `HTTP ${res?.status_code ?? 'ERR'}`}`),
-          res?.ok ? 'ok' : 'bad',
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        update({
-          webhookReceipt: { ok: false, status_code: null, error: msg, tested_at: Date.now() },
-        });
-        cn.toast(msg, 'bad');
-      } finally {
-        setTesting(false);
-      }
-    };
-
-    const resetDraft = () => {
-      update({
-        webhookDraft: buildWebhookDraft(status?.webhook),
-        webhookDirty: false,
-      });
-    };
-
-    const lastDel = wh.last_delivery;
-
-    return h('section', { className: 'panel' },
-      h('form', { onSubmit: saveWebhook },
-        h('div', { className: 'op-card-head' },
-          h('div', { className: 'op-card-titles' },
-            h('h2', null, t('Automation Webhook 反向唤醒配置', 'Automation Webhook reverse wake-up')),
-            h('p', null, t(
-              '会话结束、待答提问或 Swarm 需拍板时主动 POST 推送给本机或远端 Bot 网关（5 秒去重 + HMAC-SHA256 签名）。',
-              'Actively POST high-signal events to your bot gateway with 5s deduplication and HMAC-SHA256 signature verification.',
-            )),
-          ),
-          h('div', { className: 'op-switch-row' },
-            h('span', { className: 'op-switch-label' },
-              form.enabled ? t('已启用推送', 'Webhook enabled') : t('未启用', 'Disabled'),
-            ),
-            h('button', {
-              type: 'button',
-              role: 'switch',
-              className: 'op-switch',
-              'aria-checked': Boolean(form.enabled),
-              'aria-label': t('启用 Automation Webhook 推送', 'Enable Automation Webhook push'),
-              disabled: !status,
-              onClick: () => patchDraft({ enabled: !form.enabled }),
-            }, h('span', { className: 'op-switch-thumb', 'aria-hidden': 'true' })),
-          ),
-        ),
-
-        h('div', { className: 'op-card-body' },
-          // Webhook URL
-          h(ui.Field, {
-            label: t('Webhook 接收地址 (URL)', 'Webhook receiver URL'),
-            hint: t('例如本机 Grok Bot 监听端点 http://127.0.0.1:8788/hooks/crossnode', 'e.g. http://127.0.0.1:8788/hooks/crossnode'),
-          },
-            h('input', {
-              className: 'input mono',
-              type: 'url',
-              value: form.url,
-              disabled: !status,
-              autoComplete: 'off',
-              spellCheck: false,
-              placeholder: 'http://127.0.0.1:8788/hooks/crossnode',
-              onChange: (e) => patchDraft({ url: e.target.value }),
-            }),
-          ),
-
-          // 6 Event Toggles
-          h(ui.Field, {
-            group: true,
-            label: t('反向唤醒事件订阅（多选）', 'Subscribed wake-up events'),
-            hint: t('悬停卡片可查看事件标识键名', 'Hover an event card to inspect its payload event_kind key'),
-          },
-            h('div', { className: 'op-events-grid' },
-              WEBHOOK_EVENTS.map((ev) => {
-                const checked = form.events.includes(ev.id);
-                return h('button', {
-                  key: ev.id,
-                  type: 'button',
-                  className: 'op-event-item',
-                  'aria-pressed': checked,
-                  title: ev.id,
-                  disabled: !status,
-                  onClick: () => toggleEvent(ev.id),
-                },
-                  h('span', { className: 'op-event-check', 'aria-hidden': 'true' },
-                    h(cn.Icon, { name: 'check', size: 12 }),
-                  ),
-                  h('span', { className: 'op-event-text' },
-                    h('b', null, t(ev.zh, ev.en)),
-                    h('span', null, t(ev.descZh, ev.descEn)),
-                  ),
-                );
-              }),
-            ),
-          ),
-
-          // HMAC Secret & Custom Auth Header
-          h('div', { className: 'op-form-two' },
-            // HMAC Secret
-            h('div', { className: 'field' },
-              h('div', { className: 'op-field-head' },
-                h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ink-2)' } },
-                  t('HMAC 签名密钥', 'HMAC signing secret'),
-                ),
-                wh.has_secret
-                  ? h('span', {
-                      className: 'op-saved-tag',
-                      'data-clearing': form.clearSecret ? 'true' : undefined,
-                    },
-                      form.clearSecret
-                        ? t('保存后将清空', 'Will clear on save')
-                        : t('已保存密钥', 'Secret saved'),
-                    )
-                  : null,
-              ),
-              h('div', { className: 'op-secret-row' },
-                h('input', {
-                  className: 'input',
-                  type: 'password',
-                  value: form.secretInput,
-                  disabled: !status,
-                  autoComplete: 'new-password',
-                  placeholder:
-                    wh.has_secret && !form.clearSecret
-                      ? t('已保存密钥（留空保持不变）', 'Saved secret (leave blank to keep)')
-                      : t('填写后自动附加 X-Crossnode-Signature', 'Adds X-Crossnode-Signature: sha256=<hmac>'),
-                  onChange: (e) =>
-                    patchDraft({
-                      secretInput: e.target.value,
-                      clearSecret: e.target.value ? false : form.clearSecret,
-                    }),
-                }),
-                wh.has_secret
-                  ? h(ui.Button, {
-                      small: true,
-                      variant: form.clearSecret ? undefined : 'danger',
-                      icon: form.clearSecret ? 'undo' : 'trash',
-                      onClick: () =>
-                        patchDraft({
-                          clearSecret: !form.clearSecret,
-                          secretInput: '',
-                        }),
-                    }, form.clearSecret ? t('撤销清空', 'Keep') : t('清空密钥', 'Clear'))
-                  : null,
-              ),
-              h('span', { className: 'hint' },
-                t('请求头 X-Crossnode-Signature: sha256=<hmac>', 'Header X-Crossnode-Signature: sha256=<hmac>'),
-              ),
-            ),
-
-            // Custom Auth Header Name + Value
-            h('div', { className: 'field' },
-              h('div', { className: 'op-field-head' },
-                h('span', { style: { fontSize: '13px', fontWeight: 600, color: 'var(--ink-2)' } },
-                  t('自定义认证请求头', 'Custom auth header'),
-                ),
-                wh.has_auth_header_value
-                  ? h('span', {
-                      className: 'op-saved-tag',
-                      'data-clearing': form.clearAuthHeaderValue ? 'true' : undefined,
-                    },
-                      form.clearAuthHeaderValue
-                        ? t('保存后将清空', 'Will clear on save')
-                        : t('已保存认证值', 'Header value saved'),
-                    )
-                  : null,
-              ),
-              h('div', { className: 'op-secret-row' },
-                h('input', {
-                  className: 'input mono',
-                  style: { maxWidth: '150px' },
-                  type: 'text',
-                  value: form.authHeaderName,
-                  disabled: !status,
-                  autoComplete: 'off',
-                  spellCheck: false,
-                  placeholder: 'Authorization',
-                  'aria-label': t('自定义认证头名称', 'Custom auth header name'),
-                  onChange: (e) => patchDraft({ authHeaderName: e.target.value }),
-                }),
-                h('input', {
-                  className: 'input',
-                  type: 'password',
-                  value: form.authHeaderValueInput,
-                  disabled: !status,
-                  autoComplete: 'new-password',
-                  'aria-label': t('自定义认证头值', 'Custom auth header value'),
-                  placeholder:
-                    wh.has_auth_header_value && !form.clearAuthHeaderValue
-                      ? t('已保存认证值（留空保持不变）', 'Saved value (leave blank to keep)')
-                      : t('例如 Bearer <bot-token>', 'e.g. Bearer <bot-token>'),
-                  onChange: (e) =>
-                    patchDraft({
-                      authHeaderValueInput: e.target.value,
-                      clearAuthHeaderValue: e.target.value ? false : form.clearAuthHeaderValue,
-                    }),
-                }),
-                wh.has_auth_header_value
-                  ? h(ui.Button, {
-                      small: true,
-                      variant: form.clearAuthHeaderValue ? undefined : 'danger',
-                      icon: form.clearAuthHeaderValue ? 'undo' : 'trash',
-                      onClick: () =>
-                        patchDraft({
-                          clearAuthHeaderValue: !form.clearAuthHeaderValue,
-                          authHeaderValueInput: '',
-                        }),
-                    }, form.clearAuthHeaderValue ? t('撤销', 'Keep') : t('清空', 'Clear'))
-                  : null,
-              ),
-              h('span', { className: 'hint' },
-                t('留空则不附带额外认证请求头', 'Leave blank if receiver needs no custom auth header'),
-              ),
-            ),
-          ),
-
-          // Live Delivery / Test Push Receipt Strip (prefer whichever delivery happened more recently)
-          receipt || lastDel
-            ? h('div', { className: 'op-delivery-strip' },
-                receipt &&
-                (!lastDel?.sent_at ||
-                  !(Date.parse(lastDel.sent_at) > Number(receipt.tested_at ?? 0)))
-                  ? h(React.Fragment, null,
-                      h('div', { className: 'row', style: { flexWrap: 'wrap' } },
-                        h(ui.Pill, { tone: receipt.ok ? 'accepted' : 'bad' },
-                          receipt.ok
-                            ? `HTTP ${receipt.status_code ?? 200}`
-                            : receipt.status_code
-                              ? `HTTP ${receipt.status_code}`
-                              : t('投递失败', 'Push failed'),
-                        ),
-                        h('b', null, t('测试推送回执', 'Test push receipt')),
-                        receipt.error ? h('span', { style: { color: 'var(--brick)' } }, receipt.error) : null,
-                      ),
-                      h('span', { className: 'muted mono' }, formatClock(receipt.tested_at)),
-                    )
-                  : h(React.Fragment, null,
-                      h('div', { className: 'row', style: { flexWrap: 'wrap' } },
-                        h(ui.Pill, { tone: lastDel.ok ? 'accepted' : 'bad' },
-                          lastDel.ok
-                            ? `HTTP ${lastDel.status_code ?? 200}`
-                            : lastDel.status_code
-                              ? `HTTP ${lastDel.status_code}`
-                              : t('投递失败', 'Failed'),
-                        ),
-                        h('span', null, t('最近自动投递：', 'Last delivery: ')),
-                        h('code', { className: 'mono' }, lastDel.event_kind),
-                        lastDel.error ? h('span', { style: { color: 'var(--brick)' } }, lastDel.error) : null,
-                      ),
-                      h('span', { className: 'muted mono' }, formatDateTime(lastDel.sent_at)),
-                    ),
-              )
-            : null,
-
-          // Form Footer Bar
-          h('div', { className: 'op-webhook-bar' },
-            h('div', { className: 'op-webhook-bar-left' },
-              h(ui.Button, {
-                type: 'button',
-                icon: 'send',
-                busy: testing,
-                disabled: !status || (!wh.url && !form.url.trim()),
-                title: dirty
-                  ? t('将先保存当前表单修改，再向目标 Webhook URL 发送测试事件', 'Saves current edits first, then sends a live test payload to the Webhook URL')
-                  : t('立即向已保存的 Webhook URL 发送一条测试事件', 'Send a live test payload to the saved Webhook URL'),
-                onClick: testWebhook,
-              }, t('发送测试推送', 'Send test push')),
-              dirty
-                ? h('span', { className: 'muted', style: { fontSize: '12px' } },
-                    t('有未保存修改（后台刷新不会覆盖当前表单）', 'Unsaved edits (protected from background refresh)'),
-                  )
-                : null,
-            ),
-            h('div', { className: 'op-webhook-bar-right' },
-              dirty
-                ? h(ui.Button, {
-                    type: 'button',
-                    variant: 'quiet',
-                    onClick: resetDraft,
-                  }, t('放弃修改', 'Discard'))
-                : null,
-              h(ui.Button, {
-                type: 'submit',
-                variant: 'primary',
-                icon: 'check',
-                busy: saving,
-                disabled: !status || !dirty,
-              }, t('保存 Webhook 配置', 'Save Webhook')),
-            ),
-          ),
-        ),
-      ),
-    );
+    const test = () => act('test', async () => {
+      if (dirty) await save();
+      const result = await call('test_webhook');
+      if (result.ok) cn.toast(t('测试已送达', 'Test delivered'), 'ok');
+      else cn.toast(t(`测试没有送达：${result.error ?? `HTTP ${result.status_code}`}`, `Test not delivered: ${result.error ?? `HTTP ${result.status_code}`}`), 'bad');
+    });
+    const secret = ({ value, clear, stored, placeholder, label }) => h(Fragment, null,
+      h('input', {
+        className: 'input', type: 'password', autoComplete: 'new-password', 'aria-label': label, value: form[value],
+        placeholder: form[clear] ? t('保存后清除', 'Cleared when you save') : stored ? t('已保存，留空则不变', 'Saved. Leave empty to keep it') : placeholder,
+        onChange: (event) => edit({ [value]: event.target.value, [clear]: false }),
+      }),
+      stored ? h(ui.Button, { variant: 'quiet', onClick: () => edit({ [value]: '', [clear]: !form[clear] }) }, form[clear] ? t('撤销', 'Undo') : t('清除', 'Clear')) : null);
+    const guards = [saved.has_secret ? t('签名密钥', 'signing secret') : null, saved.has_auth_header_value ? t('认证头', 'auth header') : null].filter(Boolean);
+    const delivery = saved.last_delivery;
+    return h(Section, { title: 'Webhook' },
+      h('div', { className: 'op-line' },
+        h('p', null, t('会话结束、有提问或审批时，主动通知你的 Bot。', 'Tells your bot when a turn ends or something needs an answer.')),
+        h(Switch, { on: form.enabled, label: 'Webhook', disabled: !status || busy !== null, onClick: toggle })),
+      form.enabled ? h('form', { className: 'op-form', onSubmit: (event) => { event.preventDefault(); void act('save', save); } },
+        h(ui.Field, { label: t('接收地址', 'Address') }, h('input', {
+          className: 'input', type: 'url', required: true, autoComplete: 'off', spellCheck: false, value: form.url,
+          placeholder: 'http://127.0.0.1:8788/hooks/crossnode', onChange: (event) => edit({ url: event.target.value }),
+        })),
+        h(ui.Field, { group: true, label: t('什么时候通知', 'Notify when') }, h('div', { className: 'op-events' }, EVENTS.map(([id]) => h('label', { key: id, className: 'check', title: id },
+          h('input', { type: 'checkbox', checked: form.events.includes(id),
+            onChange: (event) => edit({ events: EVENT_IDS.filter((other) => (other === id ? event.target.checked : form.events.includes(other))) }) }),
+          eventName(id))))),
+        h(Fold, { title: t('签名和认证', 'Signature and auth'), value: guards.length ? t(`已设${guards.join('、')}`, `${guards.join(', ')} set`) : t('未设置', 'Not set') },
+          h(ui.Field, { group: true, label: t('签名密钥', 'Signing secret'), hint: t('用来生成 X-Crossnode-Signature 请求头', 'Used for the X-Crossnode-Signature header') },
+            h('div', { className: 'op-inputs' }, secret({ value: 'secret', clear: 'clearSecret', stored: saved.has_secret, placeholder: t('可选', 'Optional'), label: t('签名密钥', 'Signing secret') }))),
+          h(ui.Field, { group: true, label: t('认证请求头', 'Auth header') }, h('div', { className: 'op-inputs' },
+            h('input', { className: 'input op-header', autoComplete: 'off', spellCheck: false, 'aria-label': t('请求头名称', 'Header name'), value: form.headerName,
+              placeholder: 'Authorization', onChange: (event) => edit({ headerName: event.target.value }) }),
+            secret({ value: 'headerValue', clear: 'clearHeader', stored: saved.has_auth_header_value, placeholder: 'Bearer …', label: t('请求头的值', 'Header value') })))),
+        h('div', { className: 'op-line' },
+          h('p', { title: delivery ? stamp(delivery.sent_at) : undefined }, delivery ? h(Fragment, null,
+            [t('最近一次', 'Last'), eventName(delivery.event_kind), ago(delivery.sent_at), ''].join(' · '),
+            delivery.ok ? t('已送达', 'delivered') : h('em', null, delivery.error || `HTTP ${delivery.status_code}`)) : null),
+          dirty ? h(ui.Button, { small: true, variant: 'quiet', onClick: () => update({ draft: draftOf(saved), dirty: false }) }, t('放弃', 'Discard')) : null,
+          h(ui.Button, { small: true, busy: busy === 'test', disabled: !form.url.trim() || busy !== null, onClick: test }, dirty ? t('保存并测试', 'Save and test') : t('测试', 'Test')),
+          dirty ? h(ui.Button, { small: true, type: 'submit', variant: 'primary', busy: busy === 'save', disabled: busy !== null }, t('保存', 'Save')) : null)) : null);
   }
 
-  /* ---------- Console Section D: Bridge Token Management ---------- */
-
-  function TokensSection({ status, rotatedToken, issuedToken }) {
-    const [newName, setNewName] = useState('');
-    const [rotating, setRotating] = useState(false);
-    const [creating, setCreating] = useState(false);
-    const [revokingId, setRevokingId] = useState(null);
-
-    const rotateLocal = async () => {
-      setRotating(true);
-      try {
-        const res = await cn.host('rotate_local_token', {});
-        if (res?.status) applyStatus(res.status, false);
-        update({ rotatedToken: res?.token ?? null });
-        cn.toast(
-          t('本机默认令牌已轮换，发现凭据文件已同步更新', 'Local default token rotated and credentials file updated'),
-          'ok',
-        );
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setRotating(false);
-      }
-    };
-
-    const createNamed = async (event) => {
+  function Tokens() {
+    const { status, plain } = useOperator();
+    const [name, setName] = useState('');
+    const [busy, act] = useAction();
+    const [copied, copy] = useCopy();
+    const tokens = status?.tokens ?? [];
+    const local = tokens.find((token) => token.is_default_local);
+    const reveal = (id, token) => update({ plain: { ...state.plain, [id]: token } });
+    const hide = (id) => { const { [id]: gone, ...rest } = state.plain; update({ plain: rest }); };
+    const replace = () => act('local', async () => {
+      const result = await call('rotate_local_token');
+      if (result.token) reveal(result.status.default_token.id, result.token);
+    });
+    const create = (event) => {
       event.preventDefault();
-      const trimmed = newName.trim();
-      if (!trimmed) return;
-      setCreating(true);
-      try {
-        const res = await cn.host('create_token', { name: trimmed });
-        if (res?.status) applyStatus(res.status, false);
-        update({
-          issuedToken: res?.token
-            ? { id: res.id, name: res.name || trimmed, prefix: res.prefix, token: res.token }
-            : null,
-        });
-        setNewName('');
-        cn.toast(t(`已签发命名令牌「${trimmed}」`, `Issued token "${trimmed}"`), 'ok');
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setCreating(false);
-      }
+      void act('create', async () => {
+        const result = await call('create_token', { name: name.trim() });
+        reveal(result.id, result.token);
+        setName('');
+      });
     };
-
-    const revokeToken = async (token) => {
-      setRevokingId(token.id);
-      try {
-        const nextStatus = await cn.host('revoke_token', { id: token.id });
-        applyStatus(nextStatus, false);
-        cn.toast(t(`已吊销令牌「${token.name}」`, `Revoked token "${token.name}"`), 'ok');
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setRevokingId(null);
-      }
-    };
-
-    const allTokens = status?.tokens ?? [];
-    const activeTokens = allTokens.filter((tok) => !tok.revoked_at);
-    const revokedTokens = allTokens.filter((tok) => tok.revoked_at);
-
-    return h('section', { className: 'panel' },
-      h('div', { className: 'op-card-head' },
-        h('div', { className: 'op-card-titles' },
-          h('h2', null, t('桥接令牌管理', 'Bridge token management')),
-          h('p', null, t(
-            '所有令牌仅以 SHA-256 哈希落盘并使用常数时间比对；可随时轮换本机发现令牌，或为外部进程签发可独立吊销的命名令牌。',
-            'Tokens are stored hashed (SHA-256, timing-safe verified). Rotate the local auto-discovery token or issue revocable named tokens.',
-          )),
-        ),
-        h(ui.Button, {
-          icon: 'refresh',
-          busy: rotating,
-          disabled: !status,
-          onClick: rotateLocal,
-        }, t('轮换本机默认令牌', 'Rotate local token')),
-      ),
-
-      h('div', { className: 'op-card-body' },
-        // One-time banner after rotating default local token
-        rotatedToken
-          ? h('div', { className: 'op-token-banner', role: 'status' },
-              h('div', { className: 'op-token-banner-head' },
-                h('span', null,
-                  t(
-                    '本机默认令牌已轮换（stdio MCP 与 cn CLI 会自动从凭据文件无感自愈，静态 HTTP 客户端请更新）：',
-                    'New local default token (stdio MCP & cn CLI auto-heal; update any static HTTP Bearer headers):',
-                  ),
-                ),
-                h(ui.Button, {
-                  small: true,
-                  variant: 'quiet',
-                  icon: 'close',
-                  iconOnly: true,
-                  onClick: () => update({ rotatedToken: null }),
-                }, t('关闭', 'Dismiss')),
-              ),
-              h('div', { className: 'op-token-secret-box' },
-                h('code', null, rotatedToken),
-                h(ui.Button, {
-                  small: true,
-                  variant: 'primary',
-                  icon: 'copy',
-                  onClick: () => copyText(rotatedToken, t('已复制新本机令牌', 'Copied rotated local token')),
-                }, t('复制明文', 'Copy token')),
-              ),
-            )
-          : null,
-
-        // Issue named token form
-        h('form', { className: 'op-issue-form', onSubmit: createNamed },
-          h('input', {
-            className: 'input',
-            value: newName,
-            disabled: !status || creating,
-            autoComplete: 'off',
-            placeholder: t('输入命名令牌用途，例如：Grok Bot 手机桥接守护进程', 'Token label, e.g. Grok Bot mobile bridge daemon'),
-            'aria-label': t('新命名令牌名称', 'New token name'),
-            onChange: (e) => setNewName(e.target.value),
-          }),
-          h(ui.Button, {
-            type: 'submit',
-            variant: 'primary',
-            icon: 'key',
-            busy: creating,
-            disabled: !status || !newName.trim(),
-          }, t('签发命名令牌', 'Issue token')),
-        ),
-
-        // One-time plaintext banner for newly issued named token
-        issuedToken
-          ? h('div', { className: 'op-token-banner', role: 'status' },
-              h('div', { className: 'op-token-banner-head' },
-                h('span', null,
-                  t(
-                    `令牌「${issuedToken.name}」已签发 — 明文仅本次显示，关闭后不可恢复：`,
-                    `Token "${issuedToken.name}" issued — copy now; plaintext will not be shown again:`,
-                  ),
-                ),
-                h(ui.Button, {
-                  small: true,
-                  variant: 'quiet',
-                  icon: 'close',
-                  iconOnly: true,
-                  onClick: () => update({ issuedToken: null }),
-                }, t('我已保存', 'Dismiss')),
-              ),
-              h('div', { className: 'op-token-secret-box' },
-                h('code', null, issuedToken.token),
-                h(ui.Button, {
-                  small: true,
-                  variant: 'primary',
-                  icon: 'copy',
-                  onClick: () => copyText(issuedToken.token, t('已复制命名令牌明文', 'Copied token plaintext')),
-                }, t('复制令牌', 'Copy token')),
-              ),
-            )
-          : null,
-
-        // Token List
-        activeTokens.length || revokedTokens.length
-          ? h('ul', { className: 'op-token-list' },
-              [...activeTokens, ...revokedTokens].map((tok) => {
-                const revoked = Boolean(tok.revoked_at);
-                return h('li', {
-                  key: tok.id,
-                  className: 'op-token-row',
-                  'data-revoked': revoked ? 'true' : undefined,
-                },
-                  h('div', { className: 'op-token-main' },
-                    h('div', { className: 'op-token-title' },
-                      h('b', null, tok.name || (tok.is_default_local ? t('本机默认令牌', 'Default local token') : tok.id)),
-                      h('span', { className: 'tag mono' }, `${tok.prefix}…`),
-                      tok.is_default_local
-                        ? h(ui.Pill, { tone: 'accepted' }, t('本机自动发现', 'Auto-discovery'))
-                        : revoked
-                          ? h(ui.Pill, { tone: 'muted' }, t('已吊销', 'Revoked'))
-                          : h(ui.Pill, { tone: 'ended' }, t('有效', 'Active')),
-                    ),
-                    h('div', { className: 'op-token-meta' },
-                      h('span', null, `${t('创建于', 'Created')} ${formatDateTime(tok.created_at)}`),
-                      h('span', null,
-                        tok.last_used_at
-                          ? `${t('最近使用', 'Last used')} ${formatRelative(tok.last_used_at)}`
-                          : t('尚未使用', 'Never used'),
-                      ),
-                      revoked ? h('span', null, `${t('吊销于', 'Revoked')} ${formatDateTime(tok.revoked_at)}`) : null,
-                    ),
-                  ),
-                  !tok.is_default_local && !revoked
-                    ? h(ui.Button, {
-                        small: true,
-                        variant: 'danger',
-                        busy: revokingId === tok.id,
-                        onClick: () => revokeToken(tok),
-                      }, t('吊销', 'Revoke'))
-                    : null,
-                );
-              }),
-            )
-          : h('div', { className: 'op-ledger-empty' }, t('正在读取令牌列表…', 'Loading tokens…')),
-      ),
-    );
+    return h(Section, { title: t('令牌', 'Tokens') },
+      h('ul', { className: 'op-tokens' },
+        status && !local ? h('li', null, h('div', { className: 'op-line' }, h('p', null, t('没有可用的本机令牌', 'There is no local token')),
+          h(ui.Button, { small: true, variant: 'quiet', busy: busy === 'local', onClick: replace }, t('生成', 'Create')))) : null,
+        tokens.map((token) => h('li', { key: token.id },
+          h('div', { className: 'op-line' },
+            h('p', null, h('b', null, token === local ? t('本机', 'This computer') : token.name), h('span', { className: 'mono' }, `${token.prefix}…`)),
+            h('small', { title: t(`创建于 ${stamp(token.created_at)}`, `Created ${stamp(token.created_at)}`) },
+              token.last_used_at ? t(`${ago(token.last_used_at)}用过`, `used ${ago(token.last_used_at)}`) : t('没用过', 'never used')),
+            token === local
+              ? h(ui.Button, { small: true, variant: 'quiet', busy: busy === 'local', disabled: busy !== null, onClick: replace,
+                title: t('stdio MCP 和命令行会自动换用新令牌，HTTP MCP 要重新复制配置', 'stdio MCP and the CLI pick up the new token. HTTP MCP needs its config copied again') }, t('更换', 'Replace'))
+              : h(ui.Button, { small: true, variant: 'quiet', busy: busy === token.id, disabled: busy !== null, onClick: () => act(token.id, () => call('revoke_token', { id: token.id })) }, t('吊销', 'Revoke'))),
+          plain[token.id] ? h('div', { className: 'op-plain', role: 'status' },
+            h('code', null, plain[token.id]),
+            h('div', { className: 'op-line' },
+              h('p', null, token === local ? t('HTTP MCP 的配置要换成这个令牌。', 'HTTP MCP configs need this token.') : t('只显示这一次，请先复制。', 'Shown only once. Copy it now.')),
+              h(ui.Button, { small: true, variant: 'quiet', onClick: () => hide(token.id) }, t('隐藏', 'Hide')),
+              h(ui.Button, { small: true, icon: copied === token.id ? 'check' : 'copy', onClick: () => copy(token.id, () => plain[token.id]) }, t('复制', 'Copy')))) : null))),
+      h('form', { className: 'op-inputs', onSubmit: create },
+        h('input', { className: 'input', value: name, disabled: !status, autoComplete: 'off', 'aria-label': t('新令牌的名称', 'Name of the new token'),
+          placeholder: t('给另一个 Bot 单独发一个令牌，先起个名字', 'Name a separate token for another bot'), onChange: (event) => setName(event.target.value) }),
+        h(ui.Button, { type: 'submit', busy: busy === 'create', disabled: !name.trim() || busy !== null }, t('新建', 'Create'))));
   }
 
-  /* ---------- Console Section E: Activity Ledger ---------- */
-
-  function ActivityLedgerSection({ status, loading }) {
-    const [clearing, setClearing] = useState(false);
+  const SHORT = 8;
+  function History() {
+    const { status } = useOperator();
+    const [all, setAll] = useState(false);
+    const [busy, act] = useAction();
     const entries = status?.recent_activity ?? [];
-    const stats = status?.stats ?? { total_requests: 0, total_writes: 0 };
-
-    const clearLedger = async () => {
-      setClearing(true);
-      try {
-        const nextStatus = await cn.host('clear_activity', {});
-        applyStatus(nextStatus, false);
-        cn.toast(t('代操作写流水账本已清空', 'Activity ledger cleared'), 'ok');
-      } catch (err) {
-        cn.toast(err instanceof Error ? err.message : String(err), 'bad');
-      } finally {
-        setClearing(false);
-      }
-    };
-
-    return h('section', { className: 'panel' },
-      h('div', { className: 'op-card-head' },
-        h('div', { className: 'op-card-titles' },
-          h('h2', null, t('代操作写流水账本', 'Operator write activity ledger')),
-          h('p', null, t(
-            `记录最近 200 条通过外部令牌执行的变更与驾驶动作（累计代写 ${stats.total_writes ?? 0} 次，总请求 ${stats.total_requests ?? 0} 次）。`,
-            `ring-buffered audit log of the latest 200 state-changing actions (${stats.total_writes ?? 0} writes, ${stats.total_requests ?? 0} total requests).`,
-          )),
-        ),
-        h('div', { className: 'op-head-controls' },
-          h(ui.Button, {
-            small: true,
-            variant: 'quiet',
-            icon: 'refresh',
-            busy: loading,
-            onClick: () => refreshStatus(false),
-          }, t('刷新', 'Refresh')),
-          h(ui.Button, {
-            small: true,
-            variant: 'danger',
-            icon: 'trash',
-            busy: clearing,
-            disabled: !entries.length,
-            onClick: clearLedger,
-          }, t('清空账本', 'Clear ledger')),
-        ),
-      ),
-
-      h('div', { className: 'op-card-body' },
-        entries.length
-          ? h('ul', { className: 'op-ledger-list' },
-              entries.map((entry) => {
-                const chan = String(entry.channel || 'RPC').toUpperCase();
-                return h('li', { key: entry.id, className: 'op-ledger-row' },
-                  h('span', { className: 'op-ledger-time', title: formatDateTime(entry.timestamp) },
-                    formatClock(entry.timestamp),
-                  ),
-                  h('span', { className: 'op-chan-tag', 'data-chan': chan }, chan),
-                  h('span', { className: 'op-ledger-token', title: entry.token_name || entry.token_id || '' },
-                    entry.token_name || t('默认令牌', 'Default'),
-                  ),
-                  h('div', { className: 'op-ledger-detail' },
-                    h('span', { className: 'op-ledger-method' }, entry.method),
-                    entry.summary ? h('span', { className: 'op-ledger-summary' }, entry.summary) : null,
-                  ),
-                  h(ui.Pill, { tone: entry.ok ? 'accepted' : 'bad' },
-                    entry.ok ? t('成功', 'OK') : entry.error_code || t('拒绝', 'Error'),
-                  ),
-                );
-              }),
-            )
-          : h('div', { className: 'op-ledger-empty' },
-              t(
-                '尚无外部代写操作流水。外部智能体的只读查询（如巡检总览、读取对话、查询额度）不会在此产生噪音。',
-                'No external write operations recorded yet. Read-only inspections do not clutter the write ledger.',
-              ),
-            ),
-      ),
-    );
+    return h(Section, { title: t('记录', 'Log') },
+      h('div', { className: 'op-line' },
+        h('p', null, entries.length ? t('外部做过的修改，最多保留 200 条。', 'Changes made from outside, the latest 200.') : t('还没有外部修改。只读查询不会记在这里。', 'No changes from outside yet. Read-only queries are not listed.')),
+        entries.length ? h(ui.Button, { small: true, variant: 'quiet', busy: busy === 'clear', onClick: () => act('clear', () => call('clear_activity')) }, t('清空', 'Clear')) : null),
+      entries.length ? h(Log, { entries: all ? entries : entries.slice(0, SHORT), page: true, local: status.default_token?.name }) : null,
+      entries.length > SHORT ? h(ui.Button, { small: true, variant: 'quiet', className: 'op-all', onClick: () => setAll(!all) },
+        all ? t('收起', 'Show fewer') : t(`显示全部 ${entries.length} 条`, `Show all ${entries.length}`)) : null);
   }
 
-  /* ---------- Full Sidebar Console Page ---------- */
-
-  function ConsolePage() {
-    const {
-      status,
-      loading,
-      toggling,
-      error,
-      rotatedToken,
-      issuedToken,
-      webhookReceipt,
-      webhookDraft,
-      webhookDirty,
-    } = useOperator();
-
-    useEffect(() => {
-      void refreshStatus(Boolean(status));
-    }, []);
-
-    const circuit = deriveCircuitState(status);
-    const pill = statusPillProps(circuit);
-
-    return h('div', { className: 'page op-console-page' },
-      h('header', { className: 'page-head' },
-        h('div', { className: 'titles' },
-          h('h1', { className: 'h1' }, t('外部接管', 'Operator bridge')),
-          h('p', { className: 'lede' },
-            t(
-              '向本机 127.0.0.1 开启受 Bearer 鉴权保护的全权驾驶桥接面，让 Grok Bot 等外部智能体通过 MCP、CLI 与反向 Webhook 替你操控 Crossnode。',
-              'Expose a Bearer-authenticated 127.0.0.1 control bridge so Grok Bot and local automation agents can drive Crossnode via MCP, CLI, and reverse Webhooks.',
-            ),
-          ),
-        ),
-        h('div', { className: 'op-head-controls' },
-          h(ui.Pill, { tone: pill.tone, large: true }, pill.label),
-          h(ui.Button, {
-            variant: 'quiet',
-            icon: 'refresh',
-            busy: loading,
-            onClick: () => refreshStatus(false),
-          }, t('刷新状态', 'Refresh')),
-        ),
-      ),
-
-      h('div', { className: 'op-console-stack' },
-        error && !status
-          ? h(ui.Notice, {
-              tone: 'bad',
-              title: t('无法连接外部接管插件后台', 'Cannot reach operator plugin host'),
-              detail: error,
-              action: h(ui.Button, { small: true, onClick: () => refreshStatus(false) }, t('重试', 'Retry')),
-            })
-          : null,
-
-        h(MasterEndpointSection, { status, toggling }),
-        h(IntegrationKitSection, { status }),
-        h(WebhookSection, {
-          status,
-          draft: webhookDraft,
-          dirty: webhookDirty,
-          receipt: webhookReceipt,
-        }),
-        h(TokensSection, { status, rotatedToken, issuedToken }),
-        h(ActivityLedgerSection, { status, loading }),
-      ),
-    );
+  function Page() {
+    useLive();
+    return h('div', { className: 'page op-page' },
+      h('header', { className: 'page-head' }, h('div', { className: 'titles' },
+        h('h1', { className: 'h1' }, t('外部接管', 'Operator bridge')),
+        h('p', { className: 'lede' }, t('让本机的 Grok Bot 等智能体通过 MCP 或命令行操作 Crossnode。', 'Lets Grok Bot and other agents on this computer drive Crossnode over MCP or the command line.')))),
+      h('div', { className: 'op-body' }, h(Bridge, { page: true }), h(Connect), h(Webhook), h(Tokens), h(History)));
   }
 
-  /* ---------- Register Titlebar Popover & Sidebar Page ---------- */
-
-  cn.addTitlebarItem({
-    id: 'main',
-    title: t('外部接管', 'Operator bridge'),
-    icon: 'share',
-    width: 468,
-    render: Popover,
-  });
-
-  cn.addPage({
-    id: 'console',
-    title: t('外部接管', 'Operator bridge'),
-    icon: 'share',
-    render: ConsolePage,
-  });
+  cn.addTitlebarItem({ id: 'main', title: t('外部接管', 'Operator bridge'), icon: 'share', width: 340, render: Popover });
+  cn.addPage({ id: 'console', title: t('外部接管', 'Operator bridge'), icon: 'share', render: Page });
 }

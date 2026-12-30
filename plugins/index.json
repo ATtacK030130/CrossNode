@@ -7,8 +7,8 @@
     {
       "id": "operator",
       "name": "外部接管",
-      "version": "1.0.0",
-      "description": "在顶栏与侧栏开启本机 127.0.0.1 全权桥接台，让 Grok Bot 等外部智能体通过 MCP、CLI 与 Webhook 替你驾驶 Crossnode 的全部功能，随时一键暂停。",
+      "version": "1.1.0",
+      "description": "让本机的 Grok Bot 等智能体通过 MCP 或命令行操作 Crossnode，有事用 Webhook 通知它们。只监听 127.0.0.1，一个开关随时暂停。",
       "author": "ATtacK030130",
       "homepage": "https://github.com/ATtacK030130/CrossNode/tree/main/plugins/operator",
       "icon": "share",

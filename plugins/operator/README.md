@@ -13,8 +13,8 @@ plugins/operator/
   plugin.json       插件清单与市场元数据
   PREVIEW.md        插件市场用户详情页介绍
   README.md         架构与接口契约说明（本文件）
-  client.js         顶栏信号桥接闸刀浮层 + 侧栏完整接管总控台（React / cn.h）
-  client.css        界面样式（自适应深浅主题与双浅色调色板）
+  client.js         顶栏浮层（开关、复制配置、最近操作）+ 侧栏页面（接入、Webhook、令牌、记录）
+  client.css        界面样式，颜色全部取自宿主主题变量
   host.mjs          Node 24 后台服务（127.0.0.1 HTTP 网关、令牌哈希库、自动发现与 Webhook）
   mcp-stdio.mjs     预打包单文件 stdio MCP Server（零 npm install，含自愈重连客户端）
   cn.mjs            零第三方依赖命令行控制入口
@@ -26,7 +26,7 @@ plugins/operator/
 
 ## 2. 本机 `127.0.0.1` HTTP 桥接端点
 
-插件启用且总闸闭合（`enabled: true`）时，仅在 `127.0.0.1` 上监听首选端口，所有接口均要求 `Authorization: Bearer <token>`（`timingSafeEqual` 校验 SHA-256 令牌摘要）；当总闸断开（`enabled: false`）时统一返回 `403 OPERATOR_PAUSED`：
+插件启用且开关打开（`enabled: true`）时，仅在 `127.0.0.1` 上监听首选端口，所有接口均要求 `Authorization: Bearer <token>`（`timingSafeEqual` 校验 SHA-256 令牌摘要）；开关关闭（`enabled: false`）时统一返回 `403 OPERATOR_PAUSED`：
 
 | 端点 | 说明 |
 | --- | --- |
@@ -49,7 +49,7 @@ plugins/operator/
 
 ## 4. 前后端通信契约（`cn.host` / `cn.onHost`）
 
-`client.js` 通过 `cn.host(method, params)` 与 `host.mjs` 交互，并订阅 `cn.onHost('updated', ...)` 实时同步状态：
+`client.js` 通过 `cn.host(method, params)` 与 `host.mjs` 交互，并订阅 `cn.onHost('updated', ...)` 实时同步状态。浮层和页面共用一份状态，打开时读取一次，之后每 30 秒刷新，所以界面上没有手动刷新按钮：
 
 - `status`: `{} -> OperatorPluginStatus`
 - `set_enabled`: `{ enabled: boolean } -> OperatorPluginStatus`
