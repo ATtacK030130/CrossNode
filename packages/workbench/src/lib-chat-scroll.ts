@@ -130,7 +130,20 @@ export function resolveChatWheel(
   metrics: ChatScrollMetrics,
   event: { deltaY: number; deltaX?: number; ctrlKey: boolean; metaKey: boolean; shiftKey?: boolean },
   stayAtBottom: boolean,
+  /** The last position seen; omit when unknown. */
+  lastScrollTop?: number,
 ): boolean {
+  // macOS WKWebView can scroll up before the wheel event arrives. Notice it even on a zero or
+  // sideways frame, or the next scroll event misses the move and snaps back to the bottom.
+  // Shrinking content also lowers scrollTop, but leaves the reader at the bottom.
+  if (
+    lastScrollTop !== undefined &&
+    event.deltaY <= 0 &&
+    metrics.scrollTop < lastScrollTop - 0.5 &&
+    metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight > CHAT_SCROLL_BOTTOM_EPSILON
+  ) {
+    return false;
+  }
   if (
     event.ctrlKey ||
     event.metaKey ||

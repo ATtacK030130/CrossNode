@@ -177,6 +177,20 @@ test('an upward trackpad swipe that drifts sideways still detaches', () => {
   );
 });
 
+test('a wheel frame without vertical movement detaches when the view already moved up', () => {
+  const metrics = { scrollTop: 1180, scrollHeight: 2000, clientHeight: 800 };
+  const still = { deltaY: 0, deltaX: 0, ctrlKey: false, metaKey: false };
+  const sideways = { deltaY: -2, deltaX: 30, ctrlKey: false, metaKey: false };
+  assert.equal(resolveChatWheel(metrics, still, true, 1200), false);
+  assert.equal(resolveChatWheel(metrics, sideways, true, 1200), false);
+  // The view has not moved.
+  assert.equal(resolveChatWheel(metrics, sideways, true, 1180), true);
+  // Content shrank and the browser clamped scrollTop: the reader is still at the bottom.
+  const shrunk = { scrollTop: 1100, scrollHeight: 1900, clientHeight: 800 };
+  assert.equal(resolveChatWheel(shrunk, sideways, true, 1200), true);
+  assert.equal(resolveChatWheel(shrunk, still, true, 1200), true);
+});
+
 test('offscreen turns are skipped only where the browser supports scroll anchoring outside WebKit', () => {
   const css = fs.readFileSync(
     new URL('../packages/workbench/src/styles-chat.css', import.meta.url),

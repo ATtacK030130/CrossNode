@@ -4382,17 +4382,9 @@ export function ConversationDetail({
           const log = event.currentTarget;
           clearAutoScrolling();
           clearProgrammaticPin();
-          // On macOS WKWebView, the scrolling thread can move scrollTop upward before JS onWheel
-          // arrives; detach before updating lastScrollTop so a zero/sideways wheel frame cannot
-          // make the next onScroll miss movedUp and snap back to the bottom.
-          const compositorMovedUp = log.scrollTop < lastScrollTop.current - 0.5;
+          const nextStay = resolveChatWheel(log, event, stayAtBottom.current, lastScrollTop.current);
           lastScrollTop.current = log.scrollTop;
           lastScrollDistance.current = log.scrollHeight - log.scrollTop - log.clientHeight;
-          const nextStay = resolveChatWheel(
-            log,
-            event,
-            compositorMovedUp && event.deltaY <= 0 ? false : stayAtBottom.current,
-          );
           setStayAtBottom(nextStay);
           if (nextStay) {
             setJumpVisible(false);
