@@ -21,9 +21,9 @@ function recordWindowOpen() {
   }));
 }
 
-test('the macOS shell injects the external link bridge and still refuses other origins', async () => {
+test('the POSIX WebKit shell injects the external link bridge on macOS and Linux while still refusing other origins', async () => {
   const native = await readFile(new URL('../native/desktop/src/macos_main.rs', import.meta.url), 'utf8');
-  assert.match(native, /initialization_script\(if cfg!\(target_os = "macos"\) \{\s*include_str!\("\.\.\/external-link-bridge\.js"\)/);
+  assert.match(native, /\.initialization_script\(include_str!\("\.\.\/external-link-bridge\.js"\)\)/);
   assert.match(native, /Some\(origin\) => url\.origin\(\)\.ascii_serialization\(\) == \*origin,/);
 });
 
@@ -53,6 +53,7 @@ test('external new-window links go through window.open; everything else is left 
   const frame = '<a id=framed target=_blank href=https://example.com/framed>framed</a>';
   const html = `<!doctype html><meta charset="utf-8"><div id="root"></div>
     <a id="web" target="_blank" href="https://example.com/a?b=1"><span id="nested">web</span></a>
+    <a id="upper" target="_BLANK" href="https://example.com/upper">upper</a>
     <a id="mail" target="_blank" href="mailto:someone@example.com">mail</a>
     <a id="port" target="_blank" href="http://127.0.0.1:1/">another local port</a>
     <a id="same" target="_blank" href="/attachment">same origin</a>
@@ -76,7 +77,7 @@ test('external new-window links go through window.open; everything else is left 
   await page.goto('http://127.0.0.1:' + (server.address() as { port: number }).port);
   await page.locator('#reply a').waitFor();
   /** Clicks and reports the addresses opened and whether the page's default was cancelled before our recorder. */
-  const click = async (selector: string, options: { button?: 'middle'; modifiers?: ('Control')[] } = {}, frame: Page | Frame = page) => {
+  const click = async (selector: string, options: { button?: 'middle'; modifiers?: ('Control' | 'Alt')[] } = {}, frame: Page | Frame = page) => {
     await frame.evaluate(() => { (window as any).__opened.length = 0; (window as any).__taken = null; });
     await frame.locator(selector).click(options);
     return frame.evaluate(() => ({ opened: (window as any).__opened, taken: (window as any).__taken }));
@@ -85,6 +86,8 @@ test('external new-window links go through window.open; everything else is left 
   const ignored = { opened: [], taken: false };
 
   assert.deepEqual(await click('#web'), opened('https://example.com/a?b=1'));
+  assert.deepEqual(await click('#upper'), opened('https://example.com/upper'), 'case-insensitive _BLANK target');
+  assert.deepEqual(await click('#web', { modifiers: ['Alt'] }), ignored, 'Option/Alt-click download gesture left alone');
   assert.deepEqual(await click('#nested'), opened('https://example.com/a?b=1'), 'an element inside the link');
   assert.deepEqual(await click('#mail'), opened('mailto:someone@example.com'));
   assert.deepEqual(await click('#port'), opened('http://127.0.0.1:1/'), 'another local origin');

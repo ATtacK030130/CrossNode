@@ -22,6 +22,7 @@ export interface ToolScope {
   swarm_role?: SwarmToolRole;
   swarm_depth?: number | null;
   memory_enabled?: boolean;
+  public_web_read?: boolean;
 }
 
 const RUNTIME_CONTROL_TOOLS = new Set<string>([
@@ -75,6 +76,11 @@ const BROWSER_MUTATION_TOOLS = new Set<string>([
   'browser_batch',
   'browser_eval',
   'browser_emulate',
+]);
+
+const WORKER_PUBLIC_WEB_READ_MUTATION_TOOLS = new Set<string>([
+  'browser_open',
+  'browser_navigate',
 ]);
 
 const SKILL_MUTATION_TOOLS = new Set<string>(['skills_install', 'skills_install_cancel']);
@@ -155,6 +161,8 @@ export function parseToolScope(value: unknown): ToolScope | null {
         : null;
   const memoryEnabled: boolean | undefined =
     typeof record.memory_enabled === 'boolean' ? record.memory_enabled : undefined;
+  const publicWebRead: boolean | undefined =
+    typeof record.public_web_read === 'boolean' ? record.public_web_read : undefined;
   return {
     version: 1,
     permission_mode: permissionMode,
@@ -170,6 +178,7 @@ export function parseToolScope(value: unknown): ToolScope | null {
     ...(swarmRole !== undefined ? { swarm_role: swarmRole } : {}),
     ...(swarmDepth !== undefined ? { swarm_depth: swarmDepth } : {}),
     ...(memoryEnabled !== undefined ? { memory_enabled: memoryEnabled } : {}),
+    ...(publicWebRead !== undefined ? { public_web_read: publicWebRead } : {}),
   };
 }
 
@@ -198,8 +207,12 @@ export function filterAgentToolNames(
       return canRunCommands || canStartProfile || scope.modes.includes('execute');
     }
 
-    if (BROWSER_READ_TOOLS.has(name)) return swarmRole !== 'worker';
-    if (BROWSER_MUTATION_TOOLS.has(name)) return canExecute && swarmRole !== 'worker';
+    const workerPublicWebRead = swarmRole === 'worker' && scope.public_web_read === true;
+    if (BROWSER_READ_TOOLS.has(name)) return swarmRole !== 'worker' || workerPublicWebRead;
+    if (BROWSER_MUTATION_TOOLS.has(name)) {
+      if (workerPublicWebRead) return WORKER_PUBLIC_WEB_READ_MUTATION_TOOLS.has(name);
+      return canExecute && swarmRole !== 'worker';
+    }
     if (name === 'visual_capture') return scope.has_visual_origins;
     if (name === 'artifacts_read') return scope.has_artifacts;
     if (name === 'artifacts_save') return canEdit && scope.has_artifacts;

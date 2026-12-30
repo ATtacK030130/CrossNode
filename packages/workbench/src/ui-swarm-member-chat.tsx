@@ -12,7 +12,7 @@ import { extractLiveTextDelta } from './lib-live-stream.ts';
 import { buildSteps, type StepEvent } from './lib-steps.ts';
 import { toast, useEventCallback } from './lib-store.ts';
 import { isCoordinatorCalmStandby } from './lib-swarm-core.ts';
-import type { SwarmBoardMessage, SwarmMember, SwarmSnapshot } from './lib-swarm.ts';
+import { formatSwarmAccessScope, type SwarmBoardMessage, type SwarmMember, type SwarmSnapshot } from './lib-swarm.ts';
 import { MessageAttachments, PendingAttachments, useChatAttachments } from './ui-chat-attachments.tsx';
 import { Icon } from './ui-icons.tsx';
 import { Button, ErrorNote, Loading, useAction } from './ui-kit.tsx';
@@ -621,6 +621,13 @@ export function SwarmMemberChatDrawer({
           <p className="swarm-member-facts">
             {[memberChatProviderLabel(member.provider), modelEffort].filter(Boolean).join(' · ')}
             {member.workspace_mode === 'worktree' ? <> · <span title={member.checkout_id}>{tr('独立工作树', 'Own worktree')}</span></> : null}
+            {(() => {
+              const scopeDisplay = formatSwarmAccessScope(
+                member,
+                swarm.member_summaries[member.name]?.access_scope,
+              );
+              return <> · <span title={scopeDisplay.title}>{scopeDisplay.summary}</span></>;
+            })()}
           </p>
         </div>
         <div className="swarm-mc-actions">

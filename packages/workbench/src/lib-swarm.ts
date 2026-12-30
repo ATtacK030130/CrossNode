@@ -180,9 +180,15 @@ export function memberTone(
 }
 
 export function formatSwarmAccessScope(
-  member: Pick<SwarmMember, 'role' | 'permission' | 'active_grant_id'>,
+  member: Pick<SwarmMember, 'role' | 'permission' | 'active_grant_id' | 'allow_external_read' | 'task_read_grant'>,
   scope?: SwarmMemberAccessScope | null,
-): { label: string; title: string } {
+): {
+  label: string;
+  externalLabel: string;
+  browserLabel: string;
+  summary: string;
+  title: string;
+} {
   const effective = scope ?? deriveSwarmMemberAccessScope(member);
   const label =
     member.role === 'coordinator'
@@ -191,11 +197,33 @@ export function formatSwarmAccessScope(
         : tr('主控只读', 'Lead read-only')
       : effective.write_access
         ? effective.external_dirs === 'host_policy'
-          ? tr('完全访问', 'Full access')
+          ? tr('项目与节点可写', 'Project & node write')
           : tr('项目内可写', 'Project write')
-        : effective.external_dirs === 'read_only'
-          ? tr('外部只读', 'External read-only')
-          : tr('项目内只读', 'Project read-only');
+        : tr('项目内只读', 'Project read-only');
+  const scopedDirs = effective.external_read_dirs ?? [];
+  const publicOrigins = effective.public_web_origins ?? [];
+  const externalLabel =
+    effective.external_dirs === 'host_policy'
+      ? tr('外部按主会话策略', 'External: host policy')
+      : effective.external_dirs === 'read_only'
+        ? tr('外部只读', 'External: read-only')
+        : effective.external_dirs === 'scoped_read_only'
+          ? tr(`指定目录只读 (${scopedDirs.length || 1})`, `Scoped dirs (${scopedDirs.length || 1})`)
+          : tr('外部不可读', 'No external dirs');
+  const browserLabel =
+    effective.task_browser === 'unavailable'
+      ? tr('无浏览器', 'No browser')
+      : effective.task_browser === 'public_read_only'
+        ? publicOrigins.length > 0
+          ? tr(`公开网页只读 (${publicOrigins.length})`, `Public web read-only (${publicOrigins.length})`)
+          : tr('公开网页只读', 'Public web read-only')
+        : effective.task_browser_reason === 'read_only'
+          ? tr('主会话网页只读', 'Host tabs read-only')
+          : tr('主会话浏览器', 'Host browser');
+  const summary =
+    member.role === 'coordinator'
+      ? [label, browserLabel].join(' · ')
+      : [label, externalLabel, browserLabel].join(' · ');
   const fsText =
     effective.filesystem_scope === 'execution_node'
       ? tr('文件范围：执行节点', 'Files: execution node')
@@ -207,16 +235,32 @@ export function formatSwarmAccessScope(
     effective.external_dirs === 'host_policy'
       ? tr('外部目录：按节点策略', 'External dirs: node policy')
       : effective.external_dirs === 'read_only'
-        ? tr('外部目录：仅只读', 'External dirs: read-only')
-        : tr('外部目录：不可读', 'External dirs: denied');
+        ? tr('外部目录：非敏感路径只读', 'External dirs: read-only')
+        : effective.external_dirs === 'scoped_read_only'
+          ? tr(
+              `外部目录：按任务只读（${scopedDirs.join(', ') || '已限定目录'}，任务结束自动回收）`,
+              `External dirs: task-scoped read-only (${scopedDirs.join(', ') || 'scoped'}, reclaimed on task end)`,
+            )
+          : tr('外部目录：不可读', 'External dirs: denied');
   const browserText =
     effective.task_browser === 'unavailable'
       ? tr('任务浏览器：未开放（成员隔离）', 'Task browser: unavailable (worker isolation)')
-      : effective.task_browser_reason === 'read_only'
-        ? tr('任务浏览器：仅可查看主会话已授权页面', 'Task browser: view authorized host tabs only')
-        : tr('任务浏览器：取决于本轮主会话绑定和浏览器设置', 'Task browser: subject to host turn binding and browser settings');
+      : effective.task_browser === 'public_read_only'
+        ? tr(
+            `任务浏览器：无登录态公开网页只读（${publicOrigins.length > 0 ? publicOrigins.join(', ') : '禁止本地端口与跨源跳出'}，任务结束自动回收）`,
+            `Task browser: zero-login public web read-only (${publicOrigins.length > 0 ? publicOrigins.join(', ') : 'no local ports or cross-origin hops'}, reclaimed on task end)`,
+          )
+        : effective.task_browser_reason === 'read_only'
+          ? tr('任务浏览器：仅可查看主会话已授权页面', 'Task browser: view authorized host tabs only')
+          : tr('任务浏览器：取决于本轮主会话绑定和浏览器设置', 'Task browser: subject to host turn binding and browser settings');
   const policy = member.active_grant_id
     ? tr('本轮访问策略', 'Turn access policy')
     : tr('执行时访问策略（当前无活动授权）', 'Execution policy (no active grant)');
-  return { label, title: [policy, fsText, cmdText, extText, browserText].join(' · ') };
+  return {
+    label,
+    externalLabel,
+    browserLabel,
+    summary,
+    title: [policy, fsText, cmdText, extText, browserText].join(' · '),
+  };
 }

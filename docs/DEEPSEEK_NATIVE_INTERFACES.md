@@ -221,7 +221,7 @@ DSH 选择 Command Code 官方推理地址时，在执行节点沿用已选择�
 
 - **上游源码核验**（`D:/PythonCode/Agent/deepseek-harness/packages/todo/tool-todo/src/{index.ts,types.ts}`）：DSH 原生提供 `@deepseek-ai/dsh-tool-todo` 插件，注册 `todo_write` 工具并向会话日志写入持久事件 `todo/write`（`data: { todos: [{ content, status: 'pending' | 'in_progress' | 'completed' }] }`）。官方投影语义为轮次级整表替换（`turn/start` 清空、`turn/end` 保留最终清单），支持配置 `{ allowParallelInProgress: true }`。
 - **Crossnode 接入**：
-  - `dsh-launch-plan.ts` 与 `dsh-session-controls.ts` 可选解析 `@deepseek-ai/dsh-tool-todo`；存在时 `prepareDshProfile`（`dsh.ts`）以 `{ allowParallelInProgress: true }` 挂载 `tool-todo` 插件，旧版缺失该模块时静默跳过保持兼容。
+  - `dsh-launch-plan.ts` 与 `dsh-session-controls.ts` 可选解析 `@deepseek-ai/dsh-tool-todo`；存在时 `prepareDshProfile`（`dsh.ts`）以 `{ allowParallelInProgress: true }` 挂载 `tool-todo` 插件，旧版缺失该模块时静默跳过保持兼容。`dshGuardSourceForMode` 与 `crossnode.safety` 白名单同步放行无副作用清单工具 `todo_write`（含 `nativeControls` 未开启的兼容性预检阶段），测试桥 `agent-test-runner.ts`（`--deny-tools`）优先读取 `CROSSNODE_BRIDGE_CONFIG` 绝对路径以避免 Windows 下子进程工作目录不一致导致预检失败。
   - `packages/contracts/src/plan.ts` 从 `session.event` 的 `todo/write` 提取轮次级清单（`scope: 'turn'`），空列表清空当轮托盘；`assistant-output-store.ts` 将 `DSH_CACHE_VERSION` 升至 `10`。
   - `lib-steps.ts` 隐藏 `todo_write` 折叠步骤；`session-recovery.ts`、`session-live-work.ts` 与 `native-approval.ts` 将其归为只读清单工具。
 - **证据级别**：上游源码核验 + 隔离单测（`tests/session-task-list.test.ts`、`tests/assistant-output-plan.test.ts`）；本机未安装全局 `dsh` 命令行，真实 DSH 模型实机验证待补充。

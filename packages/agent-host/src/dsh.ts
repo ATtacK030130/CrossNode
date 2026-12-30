@@ -74,7 +74,7 @@ export function apply(ctx) {
     throw new Error('This DSH version has no compatible Crossnode executor guard.');
   }
   const listTools = scope => typeof tools.schemas === 'function' ? tools.schemas() : tools.getAll(scope);
-  const crossnodeTool = name => typeof name === 'string' && (name.startsWith('mcp__crossnode__') || name === 'ask_user_question' || ${stateCommands} && ['exit_plan_mode','get_goal','create_goal','update_goal'].includes(name));
+  const crossnodeTool = name => typeof name === 'string' && (name.startsWith('mcp__crossnode__') || name === 'ask_user_question' || name === 'todo_write' || ${stateCommands} && ['exit_plan_mode','get_goal','create_goal','update_goal'].includes(name));
   const redirectReasons = ${JSON.stringify(buildEmbeddedRedirectReasonMap())};
   const redirectReason = name => {
     if (typeof name !== 'string') return 'Native tool permissions are not active for this turn.';
@@ -1076,7 +1076,7 @@ export async function createDshRuntime(options: DshRuntimeOptions): Promise<DshR
         message.params?.ready === true &&
         Array.isArray(names) &&
         names.includes('mcp__crossnode__workspace_info') &&
-        names.every((name) => typeof name === 'string' && (!!options.nativeControls || name.startsWith('mcp__crossnode__') || ['ask_user_question','exit_plan_mode','get_goal','create_goal','update_goal'].includes(name))) &&
+        names.every((name) => typeof name === 'string' && (!!options.nativeControls || name.startsWith('mcp__crossnode__') || ['ask_user_question','todo_write','exit_plan_mode','get_goal','create_goal','update_goal'].includes(name))) &&
         (!options.nativeControls || message.params?.native_permissions === true);
       safetyResolve();
       if (!guardReady && initializationComplete)

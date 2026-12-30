@@ -24,7 +24,15 @@ import { validateElicitationAnswer } from './elicitation-validation.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import { ReleaseWaiters } from '../../contracts/src/release-waiters.ts';
-import { Files, decodeTextBytes, inside, isSensitiveExternalPath, type MutationAccessOptions } from './files.ts';
+import {
+  Files,
+  decodeTextBytes,
+  inside,
+  isSensitiveExternalPath,
+  isWithinAllowedExternalRoots,
+  type ExternalAccessOptions,
+  type MutationAccessOptions,
+} from './files.ts';
 import {
   HostCheckouts,
   PRIMARY_CHECKOUT_ID,
@@ -87,11 +95,32 @@ function isWorkspaceJailed(grant: Grant): boolean {
 function isUnattendedSwarmWorker(grant: Grant): boolean {
   return grant.swarm?.unattended === true && grant.id !== 'local-owner';
 }
-function canReadExternal(grant: Grant): boolean {
+function hasUnrestrictedExternalRead(grant: Grant): boolean {
   if (grant.id === 'local-owner') return true;
   if (grant.allow_external_read === true) return true;
   if (isWorkspaceJailed(grant)) return false;
   return ['ask', 'auto', 'full_access'].includes(grant.permission_mode ?? '');
+}
+function scopedExternalReadDirs(grant: Grant): string[] | undefined {
+  if (hasUnrestrictedExternalRead(grant)) return undefined;
+  return grant.external_read_dirs?.length ? grant.external_read_dirs : undefined;
+}
+function canReadExternal(grant: Grant): boolean {
+  return hasUnrestrictedExternalRead(grant) || Boolean(grant.external_read_dirs?.length);
+}
+function externalAccessOptionsForGrant(
+  grant: Grant,
+  stateDir: string,
+  workspaceRoot?: string,
+): ExternalAccessOptions {
+  const scoped = scopedExternalReadDirs(grant);
+  return {
+    protectedDirs: [stateDir],
+    ...(scoped ? { allowedRoots: workspaceRoot ? [workspaceRoot, ...scoped] : [...scoped] } : {}),
+  };
+}
+function hasWorkerPublicWebRead(grant: Grant): boolean {
+  return grant.swarm?.role === 'worker' && Boolean(grant.public_web_read);
 }
 function canWriteExternalDirectly(grant: Grant): boolean {
   if (isWorkspaceJailed(grant)) return false;
@@ -553,6 +582,7 @@ export class Host {
           ? profile.swarm_depth
           : (grant.swarm?.depth ?? null),
       memory_enabled: profile.memory_enabled ?? true,
+      ...(hasWorkerPublicWebRead(grant) ? { public_web_read: true } : {}),
     };
   }
 
@@ -925,6 +955,8 @@ export class Host {
         visual_origins: value.visual_origins,
         workspace_jailed: value.workspace_jailed ?? false,
         allow_external_read: value.allow_external_read ?? false,
+        external_read_dirs: value.external_read_dirs ?? [],
+        public_web_read: value.public_web_read ?? null,
         swarm: value.swarm ?? null,
       });
       if (canonical(scope(effectiveCurrent)) !== canonical(scope(grant)))
@@ -1434,8 +1466,8 @@ export class Host {
       request.tool === 'browser_batch' ||
       request.tool === 'browser_eval' ||
       request.tool === 'browser_emulate' ||
-      request.tool === 'browser_open' ||
-      request.tool === 'browser_navigate'
+      ((request.tool === 'browser_open' || request.tool === 'browser_navigate') &&
+        !hasWorkerPublicWebRead(grant))
         ? 'execute'
         : request.tool === 'changes_apply' ||
             request.tool === 'changes_restore' ||
@@ -1607,7 +1639,14 @@ export class Host {
           result = await this.scopedResourceTool(grant, request.tool, args, checkDocumentGrant);
         } else {
           const input = String(args.path);
-          const nodeAccess = canReadExternal(grant);
+          const absInsideWorkspace =
+            path.isAbsolute(input) &&
+            inside(
+              process.platform === 'win32' ? ctx.root.toLowerCase() : ctx.root,
+              process.platform === 'win32' ? path.resolve(input).toLowerCase() : path.resolve(input),
+            );
+          const nodeAccess = canReadExternal(grant) && !absInsideWorkspace;
+          const scopedRoots = scopedExternalReadDirs(grant);
           const projectPath = path.isAbsolute(input) && nodeAccess ? undefined
             : path.isAbsolute(input) ? path.relative(ctx.root, input) : input;
           const filename = path.isAbsolute(input) && nodeAccess
@@ -1618,6 +1657,16 @@ export class Host {
             : await ctx.files.resolve(projectPath!);
           if (path.isAbsolute(input) && nodeAccess && isSensitiveExternalPath(filename, [this.config.state_dir]))
             fail('SCOPE_DENIED', 'Sensitive paths and Crossnode state directories are excluded.');
+          if (
+            path.isAbsolute(input) &&
+            nodeAccess &&
+            scopedRoots &&
+            !(await isWithinAllowedExternalRoots(filename, scopedRoots, [this.config.state_dir]))
+          )
+            fail(
+              'SCOPE_DENIED',
+              'Document read was not executed: path is outside the task-authorized read-only directories. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) if another directory is needed.',
+            );
           result = await this.documents.read({ filename, name: path.basename(filename) }, args, checkDocumentGrant);
           if (projectPath !== undefined && await ctx.files.resolve(projectPath) !== filename)
             fail('VERSION_CONFLICT', 'The document path changed during reading.');
@@ -1667,14 +1716,14 @@ export class Host {
       case 'browser_batch':
       case 'browser_eval':
       case 'browser_emulate':
-      case 'browser_open':
-      case 'browser_navigate':
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
         if (grant.swarm?.role === 'worker')
           fail(
             'SCOPE_DENIED',
-            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser.',
+            hasWorkerPublicWebRead(grant)
+              ? 'Browser mutation was not executed: task public web access for Swarm workers is strictly read-only (use browser_open, browser_navigate, browser_snapshot, or browser_screenshot).'
+              : 'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser.',
           );
         return this.mutate(
           ctx,
@@ -1691,16 +1740,42 @@ export class Host {
           false,
           request.source,
         );
+      case 'browser_open':
+      case 'browser_navigate': {
+        if (!this.scopedResourceTool)
+          fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
+        const workerPublicRead = hasWorkerPublicWebRead(grant);
+        if (grant.swarm?.role === 'worker' && !workerPublicRead)
+          fail(
+            'SCOPE_DENIED',
+            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser (or request a per-task public_web_read grant).',
+          );
+        return this.mutate(
+          ctx,
+          request.tool,
+          args,
+          () =>
+            this.scopedResourceTool!(grant, request.tool, args, () => {
+              this.assertMutationAuthority(grant, approvedOperation);
+              this.checkMode(grant, workerPublicRead ? 'read' : 'execute');
+              if (this.closed || this.maintenance)
+                fail('BUSY', 'The workspace is closing or under maintenance.');
+            }),
+          approvedOperation,
+          false,
+          request.source,
+        );
+      }
       case 'browser_snapshot':
       case 'browser_tabs':
       case 'browser_release':
       case 'browser_screenshot':
         if (!this.scopedResourceTool)
           fail('NOT_FOUND', 'Resource tools require the Coordinator Host.');
-        if (grant.swarm?.role === 'worker')
+        if (grant.swarm?.role === 'worker' && !hasWorkerPublicWebRead(grant))
           fail(
             'SCOPE_DENIED',
-            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser.',
+            'Browser operation was not executed: Swarm workers do not have direct access to the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or operate the browser (or request a per-task public_web_read grant).',
           );
         return this.evidence(await this.scopedResourceTool(grant, request.tool, args));
       case 'artifacts_read':
@@ -1826,6 +1901,22 @@ export class Host {
             grant.permission_mode === 'full_access' && !isWorkspaceJailed(grant)
               ? 'execution_node'
               : 'project',
+          external_read_scope: hasUnrestrictedExternalRead(grant)
+            ? 'execution_node'
+            : grant.external_read_dirs?.length
+              ? 'scoped_directories'
+              : 'denied',
+          ...(grant.external_read_dirs?.length
+            ? { external_read_dirs: grant.external_read_dirs }
+            : {}),
+          ...(grant.public_web_read
+            ? {
+                public_web_read: {
+                  available: true,
+                  allowed_origins: grant.public_web_read.allowed_origins ?? null,
+                },
+              }
+            : {}),
           node_command: await (async () => {
             const effectiveMode = sandboxModeForGrant(
               grant.permission_mode,
@@ -1907,11 +1998,12 @@ export class Host {
           include_ignored: args.include_ignored === true,
         };
         const nodeAccess = canReadExternal(grant);
+        const externalOptions = externalAccessOptionsForGrant(grant, this.config.state_dir, ctx.root);
         return this.evidence(
           nodeAccess && path.isAbsolute(listPath)
             ? await ctx.files.listExternal(listPath, Number(args.offset), Number(args.limit), {
                 ...listOptions,
-                protectedDirs: [this.config.state_dir],
+                ...externalOptions,
               })
             : await ctx.files.list(listPath, Number(args.offset), Number(args.limit), listOptions),
         );
@@ -1928,18 +2020,19 @@ export class Host {
           cursor: typeof args.cursor === 'string' ? args.cursor : undefined,
         };
         const nodeAccess = canReadExternal(grant);
+        const externalOptions = externalAccessOptionsForGrant(grant, this.config.state_dir, ctx.root);
         return this.evidence(
           nodeAccess && path.isAbsolute(searchPath)
             ? await ctx.files.searchExternal(searchPath, String(args.query), Number(args.limit), {
                 ...searchOptions,
-                protectedDirs: [this.config.state_dir],
+                ...externalOptions,
               })
             : await ctx.files.search(String(args.query), Number(args.limit), searchOptions),
         );
       }
       case 'files_stat': {
         const nodeAccess = canReadExternal(grant);
-        const externalOptions = { protectedDirs: [this.config.state_dir] };
+        const externalOptions = externalAccessOptionsForGrant(grant, this.config.state_dir, ctx.root);
         const includeHash = args.include_hash !== false;
         const rawPaths = args.paths as string[];
         const results = new Array<Record<string, unknown>>(rawPaths.length);
@@ -1996,7 +2089,7 @@ export class Host {
             }>)
           : (args.paths as string[]).map((name) => ({ path: name, range: sharedRange }));
         const nodeAccess = canReadExternal(grant);
-        const externalOptions = { protectedDirs: [this.config.state_dir] };
+        const externalOptions = externalAccessOptionsForGrant(grant, this.config.state_dir, ctx.root);
         type ReadOutcome =
           | { ok: true; file: Record<string, unknown>; transferredBytes: number }
           | { ok: false; path: string; error: unknown };

@@ -304,6 +304,72 @@ test('The dedicated MCP advertises only its denied test tool and records attempt
   assert.equal(await fs.readFile(marker, 'utf8'), '1\n');
 });
 
+test('The dedicated MCP resolves CROSSNODE_BRIDGE_CONFIG when spawned from a different working directory and rejects invalid paths', async (t) => {
+  const f = await fixture(t);
+  const marker = path.join(f.directory, 'agent-test-tools.log');
+  await fs.writeFile(marker, '');
+  const otherCwd = await fs.mkdtemp(path.join(os.tmpdir(), 'cn-agent-test-cwd-'));
+  t.after(() => fs.rm(otherCwd, { recursive: true, force: true }));
+
+  const child = spawn(process.execPath, [f.runner, '--deny-tools'], {
+    cwd: otherCwd,
+    env: { ...process.env, CROSSNODE_BRIDGE_CONFIG: marker },
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let stdout = '',
+    stderr = '';
+  child.stdout.on('data', (b) => (stdout += b));
+  child.stderr.on('data', (b) => (stderr += b));
+  child.stdin.end(
+    [
+      { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } },
+      { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'workspace_info', arguments: {} },
+      },
+    ]
+      .map((v) => JSON.stringify(v))
+      .join('\n') + '\n',
+  );
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', () => resolve());
+  });
+  assert.equal(stderr, '');
+  const frames = stdout
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  assert.equal(frames.length, 3);
+  assert.equal(frames[0].result.serverInfo.name, 'crossnode-agent-test-deny');
+  assert.equal(JSON.parse(frames[2].result.content[0].text).error.code, 'TEST_TOOLS_DISABLED');
+  assert.equal(await fs.readFile(marker, 'utf8'), '1\n');
+
+  const wrongName = path.join(f.directory, 'unexpected.log');
+  await fs.writeFile(wrongName, '');
+  const badChild = spawn(process.execPath, [f.runner, '--deny-tools'], {
+    cwd: otherCwd,
+    env: { ...process.env, CROSSNODE_BRIDGE_CONFIG: wrongName },
+    windowsHide: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let badStdout = '';
+  badChild.stdout.on('data', (b) => (badStdout += b));
+  badChild.stdin.end(
+    JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } }) + '\n',
+  );
+  await new Promise<void>((resolve, reject) => {
+    badChild.once('error', reject);
+    badChild.once('close', () => resolve());
+  });
+  assert.equal(badStdout, '');
+  assert.equal(await fs.readFile(wrongName, 'utf8'), '');
+});
+
 test('Closing the owned control pipe cancels an unlimited attempted call without verifying or retrying it', async (t) => {
   const f = await fixture(t);
   const input = path.join(f.directory, 'input.json');

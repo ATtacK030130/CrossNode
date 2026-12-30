@@ -275,12 +275,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     ""
                 })
-                // Only WKWebView refuses a clicked external link before on_new_window sees it.
-                .initialization_script(if cfg!(target_os = "macos") {
-                    include_str!("../external-link-bridge.js")
-                } else {
-                    ""
-                })
+                // WKWebView and WebKitGTK consult on_navigation before on_new_window for clicked external links.
+                .initialization_script(include_str!("../external-link-bridge.js"))
                 .on_new_window(crate::external_links::new_window_shared(allowed_origin.clone()))
                 .on_navigation(move |url| match nav_origin.get() {
                     Some(origin) => url.origin().ascii_serialization() == *origin,

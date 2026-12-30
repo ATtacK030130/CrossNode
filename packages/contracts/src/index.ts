@@ -12,7 +12,10 @@ import { userInputRequestSchema } from './user-input.ts';
 export * from './elicitation.ts';
 import { browserRecovery } from './browser-recovery.ts';
 import {
+  swarmExternalReadDirSchema,
   swarmGrantSchema,
+  swarmPublicWebOriginSchema,
+  swarmTaskReadGrantSchema,
   swarmToolNames,
   swarmToolSchemas,
   SWARM_MUTATING_TOOL_NAMES,
@@ -26,7 +29,10 @@ import {
   memorySlugSchema,
 } from './history-memory-tools.ts';
 export {
+  swarmExternalReadDirSchema,
   swarmGrantSchema,
+  swarmPublicWebOriginSchema,
+  swarmTaskReadGrantSchema,
   swarmToolNames,
   swarmToolSchemas,
   SWARM_MUTATING_TOOL_NAMES,
@@ -39,7 +45,7 @@ export {
   memoryScopeKindSchema,
   memorySlugSchema,
 } from './history-memory-tools.ts';
-export type { SwarmGrantMetadata, SwarmToolName } from './swarm-tools.ts';
+export type { SwarmGrantMetadata, SwarmTaskReadGrant, SwarmToolName } from './swarm-tools.ts';
 export type {
   HistoryMemoryToolName,
   MemoryScopeKind,
@@ -754,6 +760,13 @@ export const grantSchema = z
     approval_tools: z.array(z.enum(approvalTools)).optional(),
     workspace_jailed: z.boolean().optional(),
     allow_external_read: z.boolean().optional(),
+    external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+    public_web_read: z
+      .object({
+        allowed_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+      })
+      .strict()
+      .optional(),
     swarm: swarmGrantSchema.optional(),
   })
   .strict();

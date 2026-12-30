@@ -68,6 +68,7 @@ interface Surface {
   origin: string;
   display_origin?: string;
   navigation_mode: BrowserNavigationMode;
+  allowed_public_origins?: string[];
   authorizeServiceSubresource?: ServiceSubresourceAuthorizer;
   network?: PublicBrowserProxy;
   sharedProxyReg?: SharedProxyRegistration;
@@ -178,6 +179,8 @@ export interface BrowserCreateOptions {
   prewarm_scope?: BrowserPrewarmScope;
   /** Optional positive verifier for same-project loopback companion ports in service mode. */
   authorizeServiceSubresource?: ServiceSubresourceAuthorizer;
+  /** Optional strict origin allowlist for stateless public-web read-only task pages (blocks cross-origin top-frame hops). */
+  allowed_public_origins?: string[];
   /** In-process stage timing owned by the caller; never serialized into native requests. */
   timing?: BrowserOpenTiming;
 }
@@ -464,8 +467,13 @@ export class Browsers {
       const url = new URL(route.request().url());
       const isNavOrDoc =
         route.request().isNavigationRequest() || route.request().resourceType() === 'document';
+      const isMainFrameNav = isNavOrDoc && route.request().frame() === page.mainFrame();
+      const originPinnedOk =
+        !isMainFrameNav ||
+        !surface.allowed_public_origins?.length ||
+        surface.allowed_public_origins.includes(url.origin);
       const allowed = isNavOrDoc
-        ? isBrowserUrlAllowed(url.href, mode, origin)
+        ? originPinnedOk && isBrowserUrlAllowed(url.href, mode, origin)
         : await isBrowserSubresourceAllowed(
             url.href,
             mode,
@@ -1223,6 +1231,7 @@ export class Browsers {
         origin,
         display_origin: p.display_origin,
         navigation_mode: mode,
+        ...(p.allowed_public_origins?.length ? { allowed_public_origins: [...p.allowed_public_origins] } : {}),
         authorizeServiceSubresource: p.authorizeServiceSubresource,
         network,
         sharedProxyReg,
@@ -1357,6 +1366,20 @@ export class Browsers {
       }
       current();
       timing?.mark('goto');
+      if (p.allowed_public_origins?.length) {
+        let committedOrigin: string | null = null;
+        try {
+          committedOrigin = new URL(page.url()).origin;
+        } catch {
+          committedOrigin = null;
+        }
+        if (!committedOrigin || !p.allowed_public_origins.includes(committedOrigin)) {
+          fail(
+            'SCOPE_DENIED',
+            `Public web page redirected outside authorized task origins (${p.allowed_public_origins.join(', ')}).`,
+          );
+        }
+      }
       await surface.interaction.markInitialCommitted();
       current();
       timing?.mark('commit');
@@ -1523,6 +1546,15 @@ export class Browsers {
       target = surface.navigation_mode === 'public_web'
         ? publicBrowserTarget(url, surface.page.url())
         : serviceBrowserTarget(url, surface.origin, false, surface.origin);
+    if (
+      surface.allowed_public_origins?.length &&
+      !surface.allowed_public_origins.includes(target.origin)
+    ) {
+      fail(
+        'SCOPE_DENIED',
+        `Public web navigation to "${target.origin}" is outside the task's authorized origins (${surface.allowed_public_origins.join(', ')}).`,
+      );
+    }
     await surface.interaction.runAction(actor, async () => {
       try {
         await surface.page.goto(target.href, { waitUntil: 'domcontentloaded' });

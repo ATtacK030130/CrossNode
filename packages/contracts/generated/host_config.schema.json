@@ -200,6 +200,30 @@
           "allow_external_read": {
             "type": "boolean"
           },
+          "external_read_dirs": {
+            "maxItems": 16,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            }
+          },
+          "public_web_read": {
+            "type": "object",
+            "properties": {
+              "allowed_origins": {
+                "maxItems": 16,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                }
+              }
+            },
+            "additionalProperties": false
+          },
           "swarm": {
             "type": "object",
             "properties": {

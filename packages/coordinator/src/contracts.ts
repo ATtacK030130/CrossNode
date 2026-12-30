@@ -25,7 +25,9 @@ import {
   invokeSchema,
   visualOriginSchema,
   browserSnapshotOptionsSchema,
+  swarmExternalReadDirSchema,
   swarmGrantSchema,
+  swarmPublicWebOriginSchema,
 } from '../../contracts/src/index.ts';
 import { nodeSchema, nodeUpdateSchema, credentialSchema } from './nodes.ts';
 import {
@@ -623,6 +625,13 @@ export const procedures = {
     lease_epoch: z.number().int().positive().optional(),
     workspace_jailed: z.boolean().optional(),
     allow_external_read: z.boolean().optional(),
+    external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+    public_web_read: z
+      .object({
+        allowed_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+      })
+      .strict()
+      .optional(),
     swarm: swarmGrantSchema.optional(),
   }),
   'grants.revoke': project.extend({ grant_id: id }),

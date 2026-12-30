@@ -53,7 +53,7 @@ const descriptions: Record<string, string> = {
   swarm_status:
     'Read the current Swarm metadata, Overview card, member roster states (with a sanitized last_error {code, message} per member), wake budget, and active loop-guard edges.',
   swarm_post:
-    'Post a message to the Swarm board. Use mentions[] to wake recipients (only Coordinator may use mentions:["all"] or priority:"urgent"; ack/status_update do not wake). Preserve idempotency_key.',
+    'Post a message to the Swarm board. Use mentions[] to wake recipients (only Coordinator may use mentions:["all"], priority:"urgent", or per-task read-only grants external_read_dirs / public_web_read / public_web_origins / revoke_task_read_grant; ack/status_update do not wake). Preserve idempotency_key.',
   swarm_read_board:
     'Read Swarm message board history by sequence range or filter (sender, mentions_me) and advance delivered_seq.',
   swarm_inspect_evidence:
@@ -61,7 +61,7 @@ const descriptions: Record<string, string> = {
   swarm_models:
     'Coordinator only: list available models and reasoning effort options for your own profile, or pass target_name to inspect any Swarm member (including cross-vendor workers).',
   swarm_spawn:
-    'Coordinator only: spawn Swarm worker(s) (single name, n copies, or tasks[] slices). Omit authorized_slot_id to spawn same-provider helper worker(s) on your own profile; pass authorized_slot_id only for cross-vendor slots. Supports read_only/workspace_full (pass allow_external_read:true on read_only scouts when they need to read non-sensitive files outside the workspace and the host conversation allows external reads); use workspace="worktree" for an isolated Git worktree that starts from the current project content including uncommitted edits (worktree_base="head" starts from the last commit only, for a branch that will be pushed), or workspace="inherit" to share the primary checkout (disjoint file ownership or read_only; also for non-Git repos). Preserve idempotency_key.',
+    'Coordinator only: spawn Swarm worker(s) (single name, n copies, or tasks[] slices). Omit authorized_slot_id to spawn same-provider helper worker(s) on your own profile; pass authorized_slot_id only for cross-vendor slots. Supports read_only/workspace_full (pass allow_external_read:true on read_only scouts for node-wide non-sensitive reads, or per-task external_read_dirs / public_web_read / public_web_origins auto-reclaimed on task end); use workspace="worktree" for an isolated Git worktree that starts from the current project content including uncommitted edits (worktree_base="head" starts from the last commit only, for a branch that will be pushed), or workspace="inherit" to share the primary checkout (disjoint file ownership or read_only; also for non-Git repos). Preserve idempotency_key.',
   swarm_switch_model:
     'Coordinator only: switch a Swarm member (including cross-vendor workers or yourself) to another model and/or reasoning effort (at least one required). Applies immediately when idle/waiting/stopped/failed; when working, queues a deferred switch for the next turn (or pass cancel_active_turn:true to interrupt a working worker and apply immediately). Preserve idempotency_key.',
   swarm_cancel_turn:

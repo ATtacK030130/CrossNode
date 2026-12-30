@@ -128,6 +128,8 @@ export interface FilesOptions {
 }
 export interface ExternalAccessOptions {
   protectedDirs?: string[];
+  /** Optional realpath-enforced directory allowlist for task-scoped read-only grants. */
+  allowedRoots?: string[];
 }
 export interface MutationAccessOptions extends ExternalAccessOptions {
   allowExternal?: boolean;
@@ -330,6 +332,30 @@ export function isSensitiveExternalPath(realTarget: string, protectedDirs: strin
     const isLeaf = i === parts.length - 1;
     if (isSensitiveSegment(part, isLeaf)) return true;
     if (isLeaf && externalBrowserSecret.test(part)) return true;
+  }
+  return false;
+}
+
+export async function isWithinAllowedExternalRoots(
+  realTarget: string,
+  allowedRoots: string[],
+  protectedDirs: string[] = [],
+): Promise<boolean> {
+  if (allowedRoots.length === 0) return false;
+  const normalizedTarget = path.resolve(realTarget);
+  const compareTarget =
+    process.platform === 'win32' ? normalizedTarget.toLowerCase() : normalizedTarget;
+  for (const rawRoot of allowedRoots) {
+    if (!rawRoot || !path.isAbsolute(rawRoot)) continue;
+    const realRoot = await fs.realpath(rawRoot).catch(() => null);
+    if (!realRoot) continue;
+    const rootStat = await fs.stat(realRoot).catch(() => null);
+    if (!rootStat?.isDirectory()) continue;
+    if (isSensitiveExternalPath(realRoot, protectedDirs)) continue;
+    const normalizedRoot = path.resolve(realRoot);
+    const compareRoot =
+      process.platform === 'win32' ? normalizedRoot.toLowerCase() : normalizedRoot;
+    if (inside(compareRoot, compareTarget)) return true;
   }
   return false;
 }
@@ -1362,6 +1388,15 @@ export class Files {
     });
     if (isSensitiveExternalPath(realTarget, options.protectedDirs))
       fail('SCOPE_DENIED', 'Sensitive paths and Crossnode state directories are excluded.');
+    if (
+      options.allowedRoots !== undefined &&
+      !(await isWithinAllowedExternalRoots(realTarget, options.allowedRoots, options.protectedDirs))
+    ) {
+      fail(
+        'SCOPE_DENIED',
+        'External read was not executed: path is outside the task-authorized read-only directories. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) if another directory is needed.',
+      );
+    }
     return realTarget;
   }
   async readExternal(input: string, options: ExternalAccessOptions = {}, maxBytes = MAX_FILE) {

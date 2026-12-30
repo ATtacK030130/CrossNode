@@ -11,6 +11,7 @@ import {
   authorizedSlotInputSchema,
   deriveSwarmMemberAccessScope,
   isSwarmBroadcastDeliveredTo,
+  normalizeSwarmTaskReadGrant,
   partitionSwarmMembersByScope,
   resolveSwarmHostPermissionMode,
   swarmAttestedEvidenceSchema,
@@ -39,6 +40,7 @@ import {
   swarmRuntimeStateSchema,
   swarmSpawnInputSchema,
   swarmStatusSchema,
+  swarmTaskReadGrantSchema,
   swarmUpdateLandingPatchSchema,
   swarmWorkspaceModeSchema,
 } from './contracts.ts';
@@ -294,6 +296,7 @@ export class SwarmStore {
         permission TEXT NOT NULL,
         workspace_mode TEXT NOT NULL,
         allow_external_read INTEGER NOT NULL DEFAULT 0,
+        task_read_grant_json TEXT,
         checkout_id TEXT NOT NULL,
         physical_checkout_key TEXT,
         ephemeral_dsh_home TEXT,
@@ -434,6 +437,7 @@ export class SwarmStore {
     this.migrateSwarmMembersPendingModelSwitch();
     this.migrateSwarmModelProvider();
     this.migrateSwarmMembersAllowExternalRead();
+    this.migrateSwarmMembersTaskReadGrant();
     // Legacy spent and retired slots share the same representation. Keep both closed
     // until reauthorized rather than accidentally restoring superseded authority.
     applySqliteMigrations(this.db, 'swarm', [{
@@ -498,6 +502,16 @@ export class SwarmStore {
       this.db.exec(
         `ALTER TABLE swarm_members ADD COLUMN allow_external_read INTEGER NOT NULL DEFAULT 0;`,
       );
+    }
+  }
+
+  private migrateSwarmMembersTaskReadGrant(): void {
+    const columns = this.db
+      .prepare(`PRAGMA table_info(swarm_members)`)
+      .all()
+      .map((row) => asString(row.name));
+    if (!columns.includes('task_read_grant_json')) {
+      this.db.exec(`ALTER TABLE swarm_members ADD COLUMN task_read_grant_json TEXT;`);
     }
   }
 
@@ -1101,6 +1115,23 @@ export class SwarmStore {
         hostPermissionMode = null;
       }
     }
+    let hostWebEnabled = true;
+    try {
+      const browserSettingsRow = this.db
+        .prepare(
+          `SELECT enabled, web_enabled FROM task_browser_settings
+           WHERE project_id = ? AND kind = 'conversation' AND target_id = ?`,
+        )
+        .get(swarm.project_id, swarm.host_conversation_id) as
+        | { enabled?: unknown; web_enabled?: unknown }
+        | undefined;
+      if (browserSettingsRow) {
+        hostWebEnabled =
+          Boolean(browserSettingsRow.enabled) && Boolean(browserSettingsRow.web_enabled);
+      }
+    } catch {
+      hostWebEnabled = true;
+    }
     const members = this.listMembers(swarmId);
     const authorizedSlots = this.listAuthorizedSlots(swarmId);
     const activeLoopEdges = this.listLoopEdges(swarmId, swarm.epoch);
@@ -1188,7 +1219,10 @@ export class SwarmStore {
         active_workstream_id: activeWorkstream?.id ?? null,
         active_workstream_title: activeWorkstream?.title ?? null,
         last_activity_at: member.updated_at,
-        access_scope: deriveSwarmMemberAccessScope(member, { hostPermissionMode }),
+        access_scope: deriveSwarmMemberAccessScope(member, {
+          hostPermissionMode,
+          hostWebEnabled,
+        }),
       };
     }
 
@@ -1425,17 +1459,25 @@ export class SwarmStore {
         const nativeSessionId = resolved?.native_session_id ?? null;
 
         const allowExternalRead = parsed.permission === 'read_only' && Boolean(parsed.allow_external_read);
+        const initialTaskGrant = normalizeSwarmTaskReadGrant({
+          external_read_dirs: parsed.external_read_dirs,
+          public_web_read: parsed.public_web_read,
+          public_web_origins: parsed.public_web_origins,
+          ...(parsed.task_workstream_id !== undefined
+            ? { workstream_id: parsed.task_workstream_id }
+            : {}),
+        });
         this.db
           .prepare(
             `INSERT INTO swarm_members (
               swarm_id, name, member_id, role, depth, spawned_by, origin,
               agent_profile_id, provider, node_id, model, model_provider, reasoning_effort,
-              permission, allow_external_read, workspace_mode, checkout_id, physical_checkout_key,
+              permission, allow_external_read, task_read_grant_json, workspace_mode, checkout_id, physical_checkout_key,
               ephemeral_dsh_home, member_epoch, conversation_id, native_session_id,
               active_session_id, active_grant_id, member_state, runtime_state,
               delivered_seq, acked_seq, pending_wake_seq, verified_tree_oid,
               last_error_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             swarmId,
@@ -1453,6 +1495,7 @@ export class SwarmStore {
             reasoningEffort,
             parsed.permission,
             allowExternalRead ? 1 : 0,
+            initialTaskGrant ? JSON.stringify(initialTaskGrant) : null,
             parsed.workspace,
             checkoutId,
             physicalCheckoutKey,
@@ -1573,6 +1616,10 @@ export class SwarmStore {
           'pending_model_switch_json',
           parsed.pending_model_switch === null ? null : JSON.stringify(parsed.pending_model_switch),
         );
+      }
+      if (parsed.task_read_grant !== undefined) {
+        const normalizedGrant = normalizeSwarmTaskReadGrant(parsed.task_read_grant);
+        assign('task_read_grant_json', normalizedGrant ? JSON.stringify(normalizedGrant) : null);
       }
       if (parsed.checkout_id !== undefined) assign('checkout_id', parsed.checkout_id);
       if (parsed.physical_checkout_key !== undefined) {
@@ -3203,6 +3250,18 @@ export class SwarmStore {
       })(),
       permission: swarmPermissionSchema.parse(asString(row.permission)),
       ...(asBoolean(row.allow_external_read) ? { allow_external_read: true } : {}),
+      ...(() => {
+        const raw = asNullableString(row.task_read_grant_json);
+        if (!raw) return {};
+        try {
+          const normalized = normalizeSwarmTaskReadGrant(
+            swarmTaskReadGrantSchema.parse(JSON.parse(raw)),
+          );
+          return normalized ? { task_read_grant: normalized } : {};
+        } catch {
+          return {};
+        }
+      })(),
       workspace_mode: swarmWorkspaceModeSchema.parse(asString(row.workspace_mode)),
       checkout_id: asString(row.checkout_id),
       physical_checkout_key: asNullableString(row.physical_checkout_key),

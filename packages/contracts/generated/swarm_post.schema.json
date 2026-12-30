@@ -69,6 +69,34 @@
     "interrupt_if_unsteerable": {
       "default": false,
       "type": "boolean"
+    },
+    "external_read_dirs": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      }
+    },
+    "public_web_read": {
+      "type": "boolean"
+    },
+    "public_web_origins": {
+      "maxItems": 16,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      }
+    },
+    "task_workstream_id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+    },
+    "revoke_task_read_grant": {
+      "type": "boolean"
     }
   },
   "required": [

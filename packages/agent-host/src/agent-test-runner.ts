@@ -32,9 +32,19 @@ const record = (v: unknown): v is Record<string, any> =>
   !!v && typeof v === 'object' && !Array.isArray(v);
 const output = (value: unknown) => process.stdout.write(JSON.stringify(value) + '\n');
 
+function resolveDenyToolsMarker(): string | null {
+  const configured = process.env.CROSSNODE_BRIDGE_CONFIG?.trim();
+  if (configured) {
+    if (!path.isAbsolute(configured) || path.basename(configured) !== markerName) return null;
+    return path.resolve(configured);
+  }
+  return path.join(process.cwd(), markerName);
+}
+
 async function denyTools() {
   let bytes = 0;
-  const marker = path.join(process.cwd(), markerName);
+  const marker = resolveDenyToolsMarker();
+  if (!marker) return;
   const stat = await fs.lstat(marker);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return;
   const lines = createInterface({ input: process.stdin });

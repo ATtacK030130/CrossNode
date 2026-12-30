@@ -124,7 +124,7 @@ test('dshGuardSourceForMode supports both legacy tools.schemas() and DSH 0.3 too
   const provided = new Map<string, unknown>();
   const tools03 = {
     guard: (fn: (exec: any) => any) => guards.push(fn),
-    getAll: (_scope?: unknown) => [{ name: 'mcp__crossnode__workspace_info' }],
+    getAll: (_scope?: unknown) => [{ name: 'mcp__crossnode__workspace_info' }, { name: 'todo_write' }],
   };
   const ctx03 = {
     get: (key: string) => key === 'tools' ? tools03 : key === 'loader' ? { await: async () => {} } : undefined,
@@ -134,12 +134,29 @@ test('dshGuardSourceForMode supports both legacy tools.schemas() and DSH 0.3 too
   assert.doesNotThrow(() => mod.apply(ctx03));
   assert.ok(provided.has('crossnodeGuard'));
   assert.equal(guards[0]({ name: 'mcp__crossnode__workspace_info' }), undefined);
+  assert.equal(guards[0]({ name: 'todo_write' }), undefined);
   assert.ok(typeof guards[0]({ name: 'bash' }) === 'string');
   const preStep = listeners.get('agent/pre-step');
   assert.ok(preStep);
   let nextCalled = false;
   await preStep!({ agent: {} }, () => { nextCalled = true; });
   assert.equal(nextCalled, true);
+
+  // Bidirectional check: an unauthorized native tool alongside todo_write is still rejected by pre-step
+  const pollutedTools = {
+    guard: () => {},
+    getAll: (_scope?: unknown) => [{ name: 'mcp__crossnode__workspace_info' }, { name: 'todo_write' }, { name: 'bash' }],
+  };
+  const pollutedListeners = new Map<string, (...args: any[]) => any>();
+  mod.apply({
+    get: (key: string) => key === 'tools' ? pollutedTools : key === 'loader' ? { await: async () => {} } : undefined,
+    on: (ev: string, fn: (...args: any[]) => any) => pollutedListeners.set(ev, fn),
+    provide: () => {},
+  });
+  await assert.rejects(
+    () => pollutedListeners.get('agent/pre-step')!({ agent: {} }, () => {}),
+    /The required Crossnode-only tool set is unavailable/,
+  );
 
   // Bootstrap includes both overlays and overlayPaths
   const bootSrc = dshProfileBootstrapSource({
@@ -228,7 +245,7 @@ test('preflightDshRuntime completes handshake with zero model calls and reports 
       const msg = JSON.parse(line);
       if (msg.method === 'initialize') {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.3.0-rc.2' } } }) + '\\n');
-        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'crossnode.safety', params: { version: 1, executor_guard: true, native_permissions: false, ready: true, tools: ['mcp__crossnode__workspace_info'] } }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'crossnode.safety', params: { version: 1, executor_guard: true, native_permissions: false, ready: true, tools: ['mcp__crossnode__workspace_info', 'todo_write'] } }) + '\\n');
       } else if (msg.method === 'shutdown') {
         process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
         process.exit(0);
@@ -250,6 +267,34 @@ test('preflightDshRuntime completes handshake with zero model calls and reports 
   assert.equal(okRes.diagnostic.compatibility, 'compatible');
   assert.equal(okRes.diagnostic.submission_state, 'not_submitted');
   await assert.rejects(fs.stat(path.join(dir, 'home-ok')), { code: 'ENOENT' });
+
+  // Bidirectional safety check: unauthorized native tool in crossnode.safety fails preflight with SCOPE_DENIED
+  const unguardedScript = path.join(dir, 'fake-dsh-unguarded.mjs');
+  await fs.writeFile(unguardedScript, `
+    import { createInterface } from 'node:readline';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'deepseek-harness-sdk-runtime', version: '0.2.2-rc.5' } } }) + '\\n');
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: 'crossnode.safety', params: { version: 1, executor_guard: true, native_permissions: false, ready: true, tools: ['mcp__crossnode__workspace_info', 'todo_write', 'bash'] } }) + '\\n');
+      } else if (msg.method === 'shutdown') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\\n');
+        process.exit(0);
+      }
+    });
+  `);
+  const unguardedRes = await preflightDshRuntime({
+    executable: process.execPath,
+    executableArgs: [unguardedScript],
+    cwd: dir,
+    dsh: { home: path.join(dir, 'home-unguarded'), profile: 'crossnode', provider: 'deepseek-official', patches: [] },
+    mcpConfig,
+    signal: AbortSignal.timeout(10000),
+    stderr: () => {},
+  });
+  assert.equal(unguardedRes.ok, false);
+  assert.equal(unguardedRes.diagnostic.underlying_code, 'SCOPE_DENIED');
 
   // 2) Failing fake DSH simulating DSH 0.3 plugin incompatibility stderr + exit 1
   const failScript = path.join(dir, 'fake-dsh-fail.mjs');

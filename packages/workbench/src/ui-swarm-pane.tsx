@@ -1953,7 +1953,7 @@ function MembersTab({
           <p className="swarm-member-facts">
             <span title={member.workspace_mode}>{member.workspace_mode === 'worktree' ? tr('独立工作树', 'Own worktree') : member.workspace_mode === 'target_checkout' ? tr('指定工作区', 'Target checkout') : tr('共用工作区', 'Shared workspace')}</span>
             {' · '}
-            <span title={scopeDisplay.title}>{scopeDisplay.label}</span>
+            <span title={scopeDisplay.title}>{scopeDisplay.summary}</span>
             {member.spawned_by ? <> · <span>{tr('由', 'by')} @{member.spawned_by}</span></> : null}
           </p>
           <div className="swarm-member-actions">

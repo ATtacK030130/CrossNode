@@ -1517,6 +1517,11 @@ export class Backend {
         (await this.dispatchProject('grants.issue', procedures['grants.issue'].parse(input))) as {
           id: string;
         },
+      closeSessionBrowsers: async (projectId, sessionId) => {
+        const host = this.hosts.get(projectId);
+        if (!host || host.closed) return;
+        await this.taskBrowsers.closeOwnerSessionTabs(host, sessionId).catch(() => {});
+      },
       event: (kind, payload) => {
         this.db
           .prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')

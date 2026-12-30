@@ -799,7 +799,7 @@ export function SwarmMemberTelemetryPopover(
           <p className="swarm-member-facts">
             {[providerDisplay, modelEffort].filter(Boolean).join(' · ')}
             {worktreeBadge ? <> · <span title={worktreeBadge.title}>{worktreeBadge.label}</span></> : null}
-            {' · '}<span title={scopeDisplay.title}>{scopeDisplay.label}</span>
+            {' · '}<span title={scopeDisplay.title}>{scopeDisplay.summary}</span>
             {runtimeLabel ? ' · ' + runtimeLabel : null}
           </p>
         </div>

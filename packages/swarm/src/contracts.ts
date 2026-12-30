@@ -9,7 +9,11 @@ import {
   SWARM_LIMIT_MAX_SUMMARY_CHARS,
   SWARM_LIMIT_MAX_TASK_CHARS,
   SWARM_LIMIT_MAX_WORKSTREAMS,
+  swarmExternalReadDirSchema,
+  swarmPublicWebOriginSchema,
+  swarmTaskReadGrantSchema,
 } from '../../contracts/src/swarm-tools.ts';
+import type { SwarmTaskReadGrant } from '../../contracts/src/swarm-tools.ts';
 
 export {
   SWARM_LIMIT_MAX_BODY_CHARS,
@@ -20,7 +24,11 @@ export {
   SWARM_LIMIT_MAX_SUMMARY_CHARS,
   SWARM_LIMIT_MAX_TASK_CHARS,
   SWARM_LIMIT_MAX_WORKSTREAMS,
+  swarmExternalReadDirSchema,
+  swarmPublicWebOriginSchema,
+  swarmTaskReadGrantSchema,
 };
+export type { SwarmTaskReadGrant };
 
 export const SWARM_COORDINATOR_NAME = 'coordinator' as const;
 export const SWARM_MAX_BODY_CHARS = SWARM_LIMIT_MAX_BODY_CHARS;
@@ -327,6 +335,10 @@ export const swarmSpawnInputSchema = z
     brief: z.string().trim().min(1).max(SWARM_LIMIT_MAX_BRIEF_CHARS),
     permission: swarmPermissionSchema,
     allow_external_read: z.boolean().optional(),
+    external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+    public_web_read: z.boolean().optional(),
+    public_web_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+    task_workstream_id: id.optional(),
     workspace: swarmWorkspaceModeSchema.default('inherit'),
     target_checkout_id: id.optional(),
     authorized_slot_id: id.optional(),
@@ -417,6 +429,7 @@ export const swarmMemberStatePatchSchema = z
     model_provider: swarmModelProviderSchema.nullable().optional(),
     reasoning_effort: z.string().trim().min(1).max(64).nullable().optional(),
     pending_model_switch: swarmPendingModelSwitchSchema.nullable().optional(),
+    task_read_grant: swarmTaskReadGrantSchema.nullable().optional(),
     checkout_id: id.optional(),
     physical_checkout_key: z.string().trim().min(1).max(512).nullable().optional(),
     ephemeral_dsh_home: z.string().trim().min(1).max(1024).nullable().optional(),
@@ -521,6 +534,7 @@ export interface SwarmMemberRecord {
   pending_model_switch: SwarmPendingModelSwitch | null;
   permission: SwarmPermission;
   allow_external_read?: boolean;
+  task_read_grant?: SwarmTaskReadGrant;
   workspace_mode: SwarmWorkspaceMode;
   checkout_id: string;
   physical_checkout_key: string | null;
@@ -679,15 +693,44 @@ export interface SwarmMemberAccessScope {
   filesystem_scope: 'project' | 'execution_node';
   write_access: boolean;
   command_execution: boolean;
-  external_dirs: 'denied' | 'read_only' | 'host_policy';
-  task_browser: 'unavailable' | 'host_policy';
-  task_browser_reason: 'swarm_worker_isolated' | 'read_only' | null;
+  external_dirs: 'denied' | 'read_only' | 'scoped_read_only' | 'host_policy';
+  task_browser: 'unavailable' | 'public_read_only' | 'host_policy';
+  task_browser_reason: 'swarm_worker_isolated' | 'read_only' | 'task_public_read_only' | null;
+  /** Populated only when a task-scoped directory allowlist is active on this member. */
+  external_read_dirs?: string[];
+  /** Populated only when a task-scoped public web origin allowlist is active on this member. */
+  public_web_origins?: string[];
+  /** Optional workstream binding for an active task-scoped read-only grant. */
+  task_grant_workstream_id?: string | null;
+}
+
+export function normalizeSwarmTaskReadGrant(
+  input?: {
+    external_read_dirs?: string[];
+    public_web_read?: boolean;
+    public_web_origins?: string[];
+    workstream_id?: string | null;
+    granted_at_seq?: number;
+  } | null,
+): SwarmTaskReadGrant | null {
+  if (!input) return null;
+  const dirs = [...new Set((input.external_read_dirs ?? []).map((d) => d.trim()).filter(Boolean))];
+  const origins = [...new Set((input.public_web_origins ?? []).map((o) => o.trim()).filter(Boolean))];
+  const webRead = input.public_web_read === true || origins.length > 0;
+  if (dirs.length === 0 && !webRead) return null;
+  return {
+    ...(dirs.length > 0 ? { external_read_dirs: dirs } : {}),
+    ...(webRead ? { public_web_read: true } : {}),
+    ...(origins.length > 0 ? { public_web_origins: origins } : {}),
+    ...(input.workstream_id !== undefined ? { workstream_id: input.workstream_id } : {}),
+    ...(input.granted_at_seq !== undefined ? { granted_at_seq: input.granted_at_seq } : {}),
+  };
 }
 
 /** Single-source capability summary derived from Swarm role/permission and host permission mode. */
 export function deriveSwarmMemberAccessScope(
-  member: Pick<SwarmMemberRecord, 'role' | 'permission' | 'allow_external_read'>,
-  options?: { hostPermissionMode?: SwarmHostPermissionMode | null },
+  member: Pick<SwarmMemberRecord, 'role' | 'permission' | 'allow_external_read' | 'task_read_grant'>,
+  options?: { hostPermissionMode?: SwarmHostPermissionMode | null; hostWebEnabled?: boolean },
 ): SwarmMemberAccessScope {
   const isWorker = member.role === 'worker';
   const hostMode = options?.hostPermissionMode ?? null;
@@ -709,14 +752,38 @@ export function deriveSwarmMemberAccessScope(
     hostMode,
   );
   const externalReadOnly = !canWrite && Boolean(member.allow_external_read) && hostAllowsExternalRead;
+  const taskGrant = normalizeSwarmTaskReadGrant(member.task_read_grant);
+  const taskScopedDirs =
+    hostAllowsExternalRead && taskGrant?.external_read_dirs?.length
+      ? taskGrant.external_read_dirs
+      : undefined;
+  const taskPublicWeb =
+    options?.hostWebEnabled !== false && Boolean(taskGrant?.public_web_read);
+  const taskBrowserFields: Pick<SwarmMemberAccessScope, 'task_browser' | 'task_browser_reason'> &
+    Partial<Pick<SwarmMemberAccessScope, 'public_web_origins'>> = taskPublicWeb
+    ? {
+        task_browser: 'public_read_only',
+        task_browser_reason: 'task_public_read_only',
+        ...(taskGrant?.public_web_origins?.length
+          ? { public_web_origins: [...taskGrant.public_web_origins] }
+          : {}),
+      }
+    : {
+        task_browser: 'unavailable',
+        task_browser_reason: 'swarm_worker_isolated',
+      };
+  const workstreamField =
+    (taskScopedDirs || taskPublicWeb) && taskGrant?.workstream_id !== undefined
+      ? { task_grant_workstream_id: taskGrant.workstream_id ?? null }
+      : {};
   if (canWrite && !workerJailed) {
     return {
       filesystem_scope: 'execution_node',
       write_access: true,
       command_execution: true,
       external_dirs: hostMode === 'full_access' ? 'host_policy' : 'read_only',
-      task_browser: 'unavailable',
-      task_browser_reason: 'swarm_worker_isolated',
+      ...taskBrowserFields,
+      ...workstreamField,
     };
   }
   if (externalReadOnly) {
@@ -725,8 +792,19 @@ export function deriveSwarmMemberAccessScope(
       write_access: false,
       command_execution: false,
       external_dirs: 'read_only',
-      task_browser: 'unavailable',
-      task_browser_reason: 'swarm_worker_isolated',
+      ...taskBrowserFields,
+      ...workstreamField,
+    };
+  }
+  if (taskScopedDirs) {
+    return {
+      filesystem_scope: 'project',
+      write_access: canWrite,
+      command_execution: canWrite,
+      external_dirs: 'scoped_read_only',
+      external_read_dirs: [...taskScopedDirs],
+      ...taskBrowserFields,
+      ...workstreamField,
     };
   }
   return {
@@ -734,8 +812,8 @@ export function deriveSwarmMemberAccessScope(
     write_access: canWrite,
     command_execution: canWrite,
     external_dirs: 'denied',
-    task_browser: 'unavailable',
-    task_browser_reason: 'swarm_worker_isolated',
+    ...taskBrowserFields,
+    ...workstreamField,
   };
 }
 

@@ -128,6 +128,14 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
   const prependHeight = useRef<number | null>(null);
   const readingAnchor = useRef<{id: string; offset: number} | null>(null);
   const followEnd = useRef(true);
+  const programmaticPinRaf = useRef<[number, number | null] | null>(null);
+  const clearProgrammaticPin = useCallback(() => {
+    if (!programmaticPinRaf.current) return;
+    cancelAnimationFrame(programmaticPinRaf.current[0]);
+    if (programmaticPinRaf.current[1] !== null) cancelAnimationFrame(programmaticPinRaf.current[1]);
+    programmaticPinRaf.current = null;
+  }, []);
+  useEffect(() => () => clearProgrammaticPin(), [clearProgrammaticPin]);
   const submitting = useRef(false);
   const stopGeneration = useRef(0);
   const keyboard = useRef(createComposerKeys());
@@ -142,12 +150,12 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
       if (drafts.size > 30) drafts.delete(drafts.keys().next().value!);
     } else drafts.delete(draftKey);
   }, [draft, draftKey]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     olderRequest.current?.abort(); locateRequest.current?.abort(); rebuildRequest.current?.abort(); rebuildRequest.current = null; setOlderBusy(false); setOlderError(undefined);
     setLocating(false); setLocateError(undefined); setLocatedGap(null); readingAnchor.current = null;
-    setError(undefined); setQueryNote(""); followEnd.current = true; setAwayFromEnd(false);
+    setError(undefined); setQueryNote(""); clearProgrammaticPin(); followEnd.current = true; lastScrollTop.current = 0; setAwayFromEnd(false);
     prependHeight.current = null;
-  }, [feedKey]);
+  }, [clearProgrammaticPin, feedKey]);
   useEffect(() => () => { olderRequest.current?.abort(); locateRequest.current?.abort(); rebuildRequest.current?.abort(); }, []);
   useEffect(() => {
     if (!source.data) return;
@@ -192,10 +200,19 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
       .finally(() => { if (rebuildRequest.current === controller) rebuildRequest.current = null; });
   }, 2000);
   const lastScrollTop = useRef(0);
-  const pinToBottom = (node: HTMLDivElement) => {
+  const pinToBottom = useCallback((node: HTMLDivElement) => {
+    if (document.hidden || node.clientWidth === 0 || node.clientHeight === 0) return;
+    clearProgrammaticPin();
+    const pair: [number, number | null] = [0, null];
+    pair[0] = requestAnimationFrame(() => {
+      pair[1] = requestAnimationFrame(() => {
+        if (programmaticPinRaf.current === pair) programmaticPinRaf.current = null;
+      });
+    });
+    programmaticPinRaf.current = pair;
     node.scrollTop = node.scrollHeight;
     lastScrollTop.current = node.scrollTop;
-  };
+  }, [clearProgrammaticPin]);
   useLayoutEffect(() => {
     const node = scroll.current;
     if (!node) return;
@@ -211,10 +228,10 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
       pinToBottom(node);
     }
     prependHeight.current = null; readingAnchor.current = null;
-  }, [items]);
+  }, [items, pinToBottom]);
   // The shared Markdown renderer coalesces streaming text. Follow its actual height only
   // when the user has not scrolled away; never pull them out of an older reply.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = column.current;
     const scroller = scroll.current;
     if (!node || !scroller) return;
@@ -224,7 +241,7 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
     observer.observe(node);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, []);
+  }, [pinToBottom]);
   const changed = () => { source.reload(); onChanged?.(); };
   const questions = useUserQuestions({projectId, teamId: bound ? teamId : undefined, refreshKey, onChanged: changed});
   const questionMemberName = (memberId: string) => team?.roster.find(member => member.member_id === memberId)?.name;
@@ -429,6 +446,8 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
     <div className="tc-log" ref={scroll} tabIndex={0} aria-label={tr("主管对话记录", "Lead conversation history")} onScroll={() => {
       const node = scroll.current;
       if (!node) return;
+      const wasProgrammaticPin = programmaticPinRaf.current !== null;
+      clearProgrammaticPin();
       const next = resolveChatScroll({
         scrollTop: node.scrollTop,
         scrollHeight: node.scrollHeight,
@@ -436,6 +455,7 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
         stayAtBottom: followEnd.current,
         lastScrollTop: lastScrollTop.current,
         restoring: prependHeight.current !== null,
+        programmaticPin: wasProgrammaticPin,
       });
       followEnd.current = next.stayAtBottom;
       if (next.pinToBottom) {
@@ -445,13 +465,21 @@ function TeamChatSurface({teamId, conversationId, projectId, team, bound, goal, 
       lastScrollTop.current = next.lastScrollTop;
       setAwayFromEnd(next.jumpVisible);
     }} onWheel={(event) => {
+      clearProgrammaticPin();
       const node = event.currentTarget;
       lastScrollTop.current = node.scrollTop;
       const nextFollow = resolveChatWheel(node, event, followEnd.current);
       followEnd.current = nextFollow;
       if (nextFollow) setAwayFromEnd(false);
     }} onPointerDown={(event) => {
+      clearProgrammaticPin();
       lastScrollTop.current = event.currentTarget.scrollTop;
+    }} onFocusCapture={() => {
+      clearProgrammaticPin();
+    }} onKeyDown={(event) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(event.key) || (event.key === ' ' && event.shiftKey)) {
+        clearProgrammaticPin();
+      }
     }}>
       <div className="tc-column" ref={column}>
         <ErrorNote error={source.error} onRetry={source.reload} title={tr("对话暂未更新", "Conversation not updated yet")} />

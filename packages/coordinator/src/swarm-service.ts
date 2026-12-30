@@ -66,6 +66,7 @@ import {
   inspectSwarmMemberEvidence,
   isQuotaOrRateLimitError,
   isSwarmWorkerWorkspaceJailed,
+  normalizeSwarmTaskReadGrant,
   planSwarmLanding,
   resolveContextTransfer,
   resolveSwarmHostPermissionMode,
@@ -91,6 +92,7 @@ import {
   type SwarmRestartLocalProcessProof,
   type SwarmRestartRecoveryDecision,
   type SwarmSnapshot,
+  type SwarmTaskReadGrant,
   type SwarmWatchdogMemberProbe,
   type SwarmWatchdogSchedulerInfo,
   type SwarmWatchdogThresholds,
@@ -251,9 +253,12 @@ export interface SwarmServicePorts {
     checkout_id?: string;
     workspace_jailed?: boolean;
     allow_external_read?: boolean;
+    external_read_dirs?: string[];
+    public_web_read?: { allowed_origins?: string[] };
     swarm: SwarmGrantMetadata;
     native_permissions?: Grant['native_permissions'];
   }) => Promise<{ id: string }>;
+  closeSessionBrowsers?: (projectId: string, sessionId: string) => Promise<unknown> | unknown;
   resolveHostConversation?: (conversationId: string) => {
     agent_profile_id: string;
     checkout_id: string;
@@ -743,21 +748,190 @@ export class SwarmService {
       swarmControls,
       effectivePermission,
     );
+    const hostAllowsExternalRead =
+      hostPermissionMode === 'full_access' ||
+      hostPermissionMode === 'auto' ||
+      hostPermissionMode === 'ask';
     const effectiveAllowExternalRead =
       member.role === 'worker' &&
       effectivePermission === 'read_only' &&
       Boolean(member.allow_external_read) &&
-      (hostPermissionMode === 'full_access' ||
-        hostPermissionMode === 'auto' ||
-        hostPermissionMode === 'ask');
+      hostAllowsExternalRead;
+    const rawTaskGrant =
+      member.role === 'worker' ? normalizeSwarmTaskReadGrant(member.task_read_grant) : null;
+    const activeTaskGrant =
+      rawTaskGrant &&
+      (!rawTaskGrant.workstream_id ||
+        swarm.overview.workstreams.some(
+          (ws) =>
+            ws.id === rawTaskGrant.workstream_id &&
+            !SWARM_TERMINAL_WORKSTREAM_STATUSES.has(ws.status),
+        ))
+        ? rawTaskGrant
+        : null;
+    const workerJailedForFiles = isSwarmWorkerWorkspaceJailed(
+      { role: member.role, permission: effectivePermission },
+      hostPermissionMode,
+    );
+    const effectiveExternalReadDirs =
+      member.role === 'worker' &&
+      hostAllowsExternalRead &&
+      !effectiveAllowExternalRead &&
+      workerJailedForFiles &&
+      activeTaskGrant?.external_read_dirs?.length
+        ? [...activeTaskGrant.external_read_dirs]
+        : undefined;
+    const hostWebEnabled = this.readHostConversationWebEnabled(
+      swarm.project_id,
+      swarm.host_conversation_id,
+    );
+    const effectivePublicWebRead =
+      member.role === 'worker' && hostWebEnabled && activeTaskGrant?.public_web_read
+        ? {
+            ...(activeTaskGrant.public_web_origins?.length
+              ? { allowed_origins: [...activeTaskGrant.public_web_origins] }
+              : {}),
+          }
+        : undefined;
     return {
       hostPermissionMode,
       effectivePermission,
       permissionMode,
       effectiveAllowExternalRead,
+      effectiveExternalReadDirs,
+      effectivePublicWebRead,
       swarmControls,
       nativeControls,
     };
+  }
+
+  private readHostConversationWebEnabled(projectId: string, conversationId: string): boolean {
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT enabled, web_enabled FROM task_browser_settings
+           WHERE project_id = ? AND kind = 'conversation' AND target_id = ?`,
+        )
+        .get(projectId, conversationId) as
+        | { enabled?: unknown; web_enabled?: unknown }
+        | undefined;
+      if (!row) return true;
+      return Boolean(row.enabled) && Boolean(row.web_enabled);
+    } catch {
+      return true;
+    }
+  }
+
+  private closeWorkerSessionBrowsersQuietly(projectId: string, sessionId: string | null | undefined): void {
+    if (!sessionId) return;
+    try {
+      void Promise.resolve(this.ports.closeSessionBrowsers?.(projectId, sessionId)).catch(() => {});
+    } catch {
+      /* Browser cleanup must never disrupt turn settlement. */
+    }
+  }
+
+  private reclaimTaskReadGrantIfFinished(swarmId: string, memberName: string): void {
+    try {
+      const current = this.store.getMember(swarmId, memberName);
+      if (current.role !== 'worker' || !current.task_read_grant) return;
+      const boundWsId = current.task_read_grant.workstream_id;
+      if (boundWsId) {
+        const currentSwarm = this.store.getSwarm(swarmId);
+        const ws = currentSwarm.overview.workstreams.find((item) => item.id === boundWsId);
+        if (ws && !SWARM_TERMINAL_WORKSTREAM_STATUSES.has(ws.status)) {
+          return;
+        }
+      }
+      this.store.updateMemberState(swarmId, memberName, { task_read_grant: null });
+    } catch {
+      /* Non-fatal if member or swarm was removed concurrently. */
+    }
+  }
+
+  private validateAndBuildTaskReadGrant(
+    swarm: SwarmRecord,
+    caller: SwarmMemberRecord,
+    input: {
+      external_read_dirs?: string[];
+      public_web_read?: boolean;
+      public_web_origins?: string[];
+      task_workstream_id?: string;
+      revoke_task_read_grant?: boolean;
+    },
+    liveHostMode: SwarmHostPermissionMode | null,
+  ): { requested: boolean; revoke: boolean; grant: SwarmTaskReadGrant | null } {
+    const hasGrantFields =
+      input.external_read_dirs !== undefined ||
+      input.public_web_read !== undefined ||
+      input.public_web_origins !== undefined ||
+      input.task_workstream_id !== undefined;
+    const revoke = input.revoke_task_read_grant === true;
+    if (!hasGrantFields && input.revoke_task_read_grant === undefined) {
+      return { requested: false, revoke: false, grant: null };
+    }
+    if (caller.role !== 'coordinator' || caller.depth !== 0) {
+      fail(
+        'SCOPE_DENIED',
+        'Only @coordinator can grant or revoke per-task read-only access (external_read_dirs / public_web_read).',
+      );
+    }
+    if (revoke && hasGrantFields) {
+      fail(
+        'INVALID_REQUEST',
+        'revoke_task_read_grant cannot be combined with external_read_dirs, public_web_read, or public_web_origins in the same call.',
+      );
+    }
+    if (revoke) {
+      return { requested: true, revoke: true, grant: null };
+    }
+    if (input.external_read_dirs?.length) {
+      for (const dir of input.external_read_dirs) {
+        if (
+          (!path.win32.isAbsolute(dir) && !path.posix.isAbsolute(dir)) ||
+          /[\x00-\x1f]/.test(dir)
+        ) {
+          fail(
+            'INVALID_REQUEST',
+            `external_read_dirs entry "${dir}" must be an absolute directory path on the execution node.`,
+          );
+        }
+      }
+      if (
+        liveHostMode !== 'full_access' &&
+        liveHostMode !== 'auto' &&
+        liveHostMode !== 'ask'
+      ) {
+        fail(
+          'SCOPE_DENIED',
+          'external_read_dirs requires the host conversation to allow external reads (ask, auto, or full_access).',
+        );
+      }
+    }
+    if (input.public_web_read === true || input.public_web_origins?.length) {
+      if (!this.readHostConversationWebEnabled(swarm.project_id, swarm.host_conversation_id)) {
+        fail(
+          'SCOPE_DENIED',
+          'public_web_read requires task browser public web access to be enabled on the host conversation.',
+        );
+      }
+    }
+    if (input.task_workstream_id !== undefined) {
+      const ws = swarm.overview.workstreams.find((item) => item.id === input.task_workstream_id);
+      if (!ws || SWARM_TERMINAL_WORKSTREAM_STATUSES.has(ws.status)) {
+        fail(
+          'INVALID_REQUEST',
+          `task_workstream_id "${input.task_workstream_id}" must reference an open (non-terminal) workstream on the Swarm Overview.`,
+        );
+      }
+    }
+    const normalized = normalizeSwarmTaskReadGrant({
+      external_read_dirs: input.external_read_dirs,
+      public_web_read: input.public_web_read,
+      public_web_origins: input.public_web_origins,
+      ...(input.task_workstream_id !== undefined ? { workstream_id: input.task_workstream_id } : {}),
+    });
+    return { requested: true, revoke: false, grant: normalized };
   }
 
   /**
@@ -1055,6 +1229,7 @@ export class SwarmService {
     this.targetedRetryAllowed.delete(targetKey);
     this.busyRetryCount.delete(targetKey);
     if (target.active_session_id) {
+      this.closeWorkerSessionBrowsersQuietly(swarm.project_id, target.active_session_id);
       this.cancelActiveSessionQuietly(swarm.project_id, target);
     }
     if (target.role === 'worker' && target.conversation_id !== swarm.host_conversation_id) {
@@ -1150,8 +1325,14 @@ export class SwarmService {
     this.targetedRetryAllowed.delete(key);
     this.busyRetryCount.delete(key);
     const cancelled = target.active_session_id
-      ? this.cancelActiveSessionQuietly(swarm.project_id, target)
+      ? (() => {
+          this.closeWorkerSessionBrowsersQuietly(swarm.project_id, target.active_session_id);
+          return this.cancelActiveSessionQuietly(swarm.project_id, target);
+        })()
       : false;
+    if (target.role === 'worker' && target.task_read_grant) {
+      this.reclaimTaskReadGrantIfFinished(swarm.id, target.name);
+    }
     if (target.member_state !== 'killed') {
       const consumeSeq = Math.max(target.delivered_seq, target.acked_seq, target.pending_wake_seq);
       if (consumeSeq > target.delivered_seq) {
@@ -1601,10 +1782,22 @@ export class SwarmService {
     // while command cancellations are awaiting. Queued/unstarted members are NOT cancelled so their
     // pending brief/wake launches cleanly under the already-committed new host permission mode.
     for (const member of this.store.listMembers(swarm.id)) {
+      const hasTaskExternalDirs = Boolean(member.task_read_grant?.external_read_dirs?.length);
       const exceedsNext =
         member.permission === 'workspace_full' ||
-        ((nextMode === 'read_only' || nextMode === null) && Boolean(member.allow_external_read));
+        ((nextMode === 'read_only' || nextMode === null) &&
+          (Boolean(member.allow_external_read) || hasTaskExternalDirs));
       if (!exceedsNext) continue;
+
+      if ((nextMode === 'read_only' || nextMode === null) && hasTaskExternalDirs) {
+        const remainingGrant = normalizeSwarmTaskReadGrant({
+          ...member.task_read_grant,
+          external_read_dirs: undefined,
+        });
+        this.store.updateMemberState(swarm.id, member.name, {
+          task_read_grant: remainingGrant,
+        });
+      }
 
       if (member.active_grant_id) grantsToRevoke.add(member.active_grant_id);
       try {
@@ -3036,6 +3229,33 @@ export class SwarmService {
 
       case 'swarm_post': {
         const args = swarmToolSchemas.swarm_post.parse(rawArgs);
+        const liveHostModeForPost = this.readHostConversationPermissionMode(
+          swarm.project_id,
+          swarm.host_conversation_id,
+        );
+        const taskGrantAction = this.validateAndBuildTaskReadGrant(
+          swarm,
+          member,
+          {
+            external_read_dirs: args.external_read_dirs,
+            public_web_read: args.public_web_read,
+            public_web_origins: args.public_web_origins,
+            task_workstream_id: args.task_workstream_id,
+            revoke_task_read_grant: args.revoke_task_read_grant,
+          },
+          liveHostModeForPost,
+        );
+        if (taskGrantAction.requested) {
+          const workerMentions = args.mentions.filter(
+            (name) => name !== 'all' && name !== SWARM_COORDINATOR_NAME,
+          );
+          if (workerMentions.length === 0) {
+            fail(
+              'INVALID_REQUEST',
+              'Per-task read-only grant parameters on swarm_post require explicit worker recipient(s) in mentions[].',
+            );
+          }
+        }
         const validatedArtifactIds = this.assertSwarmArtifactIdsAuthorized(
           swarm.id,
           grant,
@@ -3148,6 +3368,59 @@ export class SwarmService {
         }
 
         if (!routed.replayed) {
+          if (taskGrantAction.requested) {
+            const host = this.ports.host(swarm.project_id);
+            for (const targetName of args.mentions) {
+              if (targetName === 'all' || targetName === SWARM_COORDINATOR_NAME) continue;
+              let targetMember: SwarmMemberRecord | null = null;
+              try {
+                targetMember = this.store.getMember(swarm.id, targetName);
+              } catch {
+                targetMember = null;
+              }
+              if (!targetMember || targetMember.role !== 'worker' || targetMember.member_state === 'killed') {
+                continue;
+              }
+              if (taskGrantAction.revoke) {
+                const hadGrant = Boolean(targetMember.task_read_grant);
+                this.store.updateMemberState(swarm.id, targetMember.name, {
+                  task_read_grant: null,
+                });
+                if (hadGrant && targetMember.active_grant_id) {
+                  try {
+                    host.store?.revoke?.(targetMember.active_grant_id, 'permission_changed');
+                  } catch {}
+                  this.executeMemberCancel(swarm, null, {
+                    target_name: targetMember.name,
+                    reason: 'Per-task read-only grant was revoked by @coordinator.',
+                  });
+                }
+              } else {
+                this.store.updateMemberState(swarm.id, targetMember.name, {
+                  task_read_grant: taskGrantAction.grant
+                    ? { ...taskGrantAction.grant, granted_at_seq: routed.message.seq }
+                    : null,
+                });
+              }
+            }
+          } else if (
+            member.role === 'coordinator' &&
+            (args.kind === 'directive' || args.kind === 'handoff')
+          ) {
+            for (const targetName of args.mentions) {
+              if (targetName === 'all' || targetName === SWARM_COORDINATOR_NAME) continue;
+              try {
+                const targetMember = this.store.getMember(swarm.id, targetName);
+                if (
+                  targetMember.role === 'worker' &&
+                  targetMember.task_read_grant &&
+                  (targetMember.member_state === 'waiting' || targetMember.member_state === 'stopped')
+                ) {
+                  this.reclaimTaskReadGrantIfFinished(swarm.id, targetMember.name);
+                }
+              } catch {}
+            }
+          }
           for (const receipt of routed.receipts) {
             if (receipt.status === 'deferred_working') {
               this.deferredUncountedWakes.add(this.memberKey(swarm.id, receipt.target_name));
@@ -3339,6 +3612,17 @@ export class SwarmService {
               'allow_external_read requires the host conversation to allow external reads (ask, auto, or full_access).',
             );
           }
+          this.validateAndBuildTaskReadGrant(
+            swarm,
+            member,
+            {
+              external_read_dirs: args.external_read_dirs,
+              public_web_read: args.public_web_read,
+              public_web_origins: args.public_web_origins,
+              task_workstream_id: args.task_workstream_id,
+            },
+            liveHostMode,
+          );
         }
 
         const createdWorktrees = new Map<
@@ -3436,6 +3720,18 @@ export class SwarmService {
               permission: args.permission,
               ...(args.allow_external_read !== undefined
                 ? { allow_external_read: args.allow_external_read }
+                : {}),
+              ...(args.external_read_dirs !== undefined
+                ? { external_read_dirs: args.external_read_dirs }
+                : {}),
+              ...(args.public_web_read !== undefined
+                ? { public_web_read: args.public_web_read }
+                : {}),
+              ...(args.public_web_origins !== undefined
+                ? { public_web_origins: args.public_web_origins }
+                : {}),
+              ...(args.task_workstream_id !== undefined
+                ? { task_workstream_id: args.task_workstream_id }
                 : {}),
               workspace: args.workspace,
               target_checkout_id: args.target_checkout_id,
@@ -3963,6 +4259,15 @@ export class SwarmService {
               this.store.updateLanding(swarm.id, activeStaging.id, {
                 verified_tree_oid: ws.verified_tree_oid,
               });
+            }
+          }
+          for (const m of allMembers) {
+            if (m.role !== 'worker' || !m.task_read_grant?.workstream_id) continue;
+            const boundWs = updatedSwarm.overview.workstreams.find(
+              (ws) => ws.id === m.task_read_grant?.workstream_id,
+            );
+            if (!boundWs || SWARM_TERMINAL_WORKSTREAM_STATUSES.has(boundWs.status)) {
+              this.store.updateMemberState(swarm.id, m.name, { task_read_grant: null });
             }
           }
         }
@@ -5406,6 +5711,8 @@ export class SwarmService {
       effectivePermission,
       permissionMode,
       effectiveAllowExternalRead,
+      effectiveExternalReadDirs,
+      effectivePublicWebRead,
       swarmControls,
       nativeControls,
     } = this.memberTurnControls(swarm, member);
@@ -5542,6 +5849,8 @@ export class SwarmService {
         checkout_id: member.checkout_id,
         workspace_jailed: workspaceJailed,
         ...(effectiveAllowExternalRead ? { allow_external_read: true } : {}),
+        ...(effectiveExternalReadDirs ? { external_read_dirs: effectiveExternalReadDirs } : {}),
+        ...(effectivePublicWebRead ? { public_web_read: effectivePublicWebRead } : {}),
         swarm: grantMeta,
         ...(claudeNativePerm ? { native_permissions: claudeNativePerm } : {}),
       });
@@ -5580,6 +5889,10 @@ export class SwarmService {
         freshControls.permissionMode !== permissionMode ||
         freshControls.effectivePermission !== effectivePermission ||
         freshControls.effectiveAllowExternalRead !== effectiveAllowExternalRead ||
+        canonical(freshControls.effectiveExternalReadDirs ?? null) !==
+          canonical(effectiveExternalReadDirs ?? null) ||
+        canonical(freshControls.effectivePublicWebRead ?? null) !==
+          canonical(effectivePublicWebRead ?? null) ||
         Boolean(freshControls.swarmControls.mcp_only_native_tools) !==
           Boolean(swarmControls.mcp_only_native_tools);
       if (permissionsDrifted) {
@@ -5642,6 +5955,16 @@ export class SwarmService {
                       : effectiveAllowExternalRead
                         ? 'You are read-only (no file edits, command execution, or task browser), with explicit permission to read non-sensitive external files outside the workspace (note: images_read and video_frames remain restricted to workspace files). Do not disclose secrets: board posts and attachments are visible to all members.'
                         : 'You are read-only and project-jailed (no file edits, command execution, external directories, or task browser). For external information use swarm_post(kind="question", mentions=["coordinator"]) to request a verified, shareable excerpt (or ask @coordinator to enable allow_external_read if needed). Identify the source and fields needed without disclosing secrets: board posts and attachments are visible to all members.',
+                ...(effectiveExternalReadDirs
+                  ? [
+                      `Task-scoped external read-only directory grant active for this task (auto-reclaimed on task end): ${effectiveExternalReadDirs.join(', ')}. Sensitive files remain excluded.`,
+                    ]
+                  : []),
+                ...(effectivePublicWebRead
+                  ? [
+                      `Task-scoped stateless public web read-only grant active for this task (zero-login ephemeral isolation, no local ports or cross-origin hops, auto-reclaimed on task end${effectivePublicWebRead.allowed_origins?.length ? `; allowed origins: ${effectivePublicWebRead.allowed_origins.join(', ')}` : ''}): you may use browser_open, browser_navigate, browser_snapshot, browser_screenshot, browser_tabs, and browser_release.`,
+                    ]
+                  : []),
                 `When you complete your task or hit a blocker, call \`swarm_post\` (kind="result" or "blocker", mentions=["${spawner}"]) with concise evidence so @${spawner} is woken to inspect and accept your work.`,
                 ...(snapshotBaseOid
                   ? [
@@ -5897,6 +6220,7 @@ export class SwarmService {
       this.authorizedForks.delete(sessionId);
       this.activeSessionToMember.delete(sessionId);
       this.resumedSessions.delete(sessionId);
+      this.closeWorkerSessionBrowsersQuietly(swarm.project_id, sessionId);
       const errObj = publicError(error);
       if (attachedMainTurn) {
         let sessionRegistered = false;
@@ -6184,6 +6508,7 @@ export class SwarmService {
     const wasAttachedToMain = this.mainAttachedSessions.delete(sessionId);
     const swarm = this.store.getSwarm(swarmId);
     const member = this.store.getMember(swarmId, memberName);
+    this.closeWorkerSessionBrowsersQuietly(swarm.project_id, sessionId);
     if (member.active_grant_id !== grantId) {
       try {
         this.ports.host(swarm.project_id).store.revoke(grantId);
@@ -6241,6 +6566,7 @@ export class SwarmService {
     if (member.member_state === 'killed') return;
 
     if (settlement.outcome === 'unknown') {
+      this.reclaimTaskReadGrantIfFinished(swarmId, memberName);
       this.updateMemberStateAndEmit(swarmId, memberName, {
         member_state: 'unknown',
         runtime_state: 'cold',
@@ -6445,6 +6771,7 @@ export class SwarmService {
           delivered_seq: Math.max(0, latestFailed.acked_seq),
         });
       }
+      this.reclaimTaskReadGrantIfFinished(swarmId, memberName);
       this.updateMemberStateAndEmit(swarmId, memberName, {
         member_state: 'failed',
         runtime_state: 'cold',
@@ -6471,6 +6798,9 @@ export class SwarmService {
         pending.interjectionIds.find(id =>
           this.ports.canResumeInterjection?.(swarm.host_conversation_id, id, sessionId));
       if (resume) pending.wakeInterjectionId = resume;
+      if (!resume) {
+        this.reclaimTaskReadGrantIfFinished(swarmId, memberName);
+      }
       this.updateMemberStateAndEmit(swarmId, memberName, {
         member_state: resume && swarm.status === 'active' ? 'queued' : 'stopped',
         runtime_state: 'cold',
@@ -6501,6 +6831,7 @@ export class SwarmService {
           delivered_seq: Math.max(0, currentFailed.acked_seq),
         });
       }
+      this.reclaimTaskReadGrantIfFinished(swarmId, memberName);
       this.updateMemberStateAndEmit(
         swarmId,
         memberName,
@@ -6624,6 +6955,7 @@ export class SwarmService {
         nextMemberState = 'waiting_for_user';
       }
     }
+    this.reclaimTaskReadGrantIfFinished(swarmId, memberName);
     this.updateMemberStateAndEmit(swarmId, memberName, {
       member_state: nextMemberState,
       runtime_state: 'warm',

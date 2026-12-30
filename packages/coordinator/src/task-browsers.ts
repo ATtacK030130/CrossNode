@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { CrossnodeError, type Grant } from '../../contracts/src/index.ts';
+import { isPublicWebOriginString } from '../../contracts/src/swarm-tools.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { Browsers } from './browsers.ts';
@@ -381,6 +382,52 @@ export class TaskBrowsers {
       return target;
     }
     return null;
+  }
+  private swarmWorkerConversationTarget(host: Host, grant: Grant): BrowserTaskTarget | null {
+    if (grant.swarm?.role !== 'worker' || !grant.public_web_read) return null;
+    try {
+      const row = this.db
+        .prepare(
+          `SELECT c.id FROM swarms s JOIN conversations c ON c.id = s.host_conversation_id
+           WHERE s.id = ? AND s.project_id = ? AND c.project_id = ? AND c.deleted_at IS NULL`,
+        )
+        .get(grant.swarm.swarm_id, host.config.workspace.id, host.config.workspace.id) as
+        | { id?: unknown }
+        | undefined;
+      if (!row?.id) return null;
+      const target = { kind: 'conversation' as const, id: String(row.id) };
+      this.assertTarget(host, target);
+      return target;
+    } catch {
+      return null;
+    }
+  }
+  async closeOwnerSessionTabs(host: Host, ownerSessionId: string): Promise<number> {
+    if (!ownerSessionId) return 0;
+    let rows: Array<{ kind: string; target_id: string; browser_id: string }> = [];
+    try {
+      rows = this.db
+        .prepare(
+          'SELECT kind, target_id, browser_id FROM task_browser_tabs WHERE project_id=? AND owner_session_id=?',
+        )
+        .all(host.config.workspace.id, ownerSessionId) as Array<{
+        kind: string;
+        target_id: string;
+        browser_id: string;
+      }>;
+    } catch {
+      return 0;
+    }
+    let closed = 0;
+    for (const row of rows) {
+      await this.close(
+        host,
+        { kind: row.kind as BrowserTaskTarget['kind'], id: String(row.target_id) },
+        String(row.browser_id),
+      ).catch(() => {});
+      closed++;
+    }
+    return closed;
   }
   private settings(host: Host, target: BrowserTaskTarget) {
     const row = this.db
@@ -936,6 +983,7 @@ export class TaskBrowsers {
       profile_id?: string;
       profile_mode?: 'project' | 'ephemeral' | 'named';
       owner_session_id?: string;
+      allowed_public_origins?: string[];
     },
     beforeNavigate?: () => void,
     ownerPreview = false,
@@ -965,6 +1013,7 @@ export class TaskBrowsers {
       profile_id?: string;
       profile_mode?: 'project' | 'ephemeral' | 'named';
       owner_session_id?: string;
+      allowed_public_origins?: string[];
     },
     timing: BrowserOpenTiming,
     beforeNavigate?: () => void,
@@ -1166,6 +1215,7 @@ export class TaskBrowsers {
         height,
         displayScale: p.device_scale_factor,
         navigation_mode: navigationMode,
+        ...(p.allowed_public_origins?.length ? { allowed_public_origins: p.allowed_public_origins } : {}),
         ...(authorizeServiceSubresource ? { authorizeServiceSubresource } : {}),
         ...(p.profile_id ? { profile_id: p.profile_id } : {}),
         ...(p.profile_mode ? { profile_mode: p.profile_mode } : {}),
@@ -1609,6 +1659,26 @@ export class TaskBrowsers {
       : grant.permission_mode === 'full_access' || !!local.profile_id && grant.command_profiles.includes(local.profile_id);
   }
   canAccess(host: Host, grant: Grant, id: string) {
+    if (grant.swarm?.role === 'worker') {
+      if (!grant.public_web_read) return false;
+      const binding = this.db
+        .prepare('SELECT * FROM task_browser_tabs WHERE browser_id=? AND project_id=?')
+        .get(id, host.config.workspace.id);
+      if (!binding) return false;
+      if (
+        binding.owner_only ||
+        binding.local_origin ||
+        binding.local_file_url ||
+        binding.profile_id !== null ||
+        String(binding.service_id ?? '') !== '' ||
+        String(binding.owner_session_id ?? '') !== grant.session_id
+      ) {
+        return false;
+      }
+      const target = this.swarmWorkerConversationTarget(host, grant);
+      if (!target || target.kind !== binding.kind || target.id !== binding.target_id) return false;
+      return this.settings(host, target)?.enabled !== false && this.allowedWeb(host, grant, target);
+    }
     const binding = this.db
       .prepare(
         'SELECT * FROM task_browser_tabs WHERE browser_id=? AND project_id=?',
@@ -1630,6 +1700,42 @@ export class TaskBrowsers {
     );
   }
   agentList(host: Host, grant: Grant) {
+    if (grant.swarm?.role === 'worker') {
+      const target = this.swarmWorkerConversationTarget(host, grant);
+      const webOk =
+        Boolean(grant.public_web_read) &&
+        Boolean(target) &&
+        this.settings(host, target!)?.enabled !== false &&
+        this.allowedWeb(host, grant, target!);
+      const tabs =
+        webOk && target
+          ? this.list(host, target).tabs.filter(
+              (tab) => tab.active && this.canAccess(host, grant, tab.browser_id),
+            )
+          : [];
+      return {
+        target: webOk ? target : null,
+        tabs,
+        services: [],
+        auto_open: false,
+        web_enabled: webOk,
+        local_preview: {
+          available: false,
+          requires_service_registration: false,
+          execution_node_id: host.config.node_id,
+          origins: [] as string[],
+        },
+        public_web: {
+          available: webOk,
+          can_open: webOk,
+          requires_service_registration: false,
+          legacy_service_id: PUBLIC_WEB_SERVICE_ID,
+          ...(grant.public_web_read?.allowed_origins?.length
+            ? { allowed_origins: grant.public_web_read.allowed_origins }
+            : {}),
+        },
+      };
+    }
     const target = this.targetForGrant(host, grant);
     if (!target)
       return {
@@ -1702,6 +1808,105 @@ export class TaskBrowsers {
     },
     beforeNavigate?: () => void,
   ) {
+    if (grant.swarm?.role === 'worker') {
+      if (!grant.public_web_read) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser action was not executed: Swarm workers cannot access the task browser unless @coordinator grants per-task public_web_read. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or interact with the page.',
+        );
+      }
+      if (!args.url || isFileUrl(args.url)) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser open was not executed: Swarm worker public web grant requires a public HTTP(S) URL (local files and loopback previews are excluded).',
+        );
+      }
+      if (args.service_id && args.service_id !== PUBLIC_WEB_SERVICE_ID) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser open was not executed: Swarm worker public web grant cannot access project services.',
+        );
+      }
+      if (args.profile_id || (args.profile_mode && args.profile_mode !== 'ephemeral')) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser open was not executed: Swarm worker public web grant enforces zero-login ephemeral isolation; persistent or project profiles are not permitted.',
+        );
+      }
+      const parsedTarget = publicBrowserTarget(args.url);
+      if (!isPublicWebOriginString(parsedTarget.origin)) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser open was not executed: public web grant cannot access local, private, or internal network hostnames.',
+        );
+      }
+      const configuredOrigins = grant.public_web_read.allowed_origins;
+      if (configuredOrigins?.length && !configuredOrigins.includes(parsedTarget.origin)) {
+        fail(
+          'SCOPE_DENIED',
+          `Browser open was not executed: URL origin "${parsedTarget.origin}" is outside the task's authorized public web origins (${configuredOrigins.join(', ')}). Ask @coordinator if another origin is needed.`,
+        );
+      }
+      const pinnedOrigins = configuredOrigins?.length
+        ? [...configuredOrigins]
+        : [parsedTarget.origin];
+      const workerTarget = this.swarmWorkerConversationTarget(host, grant);
+      if (
+        !workerTarget ||
+        this.settings(host, workerTarget)?.enabled === false ||
+        !this.allowedWeb(host, grant, workerTarget)
+      ) {
+        fail(
+          'SCOPE_DENIED',
+          'Browser access is disabled on the host conversation for public web pages.',
+        );
+      }
+      if (args.reuse_tab === true) {
+        const reusable = this.list(host, workerTarget)
+          .tabs.filter((tab) => tab.active && this.canAccess(host, grant, tab.browser_id))
+          .find((tab) => {
+            try {
+              return Boolean(tab.url) && new URL(tab.url!).origin === parsedTarget.origin;
+            } catch {
+              return false;
+            }
+          });
+        if (reusable) return reusable;
+      }
+      const workerBrowserId =
+        'task-browser-' +
+        createHash('sha256')
+          .update(grant.id + '\0' + args.idempotency_key)
+          .digest('hex')
+          .slice(0, 32);
+      return this.open(
+        host,
+        workerTarget,
+        {
+          id: workerBrowserId,
+          url: parsedTarget.href,
+          ...(args.viewport ? { width: args.viewport.width, height: args.viewport.height } : {}),
+          profile_mode: 'ephemeral',
+          native_view: false,
+          owner_session_id: grant.session_id,
+          allowed_public_origins: pinnedOrigins,
+        },
+        () => {
+          beforeNavigate?.();
+          this.assertTarget(host, workerTarget);
+          if (
+            this.settings(host, workerTarget)?.enabled === false ||
+            !this.allowedWeb(host, grant, workerTarget)
+          ) {
+            fail('SCOPE_DENIED', 'Task browser authorization changed during startup.');
+          }
+        },
+        false,
+        undefined,
+        undefined,
+        grant,
+      );
+    }
     const target = this.targetForGrant(host, grant);
     const projectFile = isFileUrl(args.url) && (!args.service_id || args.service_id === PUBLIC_WEB_SERVICE_ID);
     let localPreview: LocalPreview | undefined;
@@ -1725,12 +1930,6 @@ export class TaskBrowsers {
       }
     }
     const publicWeb = !args.service_id || args.service_id === PUBLIC_WEB_SERVICE_ID;
-    if (grant.swarm?.role === 'worker') {
-      fail(
-        'SCOPE_DENIED',
-        'Browser action was not executed: Swarm workers cannot access the task browser. Ask @coordinator via swarm_post(kind="question", mentions=["coordinator"]) to inspect or interact with the page.',
-      );
-    }
     if (
       !target ||
       this.settings(host, target)?.enabled === false ||

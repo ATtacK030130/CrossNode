@@ -73,6 +73,79 @@ export const swarmGrantSchema = z
   .strict();
 export type SwarmGrantMetadata = z.infer<typeof swarmGrantSchema>;
 
+const PRIVATE_OR_INTERNAL_HOST_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.localdomain',
+  '.internal',
+  '.intranet',
+  '.lan',
+  '.home',
+  '.home.arpa',
+  '.corp',
+  '.private',
+  '.arpa',
+];
+
+export function isPublicWebOriginString(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+    if (url.username || url.password || !url.hostname) return false;
+    if (url.pathname !== '/' || url.search || url.hash) return false;
+    if (url.origin !== value) return false;
+    const host = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase();
+    if (!host || host === 'localhost' || host === '0.0.0.0' || host === '::1' || host === '::') {
+      return false;
+    }
+    if (PRIVATE_OR_INTERNAL_HOST_SUFFIXES.some((suffix) => host.endsWith(suffix))) {
+      return false;
+    }
+    if (
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+      /^0\./.test(host) ||
+      /^f[cd][0-9a-f]{2}:/i.test(host) ||
+      /^fe[89ab][0-9a-f]:/i.test(host) ||
+      /^::ffff:/i.test(host)
+    ) {
+      return false;
+    }
+    // Reject single-label hostnames that are not valid IP literals.
+    if (!host.includes('.') && !host.includes(':')) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const swarmPublicWebOriginSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(256)
+  .refine(
+    isPublicWebOriginString,
+    'Use a public HTTP(S) origin without path, credentials, or local/private address (e.g. https://github.com).',
+  );
+
+export const swarmExternalReadDirSchema = z.string().trim().min(1).max(1024);
+
+export const swarmTaskReadGrantSchema = z
+  .object({
+    external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+    public_web_read: z.boolean().optional(),
+    public_web_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+    workstream_id: id.nullable().optional(),
+    granted_at_seq: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type SwarmTaskReadGrant = z.infer<typeof swarmTaskReadGrantSchema>;
+
 export const swarmToolNames = [
   'swarm_status',
   'swarm_post',
@@ -112,6 +185,14 @@ export const swarmToolSchemas = {
       evidence_op_ids: z.array(id).max(50).default([]),
       artifact_ids: z.array(id).max(20).default([]),
       interrupt_if_unsteerable: z.boolean().default(false),
+      /** Coordinator only: optional per-task read-only grant for mentioned worker(s), automatically
+       * reclaimed when the task turn settles (or when task_workstream_id reaches a terminal status).
+       * Kept optional without schema defaults so older Hosts accept normal swarm_post calls. */
+      external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+      public_web_read: z.boolean().optional(),
+      public_web_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+      task_workstream_id: id.optional(),
+      revoke_task_read_grant: z.boolean().optional(),
     })
     .strict(),
   swarm_read_board: z
@@ -155,6 +236,12 @@ export const swarmToolSchemas = {
        * conversation permits external reads (ask/auto/full_access). No schema default for backwards
        * compatibility with Hosts running an earlier build. */
       allow_external_read: z.boolean().optional(),
+      /** Optional per-task scoped read-only grants (default off; reclaimed automatically when the
+       * task turn settles or when task_workstream_id reaches a terminal status). */
+      external_read_dirs: z.array(swarmExternalReadDirSchema).max(16).optional(),
+      public_web_read: z.boolean().optional(),
+      public_web_origins: z.array(swarmPublicWebOriginSchema).max(16).optional(),
+      task_workstream_id: id.optional(),
       workspace: swarmWorkspaceModeSchema.default('inherit'),
       /** Only for workspace="worktree": start from the current content (when omitted), or from the last
        * commit. No schema default: the bridge would add it to every call, and a Host that is still
