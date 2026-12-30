@@ -34,6 +34,7 @@ export interface ResolvedOperatorConnection {
   stateDir?: string;
   pluginDir?: string;
   dataDir?: string;
+  nodeCommand?: string;
   endpointSource: OperatorEndpointSource;
   tokenSource: OperatorTokenSource;
   endpointFile?: string;

@@ -203,15 +203,22 @@ async function buildGrokBotSetupReport(discoveryOptions) {
           expected_endpoint_file: endpointFile,
           expected_credentials_file: credentialsFile,
         },
-    grokbot_mcp_stdio_config: {
-      mcpServers: {
-        'crossnode-operator': {
-          command: 'node',
-          args: [paths.mcpStdioPath, '--endpoint-file', endpointFile],
+    grokbot_mcp_stdio_config: (() => {
+      const nodeExec =
+        resolved?.nodeCommand ??
+        (path.basename(process.execPath).toLowerCase().startsWith('node')
+          ? toPosixPath(process.execPath)
+          : 'node');
+      return {
+        mcpServers: {
+          'crossnode-operator': {
+            command: nodeExec,
+            args: [paths.mcpStdioPath, '--endpoint-file', endpointFile],
+          },
         },
-      },
-      mcp_stdio_script: paths.mcpStdioPath,
-    },
+        mcp_stdio_script: paths.mcpStdioPath,
+      };
+    })(),
     grokbot_mcp_http_config: resolved
       ? {
           url: resolved.mcpHttpUrl,
@@ -232,13 +239,28 @@ async function buildGrokBotSetupReport(discoveryOptions) {
     cli_paths: {
       active_cli_script: paths.cliPath,
     },
-    cli_examples: [
-      `node "${paths.cliPath}" overview --endpoint-file "${endpointFile}" --json`,
-      `node "${paths.cliPath}" inbox --endpoint-file "${endpointFile}" --json`,
-      `node "${paths.cliPath}" chat create --project "<project_id>" --text "Fix failing test and verify" --worktree --wait --endpoint-file "${endpointFile}" --json`,
-      `node "${paths.cliPath}" chat send "<conversation_id>" --text "Follow up" --wait --endpoint-file "${endpointFile}" --json`,
-      `node "${paths.cliPath}" chat wait "<conversation_id>" --endpoint-file "${endpointFile}" --json`,
-    ],
+    cli_examples: (() => {
+      const nodeExec =
+        resolved?.nodeCommand ??
+        (path.basename(process.execPath).toLowerCase().startsWith('node')
+          ? toPosixPath(process.execPath)
+          : 'node');
+      const isWinPath =
+        process.platform === 'win32' && /[\\/\s]/.test(nodeExec) && nodeExec !== 'node';
+      const prefix = isWinPath
+        ? `& '${nodeExec.replace(/'/g, "''")}' '${paths.cliPath.replace(/'/g, "''")}'`
+        : `${nodeExec === 'node' ? 'node' : `"${nodeExec}"`} "${paths.cliPath}"`;
+      const epArg = isWinPath
+        ? `--endpoint-file '${endpointFile.replace(/'/g, "''")}'`
+        : `--endpoint-file "${endpointFile}"`;
+      return [
+        `${prefix} overview ${epArg} --json`,
+        `${prefix} inbox ${epArg} --json`,
+        `${prefix} chat create --project "<project_id>" --text "Fix failing test and verify" --worktree --wait ${epArg} --json`,
+        `${prefix} chat send "<conversation_id>" --text "Follow up" --wait ${epArg} --json`,
+        `${prefix} chat wait "<conversation_id>" ${epArg} --json`,
+      ];
+    })(),
     skill_path: paths.skillPath,
     available_mcp_tools: listOperatorTools().map((t) => t.name),
   };

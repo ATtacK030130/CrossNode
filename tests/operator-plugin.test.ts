@@ -1306,7 +1306,219 @@ test('discovery error messages and plugin-data/operator fallback work cleanly', 
     assert.equal(resolved.endpoint, 'http://127.0.0.1:45555');
     assert.equal(resolved.token, 'cn_op_fallback_tok_123');
     assert.equal(listOperatorTools().length, 11);
+
+    // Explicit --endpoint-file takes precedence over CROSSNODE_OPERATOR_ENDPOINT env
+    const explicitEndpointFile = path.join(pluginDataDir, 'operator-endpoint.json');
+    const resolvedExplicitFile = await resolveOperatorConnection({
+      endpointFile: explicitEndpointFile,
+      env: { CROSSNODE_OPERATOR_ENDPOINT: 'http://127.0.0.1:59999' },
+    });
+    assert.equal(resolvedExplicitFile.endpoint, 'http://127.0.0.1:45555');
+    assert.equal(resolvedExplicitFile.token, 'cn_op_fallback_tok_123');
+
+    // Explicit --endpoint differing from discovered appDataDir endpointDoc must not leak mismatched global token
+    const xdgRoot = path.join(tmp, 'xdg');
+    const globalOpData = path.join(xdgRoot, 'crossnode', 'plugin-data', 'operator');
+    await fs.mkdir(globalOpData, { recursive: true });
+    const globalCreds = path.join(globalOpData, 'credentials.operator.json');
+    await fs.writeFile(globalCreds, JSON.stringify({ token: 'cn_op_global_tok_45555' }), 'utf8');
+    await fs.writeFile(
+      path.join(globalOpData, 'operator-endpoint.json'),
+      JSON.stringify({ endpoint: 'http://127.0.0.1:45555', credentials_file: globalCreds }),
+      'utf8',
+    );
+    await assert.rejects(
+      () =>
+        resolveOperatorConnection({
+          endpoint: 'http://127.0.0.1:58888',
+          platform: 'linux',
+          home: tmp,
+          env: { XDG_DATA_HOME: xdgRoot },
+        }),
+      (err: unknown) =>
+        err instanceof OperatorDiscoveryError && err.code === 'OPERATOR_TOKEN_NOT_FOUND',
+    );
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
+  }
+});
+
+test('Epoch 2 blind-review regressions: durable external request_id replay/conflict, real Swarm snapshot-derived swarm_settled & distinct member failure Webhooks, node_command discovery, and PowerShell CLI format', async (t) => {
+  const deliveries: Array<Record<string, unknown>> = [];
+  const webhookServer = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    }
+    deliveries.push(JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  await new Promise<void>((resolve) => webhookServer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise<void>((resolve) => webhookServer.close(() => resolve())));
+  const webhookUrl = `http://127.0.0.1:${(webhookServer.address() as AddressInfo).port}/hook`;
+
+  const env = await setupHostWithBackend(t);
+  const pluginSource = await prepareOperatorPluginDir(env.tempDir);
+  await env.call('plugins.install', { source: pluginSource });
+
+  const callHost = <T = OperatorPluginStatus>(method: string, params: Record<string, unknown> = {}) =>
+    env.call<T>('plugins.call', { id: 'operator', method, params });
+
+  const status = await callHost<OperatorPluginStatus>('status');
+  const discovered = await resolveOperatorConnection({ endpointFile: status.endpoint_file, env: {} });
+  assert.equal(discovered.nodeCommand, status.node_command);
+  const endpointJson = JSON.parse(await fs.readFile(status.endpoint_file, 'utf8')) as {
+    node_command?: string;
+  };
+  assert.equal(endpointJson.node_command, status.node_command);
+
+  // 1. External request_id durable write deduplication & IDEMPOTENCY_CONFLICT rejected outcome
+  const rpcClient = new OperatorHttpClient({
+    endpoint: discovered.endpoint,
+    token: discovered.token,
+  });
+  const sharedReqId = 'ext_durable_req_' + randomUUID().replace(/[^a-zA-Z0-9_-]/g, '');
+  const upsertParams = {
+    scope_kind: 'global',
+    slug: 'operator-durable-idempotency',
+    title: 'Durable Request ID',
+    summary: 'Verify external request_id deduplication',
+    content: 'Initial revision content',
+    reason: 'regression test',
+  };
+
+  const firstUpsert = (await rpcClient.invokeRpc('memory.upsert', upsertParams, sharedReqId)) as {
+    entry?: { current_rev?: number };
+    current_rev?: number;
+  };
+  const rev1 = firstUpsert.entry?.current_rev ?? firstUpsert.current_rev;
+  assert.equal(rev1, 1);
+
+  // Exact same request_id + identical params (still without expected_rev!) must replay rev 1 instead of failing
+  const replayedUpsert = (await rpcClient.invokeRpc('memory.upsert', upsertParams, sharedReqId)) as {
+    entry?: { current_rev?: number };
+    current_rev?: number;
+  };
+  assert.equal(replayedUpsert.entry?.current_rev ?? replayedUpsert.current_rev, 1);
+
+  // Same request_id + mutated params must fail pre-dispatch with IDEMPOTENCY_CONFLICT & outcome: 'rejected'
+  await assert.rejects(
+    () =>
+      rpcClient.invokeRpc(
+        'memory.upsert',
+        { ...upsertParams, content: 'Conflicting intent' },
+        sharedReqId,
+      ),
+    (err: unknown) =>
+      err instanceof OperatorRpcError &&
+      err.code === 'IDEMPOTENCY_CONFLICT' &&
+      err.outcome === 'rejected',
+  );
+
+  // 2. Real Swarm snapshot-derived swarm_settled + distinct member failure Webhooks + swarm.usage_limit.waiting
+  await callHost<OperatorPluginStatus>('configure_webhook', {
+    enabled: true,
+    url: webhookUrl,
+    events: ['swarm_settled', 'swarm_attention', 'usage_limit'],
+  });
+
+  const projects = await env.call<Array<{ id: string }>>('projects.list');
+  const projectId = projects[0]!.id;
+  const hostChatId = 'conv_op_swarm_' + randomUUID().slice(0, 8);
+  const swarmId = 'swarm_real_settle_1';
+  env.backend.swarmStore.createSwarm({
+    swarm_id: swarmId,
+    project_id: projectId,
+    host_conversation_id: hostChatId,
+    title: 'Snapshot Settled Swarm',
+    goal: 'Verify snapshot-derived swarm_settled webhook',
+    initial_prompt: 'Run plugin verification',
+    permission_ceiling: 'workspace_full',
+    coordinator: {
+      agent_profile_id: 'profile_op_test',
+      provider: 'claude',
+      node_id: 'local',
+      model: 'opus',
+      checkout_id: 'primary',
+    },
+  });
+
+  const projectHost = env.backend.hosts.get(projectId)!;
+
+  // Two distinct member failures within 5s must BOTH deliver swarm_attention (not swallowed by coarse swarm_id dedupe)
+  projectHost.store.event('owner', 'fail_a', 'swarm.member.state_changed', {
+    project_id: projectId,
+    swarm_id: swarmId,
+    member_name: 'worker-a',
+    member_state: 'failed',
+  });
+  projectHost.store.event('owner', 'fail_b', 'swarm.member.state_changed', {
+    project_id: projectId,
+    swarm_id: swarmId,
+    member_name: 'worker-b',
+    member_state: 'failed',
+  });
+  // Real swarm.usage_limit.waiting must deliver usage_limit
+  projectHost.store.event('owner', 'ul_wait_1', 'swarm.usage_limit.waiting', {
+    project_id: projectId,
+    swarm_id: swarmId,
+    member_name: 'worker-a',
+  });
+
+  await waitUntil(() => deliveries.length >= 3, '2 distinct swarm_attention + 1 usage_limit webhooks');
+  assert.equal(
+    deliveries.filter((d) => d.event_type === 'swarm_attention').length,
+    2,
+    'Two distinct member failures within 5s must both fire swarm_attention',
+  );
+  assert.equal(deliveries.filter((d) => d.event_type === 'usage_limit').length, 1);
+
+  // Transition real Swarm in SwarmStore into round-standby (all workstreams terminal + coordinator waiting_for_user)
+  env.backend.swarmStore.updateOverview(swarmId, 'coordinator', {
+    idempotency_key: 'ov_terminal_1',
+    workstreams: [{ id: 'ws-done', title: 'Plugin verified', status: 'verified' }],
+  });
+  env.backend.swarmStore.updateMemberState(swarmId, 'coordinator', {
+    member_state: 'waiting_for_user',
+    runtime_state: 'warm',
+    delivered_seq: 1,
+  });
+  projectHost.store.event('owner', 'coord_idle_1', 'swarm.member.state_changed', {
+    project_id: projectId,
+    swarm_id: swarmId,
+    member_name: 'coordinator',
+    member_state: 'waiting_for_user',
+  });
+
+  await waitUntil(
+    () => deliveries.some((d) => d.event_type === 'swarm_settled'),
+    'snapshot-derived swarm_settled webhook delivery',
+  );
+  await pause(350);
+  // Coordinator entering waiting_for_user at round end must fire swarm_settled ONCE and NOT a spurious 3rd swarm_attention
+  assert.equal(deliveries.filter((d) => d.event_type === 'swarm_settled').length, 1);
+  assert.equal(deliveries.filter((d) => d.event_type === 'swarm_attention').length, 2);
+
+  // 3. grokbot-setup uses discovered nodeCommand and platform-accurate CLI snippet
+  const setupLines: string[] = [];
+  const setupExit = await runOperatorCli(
+    ['grokbot-setup', '--endpoint-file', status.endpoint_file, '--json'],
+    { stdout: (s) => setupLines.push(s), stderr: () => {} },
+  );
+  assert.equal(setupExit, 0);
+  const setupJson = JSON.parse(setupLines.join('\n')) as {
+    grokbot_mcp_stdio_config: {
+      mcpServers: { 'crossnode-operator': { command: string; args: string[] } };
+    };
+    cli_examples: string[];
+  };
+  assert.equal(
+    setupJson.grokbot_mcp_stdio_config.mcpServers['crossnode-operator'].command,
+    status.node_command,
+  );
+  assert.ok(setupJson.cli_examples[0]?.includes('--endpoint-file'));
+  if (process.platform === 'win32') {
+    assert.ok(setupJson.cli_examples[0]?.startsWith("& '"), setupJson.cli_examples[0]);
   }
 });

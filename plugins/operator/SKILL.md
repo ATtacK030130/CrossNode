@@ -23,8 +23,8 @@ When the **Operator Bridge** (`operator`) plugin is enabled in Crossnode, it bin
 - **Custom `--state-dir`**: `<stateDir>/operator-endpoint.json` and `<stateDir>/plugin-data/operator/operator-endpoint.json`
 
 ### Key Discovery Rules
-- **Never hardcode fixed drive letters, ports, or repository paths**: Read `operator-endpoint.json` first. It gives you the live `endpoint`, `mcp_http_url`, `rpc_url`, `plugin_dir`, and `credentials_file` (`<dataDir>/credentials.operator.json`).
-- Run `node "<plugin_dir>/cn.mjs" grokbot-setup --json` once on the machine (or copy directly from Crossnode's **Operator Bridge** topbar popover / sidebar console) to get the ready-to-paste `mcpServers` JSON and CLI commands.
+- **Never hardcode fixed drive letters, ports, or repository paths**: Read `operator-endpoint.json` first. It gives you the live `endpoint`, `mcp_http_url`, `rpc_url`, `node_command` (works even when `node` is not on global `PATH`), `plugin_dir`, and `credentials_file` (`<dataDir>/credentials.operator.json`).
+- Run `& '<node_command>' '<plugin_dir>/cn.mjs' grokbot-setup --json` in PowerShell (or copy directly from Crossnode's **Operator Bridge** topbar popover / sidebar console) to get the ready-to-paste `mcpServers` JSON and CLI commands.
 
 ### A. Preferred: Pre-Bundled Stdio MCP (`mcp-stdio.mjs`)
 `mcp-stdio.mjs` is a standalone, single-file Node ESM bundle requiring zero `npm install`. It features **lazy auto-discovery** (starts cleanly even before Crossnode opens, automatically reconnects when Crossnode restarts on a new port or rotates its local token, and emits `notifications/progress` heartbeats when `_meta.progressToken` is supplied):
@@ -32,7 +32,7 @@ When the **Operator Bridge** (`operator`) plugin is enabled in Crossnode, it bin
 {
   "mcpServers": {
     "crossnode-operator": {
-      "command": "node",
+      "command": "<node_command_from_operator_endpoint_json>",
       "args": [
         "<plugin_dir>/mcp-stdio.mjs",
         "--endpoint-file",
@@ -47,15 +47,15 @@ When the **Operator Bridge** (`operator`) plugin is enabled in Crossnode, it bin
 Read `mcp_http_url` (`http://127.0.0.1:<port>/api/v1/operator/mcp`) and `credentials_file` from `operator-endpoint.json`, then send stateless `POST` JSON-RPC 2.0 requests with `Authorization: Bearer <token>` using the `token` inside `credentials_file`.
 
 ### C. Zero-Dependency CLI (`cn.mjs`)
-When running shell commands directly without MCP mounted, invoke `<plugin_dir>/cn.mjs` (taking `<plugin_dir>` from `operator-endpoint.json`). Prefer explicit flags (`--project`, `--text`, `--worktree`, `--wait`, `--json`) so Windows PowerShell quoting never mangles embedded JSON quotes:
+When running shell commands directly without MCP mounted, invoke `<plugin_dir>/cn.mjs` using `<node_command>` from `operator-endpoint.json` (in Windows PowerShell, prefix quoted executable paths with `&`). Prefer explicit flags (`--project`, `--text`, `--worktree`, `--wait`, `--endpoint-file`, `--json`) so Windows PowerShell quoting never mangles embedded JSON quotes:
 ```powershell
-node "<plugin_dir>/cn.mjs" grokbot-setup --json
-node "<plugin_dir>/cn.mjs" overview --json
-node "<plugin_dir>/cn.mjs" inbox --json
-node "<plugin_dir>/cn.mjs" chat create --project "<project_id>" --text "Implement feature and run tests" --worktree --wait --json
-node "<plugin_dir>/cn.mjs" chat send "<conversation_id>" --text "Follow up on test results" --wait --json
-node "<plugin_dir>/cn.mjs" chat wait "<conversation_id>" --json
-node "<plugin_dir>/cn.mjs" swarm start --project "<project_id>" --text "Parallelize backend fix and independent review" --wait --json
+& '<node_command>' '<plugin_dir>/cn.mjs' grokbot-setup --json
+& '<node_command>' '<plugin_dir>/cn.mjs' overview --endpoint-file '<endpoint_file>' --json
+& '<node_command>' '<plugin_dir>/cn.mjs' inbox --endpoint-file '<endpoint_file>' --json
+& '<node_command>' '<plugin_dir>/cn.mjs' chat create --project '<project_id>' --text 'Implement feature and run tests' --worktree --wait --endpoint-file '<endpoint_file>' --json
+& '<node_command>' '<plugin_dir>/cn.mjs' chat send '<conversation_id>' --text 'Follow up on test results' --wait --endpoint-file '<endpoint_file>' --json
+& '<node_command>' '<plugin_dir>/cn.mjs' chat wait '<conversation_id>' --endpoint-file '<endpoint_file>' --json
+& '<node_command>' '<plugin_dir>/cn.mjs' swarm start --project '<project_id>' --text 'Parallelize backend fix and independent review' --wait --endpoint-file '<endpoint_file>' --json
 ```
 
 ---

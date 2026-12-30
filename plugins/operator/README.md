@@ -26,23 +26,24 @@ plugins/operator/
 
 ## 2. 本机 `127.0.0.1` HTTP 桥接端点
 
-插件启用且总闸闭合（`enabled: true`）时，仅在 `127.0.0.1` 上监听随机首选端口，所有接口均要求 `Authorization: Bearer <token>`（`timingSafeEqual` 校验 SHA-256 令牌摘要）；当总闸断开（`enabled: false`）时统一返回 `403 OPERATOR_DISABLED`：
+插件启用且总闸闭合（`enabled: true`）时，仅在 `127.0.0.1` 上监听首选端口，所有接口均要求 `Authorization: Bearer <token>`（`timingSafeEqual` 校验 SHA-256 令牌摘要）；当总闸断开（`enabled: false`）时统一返回 `403 OPERATOR_PAUSED`：
 
 | 端点 | 说明 |
 | --- | --- |
-| `POST /mcp` | Streamable HTTP MCP 入口，暴露 11 个 `cn_*` 高层驾驶工具与内部事件总线零轮询等待 |
-| `POST /api/v1/rpc`（及 `/rpc`） | 标准 Owner RPC 网关（`{ api_version: "1", request_id, method, params }`），直通 Crossnode 全部管理接口，并对变更类调用记录写流水账本 |
-| `GET /api/v1/schema`（及 `/schema`） | 返回完整 Owner RPC JSON Schema 目录，供 `cn_rpc_schema` 离线检索 |
-| `GET /api/v1/events`（及 `/events`） | 项目级 Bearer SSE 实时事件流（支持 `?project_id=...&after=...` 断点追赶） |
+| `POST /api/v1/operator/mcp`（及 `/mcp`） | Streamable HTTP MCP 入口，暴露 11 个 `cn_*` 高层驾驶工具与宿主事件流等待 |
+| `POST /api/v1/rpc`（及 `/rpc`） | 标准 Owner RPC 网关（`{ api_version: "1", request_id, method, params }`），保留外部 `request_id` 幂等去重并直通 Crossnode 全部管理接口，对变更类调用记录写流水账本 |
+| `GET /api/v1/schema`（及 `/schema`） | 返回实时（及离线压缩回退）Owner RPC JSON Schema 目录，供 `cn_rpc_schema` 检索 |
+| `GET /api/v1/events`（及 `/events`） | 项目级 Bearer SSE 实时事件流（支持 `?project_id=...&after=...` 断点追赶与 `reset` 帧） |
 | `GET /api/v1/system-events`（及 `/system-events`） | 系统级 Bearer SSE 实时事件流 |
+| `GET /api/v1/session-events`（及 `/session-events`） | 会话级 Bearer SSE 完整事件流（支持 `?session_id=...&after=...`） |
 
 ---
 
 ## 3. 零配置自动发现与凭据隔离
 
-- **端点发现文件（`operator-endpoint.json`）**：监听成功后写入插件数据目录 `<dataDir>/operator-endpoint.json` 与工作台状态目录 `<stateDir>/operator-endpoint.json`（当运行在宿主真实 `CrossnodeWorkstation` 目录内时同步写入根发现文件），停用或退出时自动清理。
+- **端点发现文件（`operator-endpoint.json`）**：监听成功后写入插件数据目录 `<dataDir>/operator-endpoint.json` 与工作台状态目录 `<stateDir>/operator-endpoint.json`（当运行在宿主真实 `CrossnodeWorkstation` 目录内时同步写入根发现文件，内含 `node_command` 供无全局 Node 环境直接调用），停用或退出时自动清理。
 - **默认本机凭据（`credentials.operator.json`）**：以 `0600` 权限保存在 `<dataDir>/credentials.operator.json`。因命中 `credentials.*` 命名规则，Crossnode `p0-host` 文件工具天然拦截工作区内编码 Agent 读取该文件，防止受控子 Agent 越权提取外部控制面令牌。
-- **`mcp-stdio.mjs` 与 `cn.mjs` 自愈寻址**：每次请求按显式参数 → `CROSSNODE_OPERATOR_*` 环境变量 → `operator-endpoint.json` → `credentials.operator.json` 解析，遇到端口变更或 `401` 令牌轮换时自动重读凭据重试。
+- **`mcp-stdio.mjs` 与 `cn.mjs` 惰性自愈寻址**：基于惰性缓存按显式参数/`--endpoint-file` → `CROSSNODE_OPERATOR_*` 环境变量 → `operator-endpoint.json` → 同源 `credentials.operator.json` 解析，遇到端口变更或 `401` 令牌轮换时自动重发现并重试。
 
 ---
 

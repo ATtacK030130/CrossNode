@@ -1233,7 +1233,7 @@ const OPERATOR_TOOLS = [
             note
           });
         } catch (error) {
-          if (approved && !revalidated && knownRequestHash && error instanceof OperatorRpcError && error.outcome === "rejected" && (error.code === "APPROVAL_REVALIDATION_REQUIRED" || error.code === "APPROVAL_GRANT_EXPIRED")) {
+          if (approved && !revalidated && knownRequestHash && error instanceof OperatorRpcError && error.outcome === "rejected" && error.code === "APPROVAL_REVALIDATION_REQUIRED") {
             await executor.invokeRpc("approvals.revalidate", {
               project_id: projectId,
               operation_id: operationId,
@@ -2859,7 +2859,61 @@ const OPERATOR_TOOLS = [
         case "node_tool": {
           const projectId = requireField(args, "project_id");
           const toolName = requireField(args, "tool");
-          const toolArgs = isRecord(args.arguments) ? args.arguments : {};
+          const workspaceId = asString(args.workspace_id);
+          let toolArgs = isRecord(args.arguments) ? { ...args.arguments } : {};
+          if (workspaceId && workspaceId !== "primary") {
+            if (toolName === "git_status") {
+              return jsonTextResult(
+                await executor.invokeRpc("git.status", {
+                  project_id: projectId,
+                  workspace_id: workspaceId
+                })
+              );
+            }
+            if (toolName === "git_diff") {
+              return jsonTextResult(
+                await executor.invokeRpc("git.diff", {
+                  project_id: projectId,
+                  workspace_id: workspaceId,
+                  ...asString(toolArgs.path) ? { path: asString(toolArgs.path) } : {},
+                  staged: asBoolean(toolArgs.staged) ?? false
+                })
+              );
+            }
+            const worktrees = await executor.invokeRpc("workspaces.list", {
+              project_id: projectId
+            });
+            const matchedWt = (Array.isArray(worktrees) ? worktrees : []).find(
+              (wt) => isRecord(wt) && wt.id === workspaceId && typeof wt.root === "string"
+            );
+            if (!matchedWt) {
+              throw new Error(
+                `Worktree "${workspaceId}" was not found in project "${projectId}" (cannot target node_tool "${toolName}").`
+              );
+            }
+            const wtRoot = String(matchedWt.root);
+            const resolveInWt = (p) => path.isAbsolute(p) ? p : path.join(wtRoot, p);
+            if (toolName === "commands_exec") {
+              toolArgs.cwd = typeof toolArgs.cwd === "string" && toolArgs.cwd.trim() ? resolveInWt(toolArgs.cwd.trim()) : wtRoot;
+            } else if (toolName === "files_list" || toolName === "files_search" || toolName === "documents_read" || toolName === "video_frames" || toolName === "rules_read") {
+              toolArgs.path = typeof toolArgs.path === "string" && toolArgs.path.trim() ? resolveInWt(toolArgs.path.trim()) : wtRoot;
+            } else if (toolName === "files_read" || toolName === "files_stat" || toolName === "images_read") {
+              if (Array.isArray(toolArgs.paths)) {
+                toolArgs.paths = toolArgs.paths.map((p) => typeof p === "string" ? resolveInWt(p) : p);
+              }
+              if (Array.isArray(toolArgs.items)) {
+                toolArgs.items = toolArgs.items.map((it) => isRecord(it) && typeof it.path === "string" ? { ...it, path: resolveInWt(it.path) } : it);
+              }
+            } else if (toolName === "changes_apply" || toolName === "changes_preview") {
+              if (Array.isArray(toolArgs.files)) {
+                toolArgs.files = toolArgs.files.map((f) => isRecord(f) && typeof f.path === "string" ? { ...f, path: resolveInWt(f.path) } : f);
+              }
+            } else {
+              throw new Error(
+                `node_tool "${toolName}" cannot be scoped to worktree "${workspaceId}" directly; pass explicit worktree root paths under "${wtRoot}" or use git_status/git_diff.`
+              );
+            }
+          }
           const rawResult = await executor.invokeRpc("tools.invoke", {
             project_id: projectId,
             request: {
@@ -3300,7 +3354,7 @@ const OPERATOR_TOOLS = [
   // 10. cn_rpc_schema
   {
     name: "cn_rpc_schema",
-    description: 'Browse and inspect the live JSON Schema of all 250+ Crossnode Owner RPC procedures. Omit parameters to view grouped namespaces, pass "prefix" (e.g. "nodes.", "plugins.", "skills.") to list matching methods, or pass an exact "method" to inspect its full JSON Schema.',
+    description: 'Browse and inspect the JSON Schema of all 388 Crossnode Owner RPC procedures (live runtime schema with bundled offline fallback). Omit parameters to view grouped namespaces, pass "prefix" (e.g. "nodes.", "plugins.", "skills.") to list matching methods, or pass an exact "method" to inspect its full JSON Schema.',
     inputSchema: {
       type: "object",
       properties: {

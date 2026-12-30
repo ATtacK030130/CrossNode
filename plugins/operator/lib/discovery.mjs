@@ -105,43 +105,59 @@ export async function resolveOperatorConnection(options = {}) {
     environment: env,
   });
 
-  let endpointRaw = argEndpoint ?? envEndpoint;
+  const explicitEndpointFile = argEndpointFile ?? envEndpointFile;
+  const endpointFileCandidates = argEndpointFile
+    ? [argEndpointFile]
+    : envEndpoint && !argEndpoint
+      ? []
+      : envEndpointFile
+        ? [envEndpointFile]
+        : explicitStateDir
+          ? [
+              path.join(explicitStateDir, 'operator-endpoint.json'),
+              path.join(explicitStateDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
+            ]
+          : [
+              path.join(appDataDir, 'operator-endpoint.json'),
+              path.join(appDataDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
+            ];
+
+  let endpointRaw = argEndpoint ?? (argEndpointFile ? undefined : envEndpoint);
   const endpointSource = argEndpoint
     ? 'arg'
-    : envEndpoint
-      ? 'env'
-      : argEndpointFile || envEndpointFile
-        ? 'endpoint_file'
-        : explicitStateDir
-          ? 'state_dir'
-          : 'app_data';
-
-  const explicitEndpointFile = argEndpointFile ?? envEndpointFile;
-  const endpointFileCandidates = explicitEndpointFile
-    ? [explicitEndpointFile]
-    : explicitStateDir
-      ? [
-          path.join(explicitStateDir, 'operator-endpoint.json'),
-          path.join(explicitStateDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
-        ]
-      : [
-          path.join(appDataDir, 'operator-endpoint.json'),
-          path.join(appDataDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
-        ];
+    : argEndpointFile
+      ? 'endpoint_file'
+      : envEndpoint
+        ? 'env'
+        : envEndpointFile
+          ? 'endpoint_file'
+          : explicitStateDir
+            ? 'state_dir'
+            : 'app_data';
 
   let endpointDoc = null;
   let usedEndpointFile;
 
   const needEndpointDoc =
     !endpointRaw || (!argToken && !envToken && !argCredentialsFile && !envCredentialsFile);
-  if (needEndpointDoc) {
+  if (needEndpointDoc && endpointFileCandidates.length > 0) {
     for (const candidate of endpointFileCandidates) {
       const loaded = await readJsonObjectFile(candidate, 'operator endpoint file');
       if (!loaded.exists) continue;
+      const candidateEndpointRaw =
+        cleanString(loaded.value.endpoint) ?? cleanString(loaded.value.url);
+      if (
+        endpointRaw &&
+        candidateEndpointRaw &&
+        normalizeOperatorEndpoint(candidateEndpointRaw) !== normalizeOperatorEndpoint(endpointRaw)
+      ) {
+        // Discovered endpoint file belongs to a different instance than the explicit endpoint.
+        continue;
+      }
       usedEndpointFile = candidate;
       endpointDoc = loaded.value;
       if (!endpointRaw) {
-        endpointRaw = cleanString(endpointDoc.endpoint) ?? cleanString(endpointDoc.url);
+        endpointRaw = candidateEndpointRaw;
       }
       break;
     }
@@ -158,7 +174,7 @@ export async function resolveOperatorConnection(options = {}) {
   if (!endpointRaw) {
     throw new OperatorDiscoveryError(
       'OPERATOR_ENDPOINT_NOT_FOUND',
-      `Crossnode operator endpoint file "${usedEndpointFile ?? endpointFileCandidates[0]}" did not contain an "endpoint" URL. ` +
+      `Crossnode operator endpoint file "${usedEndpointFile ?? explicitEndpointFile ?? 'operator-endpoint.json'}" did not contain an "endpoint" URL. ` +
         'Confirm Crossnode is running with the Operator bridge plugin enabled.',
     );
   }
@@ -197,10 +213,13 @@ export async function resolveOperatorConnection(options = {}) {
         path.join(String(endpointDoc.state_dir), 'operator', 'credentials.operator.json'),
       );
     }
-    credentialsCandidates.push(
-      path.join(appDataDir, 'plugin-data', 'operator', 'credentials.operator.json'),
-      path.join(appDataDir, 'operator', 'credentials.operator.json'),
-    );
+    // Only fall back to global appDataDir credentials when no unmatched explicit endpoint was forced.
+    if (!argEndpoint && !envEndpoint) {
+      credentialsCandidates.push(
+        path.join(appDataDir, 'plugin-data', 'operator', 'credentials.operator.json'),
+        path.join(appDataDir, 'operator', 'credentials.operator.json'),
+      );
+    }
 
     const uniqueCandidates = [...new Set(credentialsCandidates)];
     for (const candidate of uniqueCandidates) {
@@ -237,6 +256,7 @@ export async function resolveOperatorConnection(options = {}) {
   const eventsUrl = cleanString(endpointDoc?.events_url) ?? `${endpoint}/api/v1/events`;
   const pluginDir = cleanString(endpointDoc?.plugin_dir);
   const dataDir = cleanString(endpointDoc?.data_dir);
+  const nodeCommand = cleanString(endpointDoc?.node_command);
   const port =
     typeof endpointDoc?.port === 'number' && Number.isInteger(endpointDoc.port)
       ? endpointDoc.port
@@ -256,6 +276,7 @@ export async function resolveOperatorConnection(options = {}) {
     ...(resolvedStateDir ? { stateDir: resolvedStateDir } : {}),
     ...(pluginDir ? { pluginDir } : {}),
     ...(dataDir ? { dataDir } : {}),
+    ...(nodeCommand ? { nodeCommand } : {}),
     endpointSource,
     tokenSource,
     ...(usedEndpointFile ? { endpointFile: usedEndpointFile } : {}),

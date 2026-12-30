@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { once } from 'node:events';
 import {
   chmodSync,
   existsSync,
@@ -23,9 +24,11 @@ import {
   readRequestBody,
 } from './lib/mcp-http.mjs';
 import { applicationDataDirectory, insidePath } from './lib/paths.mjs';
+import { isSwarmRoundStandby } from './lib/standby.mjs';
 import {
   classifyOperatorWebhookEvent,
   isOperatorReadOnlyRpc,
+  isSwarmSnapshotTriggerEvent,
   normalizeWebhookEventsList,
   OPERATOR_WEBHOOK_EVENTS,
   summarizeOperatorActivity,
@@ -100,12 +103,14 @@ function parseBearerToken(header) {
   return match ? match[1] : null;
 }
 
-function isAllowedLoopbackOrigin(originHeader, port) {
+function isAllowedLoopbackOrigin(originHeader) {
   if (!originHeader) return true;
-  const raw = Array.isArray(originHeader) ? originHeader[0] : originHeader;
-  if (!raw) return true;
-  if (!port) return false;
-  return raw === `http://127.0.0.1:${port}` || raw === `http://localhost:${port}`;
+  const raw = (Array.isArray(originHeader) ? originHeader[0] : originHeader)?.trim() ?? '';
+  if (!raw || raw === 'null') return raw !== 'null';
+  return (
+    /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(raw) ||
+    /^(?:app|file|vscode-webview):\/\//i.test(raw)
+  );
 }
 
 function sendJson(res, statusCode, payload) {
@@ -136,7 +141,7 @@ function defaultStoredConfig() {
   };
 }
 
-function normalizeCoreRpcError(error) {
+function normalizeCoreRpcError(error, explicitOutcomeHint) {
   if (error instanceof OperatorRpcError) {
     return {
       code: error.code,
@@ -160,7 +165,11 @@ function normalizeCoreRpcError(error) {
         ? rec.message
         : String(error);
   const explicitOutcome =
-    rec && (rec.outcome === 'rejected' || rec.outcome === 'unknown') ? rec.outcome : undefined;
+    explicitOutcomeHint === 'rejected' || explicitOutcomeHint === 'unknown'
+      ? explicitOutcomeHint
+      : rec && (rec.outcome === 'rejected' || rec.outcome === 'unknown')
+        ? rec.outcome
+        : undefined;
   const outcome =
     explicitOutcome ??
     (isZod || KNOWN_PRE_EXECUTION_REJECTION_CODES.has(code) ? 'rejected' : 'unknown');
@@ -171,7 +180,9 @@ function normalizeCoreRpcError(error) {
         ? 403
         : code === 'NOT_FOUND'
           ? 404
-          : 400;
+          : code === 'PLUGIN_STOPPED'
+            ? 503
+            : 400;
   return { code, message, outcome, httpStatus };
 }
 
@@ -214,6 +225,8 @@ export default async function activateOperatorPlugin(cn) {
   const liveEventSubscribers = new Set();
   const recentWebhookDispatches = new Map();
   const inFlightWebhooks = new Set();
+  const swarmSnapshotDebounceTimers = new Map();
+  const swarmWebhookLastStates = new Map();
   const closingAbort = new AbortController();
 
   let lastActivityEmitAt = 0;
@@ -297,120 +310,129 @@ export default async function activateOperatorPlugin(cn) {
   function openStorage() {
     mkdirSync(cn.dataDir, { recursive: true, mode: 0o700 });
     const instance = new DatabaseSync(sqlitePath);
-    instance.exec(`
-      CREATE TABLE IF NOT EXISTS config(
-        id INTEGER PRIMARY KEY,
-        json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS tokens(
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        token_hash TEXT NOT NULL UNIQUE,
-        token_prefix TEXT NOT NULL,
-        is_default_local INTEGER NOT NULL DEFAULT 0,
-        created_at TEXT NOT NULL,
-        last_used_at TEXT,
-        revoked_at TEXT
-      );
-      CREATE TABLE IF NOT EXISTS audit_log(
-        seq INTEGER PRIMARY KEY AUTOINCREMENT,
-        token_id TEXT NOT NULL,
-        token_name TEXT NOT NULL,
-        channel TEXT NOT NULL,
-        method TEXT NOT NULL,
-        summary TEXT NOT NULL DEFAULT '',
-        ok INTEGER NOT NULL DEFAULT 1,
-        error_code TEXT,
-        created_at TEXT NOT NULL
-      );
-    `);
+    try {
+      instance.exec(`
+        CREATE TABLE IF NOT EXISTS config(
+          id INTEGER PRIMARY KEY,
+          json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tokens(
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          token_hash TEXT NOT NULL UNIQUE,
+          token_prefix TEXT NOT NULL,
+          is_default_local INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          last_used_at TEXT,
+          revoked_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS audit_log(
+          seq INTEGER PRIMARY KEY AUTOINCREMENT,
+          token_id TEXT NOT NULL,
+          token_name TEXT NOT NULL,
+          channel TEXT NOT NULL,
+          method TEXT NOT NULL,
+          summary TEXT NOT NULL DEFAULT '',
+          ok INTEGER NOT NULL DEFAULT 1,
+          error_code TEXT,
+          created_at TEXT NOT NULL
+        );
+      `);
 
-    const row = instance.prepare('SELECT json FROM config WHERE id=1').get();
-    const defaults = defaultStoredConfig();
-    let saved = {};
-    if (row && typeof row.json === 'string') {
-      try {
-        const parsed = JSON.parse(row.json);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          saved = parsed;
+      const row = instance.prepare('SELECT json FROM config WHERE id=1').get();
+      const defaults = defaultStoredConfig();
+      let saved = {};
+      if (row && typeof row.json === 'string') {
+        try {
+          const parsed = JSON.parse(row.json);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            saved = parsed;
+          }
+        } catch {
+          saved = {};
         }
-      } catch {
-        saved = {};
       }
-    }
 
-    config = {
-      enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
-      preferred_port:
-        typeof saved.preferred_port === 'number' &&
-        Number.isInteger(saved.preferred_port) &&
-        saved.preferred_port >= 0 &&
-        saved.preferred_port <= 65535
-          ? saved.preferred_port
-          : defaults.preferred_port,
-      webhook_enabled:
-        typeof saved.webhook_enabled === 'boolean'
-          ? saved.webhook_enabled
-          : defaults.webhook_enabled,
-      webhook_url: typeof saved.webhook_url === 'string' ? saved.webhook_url : defaults.webhook_url,
-      webhook_secret:
-        typeof saved.webhook_secret === 'string' ? saved.webhook_secret : defaults.webhook_secret,
-      webhook_auth_header_name:
-        typeof saved.webhook_auth_header_name === 'string' && saved.webhook_auth_header_name.trim()
-          ? saved.webhook_auth_header_name.trim()
-          : defaults.webhook_auth_header_name,
-      webhook_auth_header_value:
-        typeof saved.webhook_auth_header_value === 'string'
-          ? saved.webhook_auth_header_value
-          : defaults.webhook_auth_header_value,
-      webhook_events: Array.isArray(saved.webhook_events)
-        ? normalizeWebhookEventsList(saved.webhook_events)
-        : defaults.webhook_events,
-      webhook_last_delivery:
-        saved.webhook_last_delivery && typeof saved.webhook_last_delivery === 'object'
-          ? saved.webhook_last_delivery
-          : null,
-      stats_total_requests:
-        typeof saved.stats_total_requests === 'number' && Number.isFinite(saved.stats_total_requests)
-          ? Math.max(0, Math.floor(saved.stats_total_requests))
-          : 0,
-      stats_total_writes:
-        typeof saved.stats_total_writes === 'number' && Number.isFinite(saved.stats_total_writes)
-          ? Math.max(0, Math.floor(saved.stats_total_writes))
-          : 0,
-      stats_last_request_at:
-        typeof saved.stats_last_request_at === 'string' ? saved.stats_last_request_at : null,
-    };
+      config = {
+        enabled: typeof saved.enabled === 'boolean' ? saved.enabled : defaults.enabled,
+        preferred_port:
+          typeof saved.preferred_port === 'number' &&
+          Number.isInteger(saved.preferred_port) &&
+          saved.preferred_port >= 0 &&
+          saved.preferred_port <= 65535
+            ? saved.preferred_port
+            : defaults.preferred_port,
+        webhook_enabled:
+          typeof saved.webhook_enabled === 'boolean'
+            ? saved.webhook_enabled
+            : defaults.webhook_enabled,
+        webhook_url: typeof saved.webhook_url === 'string' ? saved.webhook_url : defaults.webhook_url,
+        webhook_secret:
+          typeof saved.webhook_secret === 'string' ? saved.webhook_secret : defaults.webhook_secret,
+        webhook_auth_header_name:
+          typeof saved.webhook_auth_header_name === 'string' && saved.webhook_auth_header_name.trim()
+            ? saved.webhook_auth_header_name.trim()
+            : defaults.webhook_auth_header_name,
+        webhook_auth_header_value:
+          typeof saved.webhook_auth_header_value === 'string'
+            ? saved.webhook_auth_header_value
+            : defaults.webhook_auth_header_value,
+        webhook_events: Array.isArray(saved.webhook_events)
+          ? normalizeWebhookEventsList(saved.webhook_events)
+          : defaults.webhook_events,
+        webhook_last_delivery:
+          saved.webhook_last_delivery && typeof saved.webhook_last_delivery === 'object'
+            ? saved.webhook_last_delivery
+            : null,
+        stats_total_requests:
+          typeof saved.stats_total_requests === 'number' && Number.isFinite(saved.stats_total_requests)
+            ? Math.max(0, Math.floor(saved.stats_total_requests))
+            : 0,
+        stats_total_writes:
+          typeof saved.stats_total_writes === 'number' && Number.isFinite(saved.stats_total_writes)
+            ? Math.max(0, Math.floor(saved.stats_total_writes))
+            : 0,
+        stats_last_request_at:
+          typeof saved.stats_last_request_at === 'string' ? saved.stats_last_request_at : null,
+      };
 
-    db = instance;
-    if (!row) {
-      saveConfigToDb();
-    }
-
-    const rows = db
-      .prepare(
-        'SELECT * FROM tokens WHERE revoked_at IS NULL ORDER BY is_default_local DESC, created_at DESC',
-      )
-      .all();
-    activeTokens.clear();
-    for (const tokenRow of rows) {
-      const id = String(tokenRow.id);
-      const hex = String(tokenRow.token_hash);
-      const hashBuf = Buffer.from(hex, 'hex');
-      if (hashBuf.length !== 32) continue;
-      activeTokens.set(id, {
-        hashBytes: new Uint8Array(hashBuf),
-        dirty: false,
-        summary: {
-          id,
-          name: String(tokenRow.name),
-          prefix: String(tokenRow.token_prefix),
-          is_default_local: Number(tokenRow.is_default_local) === 1,
-          created_at: String(tokenRow.created_at),
-          last_used_at: tokenRow.last_used_at ? String(tokenRow.last_used_at) : null,
-          revoked_at: null,
-        },
-      });
+      const rows = instance
+        .prepare(
+          'SELECT * FROM tokens WHERE revoked_at IS NULL ORDER BY is_default_local DESC, created_at DESC',
+        )
+        .all();
+      db = instance;
+      if (!row) {
+        saveConfigToDb();
+      }
+      activeTokens.clear();
+      for (const tokenRow of rows) {
+        const id = String(tokenRow.id);
+        const hex = String(tokenRow.token_hash);
+        const hashBuf = Buffer.from(hex, 'hex');
+        if (hashBuf.length !== 32) continue;
+        activeTokens.set(id, {
+          hashBytes: new Uint8Array(hashBuf),
+          dirty: false,
+          summary: {
+            id,
+            name: String(tokenRow.name),
+            prefix: String(tokenRow.token_prefix),
+            is_default_local: Number(tokenRow.is_default_local) === 1,
+            created_at: String(tokenRow.created_at),
+            last_used_at: tokenRow.last_used_at ? String(tokenRow.last_used_at) : null,
+            revoked_at: null,
+          },
+        });
+      }
+    } catch (err) {
+      db = null;
+      try {
+        instance.close();
+      } catch {
+        // Ignore close failure after init error.
+      }
+      throw err;
     }
   }
 
@@ -475,6 +497,7 @@ export default async function activateOperatorPlugin(cn) {
       plugin_dir: cn.dir,
       data_dir: cn.dataDir,
       credentials_file: credentialsFile,
+      node_command: nodeCommand,
       pid: process.pid,
       updated_at: new Date().toISOString(),
     };
@@ -494,7 +517,7 @@ export default async function activateOperatorPlugin(cn) {
     }
   }
 
-  function rotateLocalTokenInternal({ emitUpdate = true } = {}) {
+  function rotateLocalTokenInternal({ emitUpdate = true, strictPersist = false } = {}) {
     const nowIso = new Date().toISOString();
     if (db) {
       db.prepare(
@@ -509,6 +532,7 @@ export default async function activateOperatorPlugin(cn) {
       }
     }
     const issued = issueTokenInternal('Local Operator Bridge', true);
+    let persistError = null;
     try {
       writeAtomicPrivateJson(credentialsFile, {
         version: 1,
@@ -522,6 +546,7 @@ export default async function activateOperatorPlugin(cn) {
       }
       initError = null;
     } catch (err) {
+      persistError = err;
       initError = formatError(err);
     }
     if (revokedIds.size > 0) {
@@ -529,6 +554,9 @@ export default async function activateOperatorPlugin(cn) {
     }
     if (emitUpdate) {
       emitUpdated('token_rotated');
+    }
+    if (strictPersist && persistError) {
+      throw persistError;
     }
     return issued;
   }
@@ -698,6 +726,16 @@ export default async function activateOperatorPlugin(cn) {
   }
 
   function authenticateBearerToken(rawToken, { touchStats = false } = {}) {
+    if (disposed) {
+      return {
+        ok: false,
+        httpStatus: 503,
+        error: {
+          code: 'PLUGIN_STOPPED',
+          message: 'Operator bridge plugin is stopping.',
+        },
+      };
+    }
     const trimmed = typeof rawToken === 'string' ? rawToken.trim() : '';
     if (!trimmed) {
       return {
@@ -760,7 +798,25 @@ export default async function activateOperatorPlugin(cn) {
     };
   }
 
-  function assertBearerTokenStillActive(rawToken, requestId = 'auth') {
+  function assertBearerTokenStillActive(rawToken, requestId = 'auth', signal = null) {
+    if (disposed) {
+      throw new OperatorRpcError(
+        'PLUGIN_STOPPED',
+        'Operator bridge plugin is stopping.',
+        requestId,
+        503,
+        'rejected',
+      );
+    }
+    if (signal?.aborted) {
+      throw new OperatorRpcError(
+        'CANCELLED',
+        'Operator stream was aborted before dispatching RPC.',
+        requestId,
+        499,
+        'rejected',
+      );
+    }
     const check = authenticateBearerToken(rawToken, { touchStats: false });
     if (!check.ok) {
       throw new OperatorRpcError(
@@ -781,7 +837,7 @@ export default async function activateOperatorPlugin(cn) {
   function trackStream(tokenId, closeFn) {
     if (!isPrincipalActive(tokenId)) {
       try {
-        closeFn(!config.enabled ? 'OPERATOR_PAUSED' : 'AUTH_REQUIRED');
+        closeFn(disposed ? 'PLUGIN_STOPPED' : !config.enabled ? 'OPERATOR_PAUSED' : 'AUTH_REQUIRED');
       } catch {
         // Ignore immediate close errors.
       }
@@ -796,6 +852,24 @@ export default async function activateOperatorPlugin(cn) {
 
   async function loadRpcSchema() {
     if (cachedSchemaDoc) return cachedSchemaDoc;
+    try {
+      const caps = await cn.rpc('system.capabilities', {});
+      if (
+        caps &&
+        typeof caps === 'object' &&
+        caps.schema &&
+        typeof caps.schema === 'object' &&
+        caps.schema.procedures
+      ) {
+        cachedSchemaDoc = {
+          api_version: caps.schema.api_version ?? '1',
+          procedures: caps.schema.procedures,
+        };
+        return cachedSchemaDoc;
+      }
+    } catch {
+      // Fall back to bundled rpc-schema.json.gz if live capabilities query fails.
+    }
     const gzBytes = await readFile(schemaGzPath);
     const jsonText = gunzipSync(gzBytes).toString('utf8');
     const parsed = JSON.parse(jsonText);
@@ -806,11 +880,25 @@ export default async function activateOperatorPlugin(cn) {
     return cachedSchemaDoc;
   }
 
-  async function invokeCoreRpc(principal, channel, method, params = {}) {
+  async function invokeCoreRpc(principal, channel, method, params = {}, requestId = null) {
     const safeParams = params && typeof params === 'object' && !Array.isArray(params) ? params : {};
     const isWrite = !isOperatorReadOnlyRpc(method, safeParams);
+    const hasExplicitReqId =
+      typeof requestId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(requestId);
+    const effectiveReqId = hasExplicitReqId ? requestId : randomUUID();
     try {
-      const data = await cn.rpc(method, safeParams);
+      let data;
+      if (hasExplicitReqId && typeof cn.backend?.invoke === 'function') {
+        const env = await cn.backend.invoke({
+          api_version: '1',
+          request_id: effectiveReqId,
+          method,
+          params: safeParams,
+        });
+        data = env && typeof env === 'object' && 'data' in env ? env.data : env;
+      } else {
+        data = await cn.rpc(method, safeParams);
+      }
       if (isWrite) {
         recordWriteActivity(
           principal,
@@ -823,7 +911,24 @@ export default async function activateOperatorPlugin(cn) {
       }
       return data;
     } catch (error) {
-      const normalized = normalizeCoreRpcError(error);
+      let outcomeHint;
+      if (!isWrite) {
+        outcomeHint = 'rejected';
+      } else if (hasExplicitReqId && cn.backend?.db) {
+        try {
+          const row = cn.backend.db
+            .prepare('SELECT status FROM management_requests WHERE request_id=?')
+            .get(effectiveReqId);
+          if (row?.status === 'rejected' || row?.status === 'completed') {
+            outcomeHint = 'rejected';
+          } else if (row?.status === 'accepted') {
+            outcomeHint = 'unknown';
+          }
+        } catch {
+          // Fall back to normalizeCoreRpcError classification if DB lookup fails.
+        }
+      }
+      const normalized = normalizeCoreRpcError(error, outcomeHint);
       if (isWrite) {
         recordWriteActivity(
           principal,
@@ -871,6 +976,14 @@ export default async function activateOperatorPlugin(cn) {
     let sessionCursor =
       options.afterSessionSeq ??
       (options.sessionId ? await getCursorSafe('session', { sessionId: options.sessionId }) : 0);
+
+    if (disposed || closingAbort.signal.aborted || options.signal?.aborted) {
+      return 'timeout';
+    }
+    if (streamSignal?.aborted) {
+      assertBearerTokenStillActive(rawToken, 'wait');
+      return 'timeout';
+    }
 
     return await new Promise((resolve, reject) => {
       let settled = false;
@@ -998,8 +1111,6 @@ export default async function activateOperatorPlugin(cn) {
                 session_id: options.sessionId,
                 after: sessionCursor,
                 limit: 100,
-                stream_events: 'usage',
-                exclude_subagents: true,
               });
               if (Array.isArray(sessList)) {
                 for (const raw of sessList) {
@@ -1083,6 +1194,24 @@ export default async function activateOperatorPlugin(cn) {
       return;
     }
 
+    const streamEventsParam = url.searchParams.get('stream_events')?.trim() || '';
+    const sessionStreamEvents =
+      streamEventsParam === 'all' || streamEventsParam === 'usage' ? streamEventsParam : undefined;
+    const excludeSubagentsParam = url.searchParams.get('exclude_subagents')?.trim() || '';
+    const sessionExcludeSubagents =
+      excludeSubagentsParam === 'true' || excludeSubagentsParam === '1'
+        ? true
+        : excludeSubagentsParam === 'false' || excludeSubagentsParam === '0'
+          ? false
+          : undefined;
+
+    let abortedBeforeStart = false;
+    const onEarlyClose = () => {
+      abortedBeforeStart = true;
+    };
+    req.once('close', onEarlyClose);
+    res.once('close', onEarlyClose);
+
     let initialState;
     try {
       initialState = await cn.rpc('events.state', {
@@ -1091,18 +1220,41 @@ export default async function activateOperatorPlugin(cn) {
         ...(sourceKind === 'session' ? { session_id: sessionId } : {}),
       });
     } catch (error) {
-      const normalized = normalizeCoreRpcError(error);
+      const normalized = normalizeCoreRpcError(error, 'rejected');
       sendJson(res, normalized.httpStatus, {
         error: { code: normalized.code, message: normalized.message },
       });
       return;
+    } finally {
+      req.off('close', onEarlyClose);
+      res.off('close', onEarlyClose);
+    }
+
+    if (abortedBeforeStart || res.destroyed || res.writableEnded) {
+      return;
+    }
+    const postAwaitAuth = authenticateBearerToken(parseBearerToken(req.headers.authorization), {
+      touchStats: false,
+    });
+    if (!postAwaitAuth.ok || postAwaitAuth.principal.id !== principal.id) {
+      sendJson(res, postAwaitAuth.ok ? 401 : postAwaitAuth.httpStatus, {
+        error: postAwaitAuth.ok
+          ? { code: 'AUTH_REQUIRED', message: 'Invalid or missing Operator Bearer token.' }
+          : postAwaitAuth.error,
+      });
+      return;
+    }
+
+    let currentEpoch = String(initialState?.epoch ?? '');
+    if (cursor > Number(initialState?.last_sequence ?? 0)) {
+      cursor = Number(initialState?.last_sequence ?? 0);
     }
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
-      'X-Crossnode-Event-Epoch': String(initialState?.epoch ?? ''),
+      'X-Crossnode-Event-Epoch': currentEpoch,
       'X-Crossnode-Event-Last': String(initialState?.last_sequence ?? 0),
     });
     res.write(': connected\n\n');
@@ -1110,6 +1262,8 @@ export default async function activateOperatorPlugin(cn) {
     let sseClosed = false;
     let pumping = false;
     let pendingPump = false;
+    let pollTimer = null;
+    let heartbeatTimer = null;
     const eventLabel =
       sourceKind === 'system'
         ? 'management'
@@ -1121,8 +1275,14 @@ export default async function activateOperatorPlugin(cn) {
     const closeSse = () => {
       if (sseClosed) return;
       sseClosed = true;
-      clearInterval(pollTimer);
-      clearInterval(heartbeatTimer);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
       liveEventSubscribers.delete(onLiveEvent);
       untrack();
       if (!res.writableEnded && !res.destroyed) {
@@ -1131,12 +1291,12 @@ export default async function activateOperatorPlugin(cn) {
     };
 
     const writeEventFrame = (raw) => {
-      if (sseClosed || res.writableEnded || res.destroyed) return false;
+      if (sseClosed || res.writableEnded || res.destroyed) return 'closed';
       const seq = typeof raw.sequence === 'number' ? raw.sequence : cursor + 1;
-      if (seq <= cursor) return true;
+      if (seq <= cursor) return 'ok';
       cursor = seq;
-      res.write(`id: ${seq}\nevent: ${eventLabel}\ndata: ${JSON.stringify(raw)}\n\n`);
-      return true;
+      const ok = res.write(`id: ${seq}\nevent: ${eventLabel}\ndata: ${JSON.stringify(raw)}\n\n`);
+      return ok ? 'ok' : 'backpressure';
     };
 
     const pump = async () => {
@@ -1152,6 +1312,26 @@ export default async function activateOperatorPlugin(cn) {
       pumping = true;
       try {
         while (!sseClosed && !res.writableEnded && !res.destroyed) {
+          const latestState = await cn.rpc('events.state', {
+            source: sourceKind,
+            ...(sourceKind === 'project' ? { project_id: projectId } : {}),
+            ...(sourceKind === 'session' ? { session_id: sessionId } : {}),
+          });
+          const latestEpoch = String(latestState?.epoch ?? '');
+          const latestSeq = Number(latestState?.last_sequence ?? 0);
+          if (latestEpoch !== currentEpoch || cursor > latestSeq) {
+            currentEpoch = latestEpoch;
+            cursor = 0;
+            if (!sseClosed && !res.writableEnded && !res.destroyed) {
+              res.write(
+                `event: reset\ndata: ${JSON.stringify({ epoch: currentEpoch, last_sequence: latestSeq })}\n\n`,
+              );
+            }
+          }
+          if (cursor >= latestSeq) {
+            break;
+          }
+
           let batch = [];
           if (sourceKind === 'project') {
             const page = await cn.rpc('events.list', {
@@ -1168,13 +1348,22 @@ export default async function activateOperatorPlugin(cn) {
               session_id: sessionId,
               after: cursor,
               limit: 100,
-              stream_events: 'usage',
-              exclude_subagents: true,
+              ...(sessionStreamEvents ? { stream_events: sessionStreamEvents } : {}),
+              ...(sessionExcludeSubagents !== undefined
+                ? { exclude_subagents: sessionExcludeSubagents }
+                : {}),
             });
             batch = Array.isArray(list) ? list : [];
           }
           for (const item of batch) {
-            if (!writeEventFrame(item)) break;
+            const frameState = writeEventFrame(item);
+            if (frameState === 'closed') break;
+            if (frameState === 'backpressure' && !sseClosed && !res.writableEnded && !res.destroyed) {
+              await Promise.race([
+                once(res, 'drain').catch(() => {}),
+                once(res, 'close').catch(() => {}),
+              ]);
+            }
           }
           if (batch.length < 100) break;
         }
@@ -1220,11 +1409,11 @@ export default async function activateOperatorPlugin(cn) {
     if (sseClosed) return;
 
     liveEventSubscribers.add(onLiveEvent);
-    const pollTimer = setInterval(() => {
+    pollTimer = setInterval(() => {
       void pump();
     }, 200);
     pollTimer.unref?.();
-    const heartbeatTimer = setInterval(() => {
+    heartbeatTimer = setInterval(() => {
       if (!isPrincipalActive(principal.id)) {
         closeSse();
         return;
@@ -1248,7 +1437,7 @@ export default async function activateOperatorPlugin(cn) {
       return;
     }
 
-    if (!isAllowedLoopbackOrigin(req.headers.origin, listeningPort)) {
+    if (!isAllowedLoopbackOrigin(req.headers.origin)) {
       sendJson(res, 403, {
         error: {
           code: 'ORIGIN_DENIED',
@@ -1275,7 +1464,14 @@ export default async function activateOperatorPlugin(cn) {
       const untrack = trackStream(principal.id, (reasonCode) => {
         streamAbort.abort();
         if (!res.headersSent && !res.writableEnded && !res.destroyed) {
-          if (reasonCode === 'OPERATOR_PAUSED') {
+          if (reasonCode === 'PLUGIN_STOPPED') {
+            sendJson(res, 503, {
+              error: {
+                code: 'PLUGIN_STOPPED',
+                message: 'Operator bridge plugin is stopping.',
+              },
+            });
+          } else if (reasonCode === 'OPERATOR_PAUSED') {
             sendJson(res, 403, {
               error: {
                 code: 'OPERATOR_PAUSED',
@@ -1304,8 +1500,12 @@ export default async function activateOperatorPlugin(cn) {
             endpoint: base,
             principal: { id: principal.id, name: principal.name },
             invoke: async (method, params, requestId) => {
-              const verified = assertBearerTokenStillActive(rawToken, requestId ?? 'mcp');
-              return await invokeCoreRpc(verified, 'MCP', method, params);
+              const verified = assertBearerTokenStillActive(
+                rawToken,
+                requestId ?? 'mcp',
+                streamAbort.signal,
+              );
+              return await invokeCoreRpc(verified, 'MCP', method, params, requestId);
             },
             schema: () => loadRpcSchema(),
             waitForEvents: (opts) => waitForEventsInProcess(opts, rawToken, streamAbort.signal),
@@ -1396,7 +1596,7 @@ export default async function activateOperatorPlugin(cn) {
 
       try {
         const verified = assertBearerTokenStillActive(rawToken, requestId);
-        const data = await invokeCoreRpc(verified, 'RPC', method, params);
+        const data = await invokeCoreRpc(verified, 'RPC', method, params, requestId);
         sendJson(res, 200, {
           api_version: '1',
           request_id: requestId,
@@ -1501,7 +1701,7 @@ export default async function activateOperatorPlugin(cn) {
     httpServer = srv;
     listeningPort = addr.port;
     publishedEndpoint = `http://127.0.0.1:${addr.port}`;
-    if (config.preferred_port !== addr.port) {
+    if (config.preferred_port <= 0) {
       config.preferred_port = addr.port;
       try {
         saveConfigToDb();
@@ -1591,8 +1791,184 @@ export default async function activateOperatorPlugin(cn) {
     } catch {
       // Ignore non-fatal delivery metadata write failure.
     }
-    emitUpdated('webhook_delivery');
+    if (eventKind === 'test') {
+      emitUpdated('webhook_delivery');
+    } else {
+      emitActivityThrottled();
+    }
     return delivery;
+  }
+
+  function enqueueWebhookIfUnique(eventType, detail, dedupeKey) {
+    if (disposed || !config.enabled || !config.webhook_enabled || !config.webhook_url.trim()) {
+      return;
+    }
+    if (!config.webhook_events.includes(eventType)) {
+      return;
+    }
+    const now = Date.now();
+    pruneWebhookDedupe(now);
+    const previousAt = recentWebhookDispatches.get(dedupeKey);
+    if (previousAt !== undefined && now - previousAt < DEDUPE_WINDOW_MS) {
+      return;
+    }
+    recentWebhookDispatches.set(dedupeKey, now);
+
+    const task = deliverWebhook(eventType, detail).catch(() => {});
+    inFlightWebhooks.add(task);
+    void task.finally(() => inFlightWebhooks.delete(task));
+  }
+
+  function scheduleSwarmWebhookInspection(swarmId, fallbackProjectId) {
+    if (!swarmId || disposed) return;
+    const existingTimer = swarmSnapshotDebounceTimers.get(swarmId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    const timer = setTimeout(() => {
+      swarmSnapshotDebounceTimers.delete(swarmId);
+      void inspectSwarmSnapshotForWebhooks(swarmId, fallbackProjectId);
+    }, 120);
+    timer.unref?.();
+    swarmSnapshotDebounceTimers.set(swarmId, timer);
+  }
+
+  async function inspectSwarmSnapshotForWebhooks(swarmId, fallbackProjectId) {
+    if (disposed || !config.enabled || !config.webhook_enabled || !config.webhook_url.trim()) {
+      return;
+    }
+    const wantsSettled = config.webhook_events.includes('swarm_settled');
+    const wantsAttention = config.webhook_events.includes('swarm_attention');
+    if (!wantsSettled && !wantsAttention) return;
+
+    let rawSnap;
+    try {
+      rawSnap = await cn.rpc('swarm.snapshot', {
+        swarm_id: swarmId,
+        recent_messages_limit: 5,
+      });
+    } catch {
+      return;
+    }
+    if (disposed || !rawSnap || typeof rawSnap !== 'object' || !rawSnap.swarm) {
+      return;
+    }
+
+    const normalizedSnap = {
+      swarm: rawSnap.swarm,
+      members: Array.isArray(rawSnap.members) ? rawSnap.members : [],
+      landings: Array.isArray(rawSnap.landings) ? rawSnap.landings : [],
+      active_loop_edges: Array.isArray(rawSnap.active_loop_edges) ? rawSnap.active_loop_edges : [],
+      budget: rawSnap.budget && typeof rawSnap.budget === 'object' ? rawSnap.budget : null,
+    };
+
+    const resolvedProjectId =
+      (typeof normalizedSnap.swarm.project_id === 'string' && normalizedSnap.swarm.project_id) ||
+      fallbackProjectId ||
+      null;
+    const epoch = normalizedSnap.swarm.epoch ?? 1;
+    const nowStandby = isSwarmRoundStandby(normalizedSnap);
+    const nowBudgetExhausted = Boolean(
+      normalizedSnap.budget?.exhausted ||
+        normalizedSnap.swarm.attention_reason === 'EPOCH_WAKE_BUDGET_EXHAUSTED',
+    );
+    const heldLandings = normalizedSnap.landings
+      .filter((l) => l && (l.status === 'held_for_user' || l.status === 'conflict'))
+      .map((l) => `${l.id ?? l.landing_id ?? 'landing'}:${l.status}`)
+      .sort()
+      .join(',');
+    const pausedLoops = normalizedSnap.active_loop_edges.filter((e) => e && e.paused).length;
+
+    const prev = swarmWebhookLastStates.get(swarmId);
+    const nextState = {
+      standby: nowStandby,
+      budgetExhausted: nowBudgetExhausted,
+      heldLandings,
+      pausedLoops,
+      epoch,
+    };
+    swarmWebhookLastStates.set(swarmId, nextState);
+
+    const nowIso = new Date().toISOString();
+    if (wantsSettled && nowStandby && !prev?.standby) {
+      enqueueWebhookIfUnique(
+        'swarm_settled',
+        {
+          kind: 'swarm.round_settled',
+          project_id: resolvedProjectId,
+          operation_id: null,
+          payload: {
+            project_id: resolvedProjectId,
+            swarm_id: swarmId,
+            epoch,
+            title: normalizedSnap.swarm.title ?? '',
+          },
+          created_at: nowIso,
+        },
+        `swarm_settled|${swarmId}|${epoch}|${normalizedSnap.swarm.updated_at ?? ''}`,
+      );
+    }
+
+    if (wantsAttention) {
+      if (nowBudgetExhausted && !prev?.budgetExhausted) {
+        enqueueWebhookIfUnique(
+          'swarm_attention',
+          {
+            kind: 'swarm.budget_exhausted',
+            project_id: resolvedProjectId,
+            operation_id: null,
+            payload: {
+              project_id: resolvedProjectId,
+              swarm_id: swarmId,
+              epoch,
+              attention_reason: 'EPOCH_WAKE_BUDGET_EXHAUSTED',
+            },
+            created_at: nowIso,
+          },
+          `swarm_attention|budget_exhausted|${swarmId}|${epoch}`,
+        );
+      }
+      if (heldLandings && heldLandings !== (prev?.heldLandings ?? '')) {
+        enqueueWebhookIfUnique(
+          'swarm_attention',
+          {
+            kind: 'swarm.landing.attention',
+            project_id: resolvedProjectId,
+            operation_id: null,
+            payload: {
+              project_id: resolvedProjectId,
+              swarm_id: swarmId,
+              epoch,
+              held_landings: heldLandings,
+            },
+            created_at: nowIso,
+          },
+          `swarm_attention|held_landings|${swarmId}|${heldLandings}`,
+        );
+      }
+      if (pausedLoops > (prev?.pausedLoops ?? 0)) {
+        enqueueWebhookIfUnique(
+          'swarm_attention',
+          {
+            kind: 'swarm.loop_paused',
+            project_id: resolvedProjectId,
+            operation_id: null,
+            payload: {
+              project_id: resolvedProjectId,
+              swarm_id: swarmId,
+              epoch,
+              paused_loop_edges: pausedLoops,
+            },
+            created_at: nowIso,
+          },
+          `swarm_attention|loop_paused|${swarmId}|${epoch}|${pausedLoops}`,
+        );
+      }
+    }
+
+    if (normalizedSnap.swarm.status === 'shutdown' || normalizedSnap.swarm.status === 'cancelled') {
+      swarmWebhookLastStates.delete(swarmId);
+    }
   }
 
   function handleCrossnodeEvent(event) {
@@ -1609,10 +1985,6 @@ export default async function activateOperatorPlugin(cn) {
     if (!config.enabled || !config.webhook_enabled || !config.webhook_url.trim()) {
       return;
     }
-    const eventType = classifyOperatorWebhookEvent(event);
-    if (!eventType || !config.webhook_events.includes(eventType)) {
-      return;
-    }
 
     const payloadRecord =
       event.payload && typeof event.payload === 'object' && !Array.isArray(event.payload)
@@ -1621,6 +1993,20 @@ export default async function activateOperatorPlugin(cn) {
     const resolvedProjectId =
       event.project_id ??
       (typeof payloadRecord?.project_id === 'string' ? payloadRecord.project_id : null);
+
+    if (isSwarmSnapshotTriggerEvent(event.kind)) {
+      const swarmId =
+        typeof payloadRecord?.swarm_id === 'string' ? payloadRecord.swarm_id.trim() : '';
+      if (swarmId) {
+        scheduleSwarmWebhookInspection(swarmId, resolvedProjectId);
+      }
+    }
+
+    const eventType = classifyOperatorWebhookEvent(event);
+    if (!eventType || !config.webhook_events.includes(eventType)) {
+      return;
+    }
+
     const resolvedOpId =
       (typeof event.operation_id === 'string' && event.operation_id) ||
       (typeof payloadRecord?.operation_id === 'string' && payloadRecord.operation_id) ||
@@ -1630,16 +2016,6 @@ export default async function activateOperatorPlugin(cn) {
     let dedupeKey;
     if ((eventType === 'question_asked' || eventType === 'approval_requested') && resolvedOpId) {
       dedupeKey = JSON.stringify([eventType, resolvedProjectId ?? '', resolvedOpId]);
-    } else if (
-      (eventType === 'swarm_attention' || eventType === 'swarm_settled') &&
-      typeof payloadRecord?.swarm_id === 'string'
-    ) {
-      dedupeKey = JSON.stringify([
-        eventType,
-        event.kind,
-        resolvedProjectId ?? '',
-        payloadRecord.swarm_id,
-      ]);
     } else {
       let serializedPayload = '';
       try {
@@ -1650,25 +2026,81 @@ export default async function activateOperatorPlugin(cn) {
       dedupeKey = `${eventType}|${event.kind}|${resolvedProjectId ?? ''}|${resolvedOpId ?? ''}|${serializedPayload}`;
     }
 
-    const now = Date.now();
-    pruneWebhookDedupe(now);
-    const previousAt = recentWebhookDispatches.get(dedupeKey);
-    if (previousAt !== undefined && now - previousAt < DEDUPE_WINDOW_MS) {
-      return;
-    }
-    recentWebhookDispatches.set(dedupeKey, now);
-
-    const task = deliverWebhook(eventType, {
-      kind: event.kind,
-      project_id: resolvedProjectId,
-      operation_id: resolvedOpId,
-      payload: event.payload,
-      created_at:
-        typeof event.created_at === 'string' ? event.created_at : new Date().toISOString(),
-    }).catch(() => {});
-    inFlightWebhooks.add(task);
-    void task.finally(() => inFlightWebhooks.delete(task));
+    enqueueWebhookIfUnique(
+      eventType,
+      {
+        kind: event.kind,
+        project_id: resolvedProjectId,
+        operation_id: resolvedOpId,
+        payload: event.payload,
+        created_at:
+          typeof event.created_at === 'string' ? event.created_at : new Date().toISOString(),
+      },
+      dedupeKey,
+    );
   }
+
+  async function disposePlugin() {
+    if (disposed) return;
+    disposed = true;
+    flushDirtyStatsNow();
+    activeTokens.clear();
+    closingAbort.abort();
+
+    if (activityEmitTimer) {
+      clearTimeout(activityEmitTimer);
+      activityEmitTimer = null;
+    }
+    if (statsFlushTimer) {
+      clearTimeout(statsFlushTimer);
+      statsFlushTimer = null;
+    }
+    for (const timer of swarmSnapshotDebounceTimers.values()) {
+      clearTimeout(timer);
+    }
+    swarmSnapshotDebounceTimers.clear();
+    swarmWebhookLastStates.clear();
+
+    closeStreamsMatching(() => true, 'PLUGIN_STOPPED');
+    liveEventSubscribers.clear();
+    unpublishDiscoveryFiles();
+
+    if (httpServer) {
+      const srv = httpServer;
+      httpServer = null;
+      listeningPort = null;
+      publishedEndpoint = null;
+      await new Promise((resolve) => {
+        srv.close(() => resolve());
+        srv.closeAllConnections?.();
+      });
+    }
+
+    if (inFlightWebhooks.size > 0) {
+      let timer;
+      await Promise.race([
+        Promise.allSettled([...inFlightWebhooks]),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, 100);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      inFlightWebhooks.clear();
+    }
+
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore SQLite close errors during shutdown.
+      }
+      db = null;
+    }
+  }
+
+  // Register disposal immediately so cancellation during async startup cleans up deterministically.
+  cn.onDispose(disposePlugin);
 
   // Initialize storage, local token, and HTTP server without ever crashing Crossnode.
   try {
@@ -1677,7 +2109,18 @@ export default async function activateOperatorPlugin(cn) {
   } catch (err) {
     initError = formatError(err);
     if (activeTokens.size === 0) {
-      issueTokenInternal('Local Operator Bridge', true);
+      const fallbackIssued = issueTokenInternal('Local Operator Bridge', true);
+      try {
+        writeAtomicPrivateJson(credentialsFile, {
+          version: 1,
+          token_id: fallbackIssued.id,
+          name: fallbackIssued.name,
+          token: fallbackIssued.token,
+          created_at: fallbackIssued.created_at,
+        });
+      } catch {
+        // Memory fallback token remains usable in-memory via reveal_local_token.
+      }
     }
   }
 
@@ -1685,6 +2128,11 @@ export default async function activateOperatorPlugin(cn) {
     await startBridgeHttpServer();
   } catch (err) {
     initError = initError ? `${initError}; ${formatError(err)}` : formatError(err);
+  }
+
+  if (disposed) {
+    await disposePlugin();
+    return disposePlugin;
   }
 
   // Subscribe to all Crossnode events for instant in-process MCP waits, SSE streams, and Webhooks.
@@ -1710,7 +2158,7 @@ export default async function activateOperatorPlugin(cn) {
   });
 
   cn.handle('rotate_local_token', () => {
-    const issued = rotateLocalTokenInternal({ emitUpdate: true });
+    const issued = rotateLocalTokenInternal({ emitUpdate: true, strictPersist: true });
     return {
       token: issued.token,
       status: getStatus(),
@@ -1857,11 +2305,7 @@ export default async function activateOperatorPlugin(cn) {
   cn.handle('clear_activity', () => {
     memoryFallbackActivity.length = 0;
     if (db) {
-      try {
-        db.prepare('DELETE FROM audit_log').run();
-      } catch {
-        // Ignore clear errors.
-      }
+      db.prepare('DELETE FROM audit_log').run();
     }
     emitUpdated('activity_cleared');
     return getStatus();
@@ -1871,52 +2315,5 @@ export default async function activateOperatorPlugin(cn) {
     token: readVerifiedLocalTokenFromDisk(),
   }));
 
-  cn.onDispose(async () => {
-    if (disposed) return;
-    disposed = true;
-    closingAbort.abort();
-
-    if (activityEmitTimer) {
-      clearTimeout(activityEmitTimer);
-      activityEmitTimer = null;
-    }
-
-    closeStreamsMatching(() => true, 'OPERATOR_PAUSED');
-    liveEventSubscribers.clear();
-    unpublishDiscoveryFiles();
-
-    if (httpServer) {
-      const srv = httpServer;
-      httpServer = null;
-      listeningPort = null;
-      publishedEndpoint = null;
-      await new Promise((resolve) => {
-        srv.close(() => resolve());
-        srv.closeAllConnections?.();
-      });
-    }
-
-    if (inFlightWebhooks.size > 0) {
-      let timer;
-      await Promise.race([
-        Promise.allSettled([...inFlightWebhooks]),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, 100);
-          timer.unref?.();
-        }),
-      ]);
-      if (timer) clearTimeout(timer);
-      inFlightWebhooks.clear();
-    }
-
-    flushDirtyStatsNow();
-    if (db) {
-      try {
-        db.close();
-      } catch {
-        // Ignore SQLite close errors during shutdown.
-      }
-      db = null;
-    }
-  });
+  return disposePlugin;
 }

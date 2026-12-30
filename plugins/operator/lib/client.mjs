@@ -23,6 +23,7 @@ export function newOperatorId(prefix = 'cn') {
 
 function isConnectionRefusedError(error, depth = 0) {
   if (!error || typeof error !== 'object' || depth > 4) return false;
+  if (error instanceof OperatorRpcError && error.httpStatus !== null) return false;
   if (error.code === 'ECONNREFUSED') return true;
   if (Array.isArray(error.errors) && error.errors.length > 0) {
     if (error.errors.every((sub) => isConnectionRefusedError(sub, depth + 1))) {
@@ -30,13 +31,6 @@ function isConnectionRefusedError(error, depth = 0) {
     }
   }
   if (error.cause && isConnectionRefusedError(error.cause, depth + 1)) {
-    return true;
-  }
-  if (
-    typeof error.message === 'string' &&
-    /\bECONNREFUSED\b/.test(error.message) &&
-    error.code !== 'RPC_ERROR'
-  ) {
     return true;
   }
   return false;
@@ -768,9 +762,7 @@ export const KNOWN_PRE_EXECUTION_REJECTION_CODES = new Set([
   'METHOD_NOT_FOUND',
   'PROJECT_CLOSED',
   'APPROVAL_REVALIDATION_REQUIRED',
-  'VERSION_CONFLICT',
-  'NOT_FOUND',
-  'IDEMPOTENCY_CONFLICT',
+  'PLUGIN_STOPPED',
   'PLUGIN_NOT_RUNNING',
   'PLUGIN_METHOD_NOT_FOUND',
   'PLUGIN_INVALID',

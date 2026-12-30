@@ -296,34 +296,59 @@ export default function (cn) {
     );
   }
 
-  function buildCliSnippet(status, concise = false) {
-    const nodeCmd = quoteShellArg(status?.node_command || 'node');
-    const cli = quoteShellArg(status?.cli_script || '<plugin_dir>/cn.mjs');
-    if (concise) {
-      return `${nodeCmd} ${cli} overview`;
+  function isWindowsCommandPath(cmd) {
+    return /^[a-zA-Z]:[\\/]/.test(cmd) || cmd.includes('\\');
+  }
+
+  function formatCliInvocationPrefix(status) {
+    const rawNode = status?.node_command || 'node';
+    const rawCli = status?.cli_script || '<plugin_dir>/cn.mjs';
+    const rawEp = status?.endpoint_file;
+    const isWin = isWindowsCommandPath(rawNode) || isWindowsCommandPath(rawCli);
+    if (isWin) {
+      const psQuote = (s) => `'${String(s).replace(/'/g, "''")}'`;
+      const callNode = rawNode === 'node' ? 'node' : `& ${psQuote(rawNode)}`;
+      const epPart = rawEp ? ` --endpoint-file ${psQuote(rawEp)}` : '';
+      return { base: `${callNode} ${psQuote(rawCli)}`, epPart, isWin: true };
     }
+    const epPart = rawEp ? ` --endpoint-file ${quoteShellArg(rawEp)}` : '';
+    return {
+      base: `${quoteShellArg(rawNode)} ${quoteShellArg(rawCli)}`,
+      epPart,
+      isWin: false,
+    };
+  }
+
+  function buildCliSnippet(status, concise = false) {
+    const { base, epPart, isWin } = formatCliInvocationPrefix(status);
+    if (concise) {
+      return `${base} overview${epPart}`;
+    }
+    const projPlaceholder = isWin ? "'<project_id>'" : '"<project_id>"';
+    const promptText = isWin
+      ? `'${t('运行核心检查并汇报结果', 'Run core checks and report status')}'`
+      : `"${t('运行核心检查并汇报结果', 'Run core checks and report status')}"`;
     return [
       t('# 1. 查看全局项目、Agent 5h/周额度与活跃会话总览', '# 1. Global overview of projects, quotas, and live sessions'),
-      `${nodeCmd} ${cli} overview`,
+      `${base} overview${epPart}`,
       '',
       t('# 2. 查看待回答提问、待审批请求与异常操作收件箱', '# 2. Pending questions, approvals, and attention inbox'),
-      `${nodeCmd} ${cli} inbox`,
+      `${base} inbox${epPart}`,
       '',
       t('# 3. 驱动指定项目对话并等待回合完成', '# 3. Drive a project conversation and wait for completion'),
-      `${nodeCmd} ${cli} chat send --project <project_id> --text "${t('运行核心检查并汇报结果', 'Run core checks and report status')}" --wait`,
+      `${base} chat send --project ${projPlaceholder} --text ${promptText} --wait${epPart}`,
       '',
       t('# 4. 输出本机 Grok Bot 完整自动接入指南', '# 4. Print full local Grok Bot setup & discovery report'),
-      `${nodeCmd} ${cli} grokbot-setup`,
+      `${base} grokbot-setup${epPart}`,
     ].join('\n');
   }
 
   function buildGrokPrompt(status) {
     const skill = status?.skill_path || '<plugin_dir>/SKILL.md';
-    const nodeCmd = quoteShellArg(status?.node_command || 'node');
-    const cli = quoteShellArg(status?.cli_script || '<plugin_dir>/cn.mjs');
+    const { base, epPart } = formatCliInvocationPrefix(status);
     return t(
-      `请先阅读本机 Crossnode 外部接管手册 ${skill}，然后运行 ${nodeCmd} ${cli} overview 查看当前工作台状态，替我接管后续开发与巡检。`,
-      `Read the local Crossnode operator guide at ${skill}, then run ${nodeCmd} ${cli} overview to inspect workstation state and drive tasks on my behalf.`,
+      `请先阅读本机 Crossnode 外部接管手册 ${skill}，然后运行 ${base} overview${epPart} --json 查看当前工作台状态，替我接管后续开发与巡检。`,
+      `Read the local Crossnode operator guide at ${skill}, then run ${base} overview${epPart} --json to inspect workstation state and drive tasks on my behalf.`,
     );
   }
 
@@ -1306,10 +1331,12 @@ export default function (cn) {
             ),
           ),
 
-          // Live Delivery / Test Push Receipt Strip
+          // Live Delivery / Test Push Receipt Strip (prefer whichever delivery happened more recently)
           receipt || lastDel
             ? h('div', { className: 'op-delivery-strip' },
-                receipt
+                receipt &&
+                (!lastDel?.sent_at ||
+                  !(Date.parse(lastDel.sent_at) > Number(receipt.tested_at ?? 0)))
                   ? h(React.Fragment, null,
                       h('div', { className: 'row', style: { flexWrap: 'wrap' } },
                         h(ui.Pill, { tone: receipt.ok ? 'accepted' : 'bad' },
@@ -1351,7 +1378,7 @@ export default function (cn) {
                 busy: testing,
                 disabled: !status || (!wh.url && !form.url.trim()),
                 title: dirty
-                  ? t('提示：当前有未保存修改，测试推送将使用已保存的 Webhook 配置', 'Note: Unsaved edits present; test uses the currently saved configuration')
+                  ? t('将先保存当前表单修改，再向目标 Webhook URL 发送测试事件', 'Saves current edits first, then sends a live test payload to the Webhook URL')
                   : t('立即向已保存的 Webhook URL 发送一条测试事件', 'Send a live test payload to the saved Webhook URL'),
                 onClick: testWebhook,
               }, t('发送测试推送', 'Send test push')),

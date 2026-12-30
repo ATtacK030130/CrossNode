@@ -59,6 +59,7 @@ export function classifyOperatorWebhookEvent(event) {
 
   if (
     kind === 'conversation.usage_limit_continue.error' ||
+    kind === 'swarm.usage_limit.waiting' ||
     kind === 'usage_limit' ||
     kind.startsWith('usage_limit.')
   ) {
@@ -104,13 +105,10 @@ export function classifyOperatorWebhookEvent(event) {
 
   if (kind === 'swarm.member.state_changed') {
     const memberState = typeof record?.member_state === 'string' ? record.member_state : '';
-    const prevMemberState =
-      typeof record?.previous_member_state === 'string' ? record.previous_member_state : '';
     const runtimeState = typeof record?.runtime_state === 'string' ? record.runtime_state : '';
     if (
       memberState === 'failed' ||
       memberState === 'unknown' ||
-      (memberState === 'waiting_for_user' && prevMemberState !== 'waiting_for_user') ||
       runtimeState === 'error' ||
       runtimeState === 'failed'
     ) {
@@ -128,6 +126,21 @@ export function classifyOperatorWebhookEvent(event) {
   }
 
   return null;
+}
+
+export function isSwarmSnapshotTriggerEvent(kind) {
+  if (typeof kind !== 'string' || !kind.startsWith('swarm.')) return false;
+  return (
+    kind === 'swarm.member.state_changed' ||
+    kind === 'swarm.board.posted' ||
+    kind === 'swarm.overview_updated' ||
+    kind === 'swarm.started' ||
+    kind === 'swarm.resumed' ||
+    kind === 'swarm.paused' ||
+    kind === 'swarm.shutdown' ||
+    kind === 'swarm.cancelled' ||
+    kind.startsWith('swarm.landing.')
+  );
 }
 
 const READ_ONLY_RPC_EXACT = new Set([
