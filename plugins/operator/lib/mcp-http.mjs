@@ -1,50 +1,25 @@
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import {
-  toOperatorExecutor,
-  type OperatorExecutor,
-  type OperatorInProcessContext,
-} from './client.ts';
-import { executeOperatorTool, listOperatorTools } from './tools.ts';
+import { toOperatorExecutor } from './client.mjs';
+import { executeOperatorTool, listOperatorTools } from './tools.mjs';
 
 const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26';
 const SERVER_INFO = {
   name: 'crossnode-operator',
-  version: '0.6.3',
-} as const;
-const MAX_HTTP_BODY_BYTES = Math.ceil((128 * 1024 * 1024) / 3) * 4 + 4 * 1024 * 1024;
+  version: '1.0.0',
+};
+export const MAX_HTTP_BODY_BYTES = Math.ceil((128 * 1024 * 1024) / 3) * 4 + 4 * 1024 * 1024;
 
-type JsonRpcId = string | number | null;
-
-interface JsonRpcSuccessResponse {
-  jsonrpc: '2.0';
-  id: JsonRpcId;
-  result: unknown;
-}
-
-interface JsonRpcErrorResponse {
-  jsonrpc: '2.0';
-  id: JsonRpcId;
-  error: {
-    code: number;
-    message: string;
-    data?: unknown;
-  };
-}
-
-type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
-
-class PayloadTooLargeError extends Error {
-  constructor(maxBytes: number) {
+export class PayloadTooLargeError extends Error {
+  constructor(maxBytes) {
     super(`Request body exceeds ${maxBytes} bytes limit.`);
     this.name = 'PayloadTooLargeError';
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isValidJsonRpcId(value: unknown): value is JsonRpcId {
+function isValidJsonRpcId(value) {
   return (
     value === null ||
     typeof value === 'string' ||
@@ -52,7 +27,7 @@ function isValidJsonRpcId(value: unknown): value is JsonRpcId {
   );
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+function sendJson(res, statusCode, payload) {
   if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
@@ -63,10 +38,10 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
   res.end(body);
 }
 
-async function drainRemainingRequest(req: IncomingMessage): Promise<void> {
+export async function drainRemainingRequest(req) {
   req.resume();
   if (req.complete || req.destroyed) return;
-  await new Promise<void>((resolve) => {
+  await new Promise((resolve) => {
     const finish = () => {
       clearTimeout(timer);
       req.off('end', finish);
@@ -82,13 +57,13 @@ async function drainRemainingRequest(req: IncomingMessage): Promise<void> {
   });
 }
 
-async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<string> {
+export async function readRequestBody(req, maxBytes = MAX_HTTP_BODY_BYTES) {
   const declaredLength = Number(req.headers['content-length']);
   if (Number.isSafeInteger(declaredLength) && declaredLength > maxBytes) {
     await drainRemainingRequest(req);
     throw new PayloadTooLargeError(maxBytes);
   }
-  const chunks: Buffer[] = [];
+  const chunks = [];
   let total = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
@@ -102,11 +77,7 @@ async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function dispatchJsonRpcMessage(
-  rawMessage: unknown,
-  executor: OperatorExecutor,
-  signal: AbortSignal,
-): Promise<JsonRpcResponse | null> {
+async function dispatchJsonRpcMessage(rawMessage, executor, signal) {
   if (!isRecord(rawMessage) || rawMessage.jsonrpc !== '2.0' || typeof rawMessage.method !== 'string') {
     const fallbackId = isRecord(rawMessage) && isValidJsonRpcId(rawMessage.id) ? rawMessage.id : null;
     return {
@@ -131,11 +102,10 @@ async function dispatchJsonRpcMessage(
     };
   }
 
-  const id: JsonRpcId = hasId ? (rawMessage.id as JsonRpcId) : null;
+  const id = hasId ? rawMessage.id : null;
   const method = rawMessage.method;
   const params = isRecord(rawMessage.params) ? rawMessage.params : {};
 
-  // JSON-RPC notifications (no `id`) never produce a JSON-RPC response object.
   if (!hasId) {
     return null;
   }
@@ -153,13 +123,12 @@ async function dispatchJsonRpcMessage(
           result: {
             protocolVersion: requestedVersion,
             capabilities: {
-              tools: {},
+              tools: { listChanged: false },
             },
             serverInfo: SERVER_INFO,
           },
         };
       }
-      case 'notifications/initialized':
       case 'ping': {
         return {
           jsonrpc: '2.0',
@@ -242,13 +211,8 @@ async function dispatchJsonRpcMessage(
 
 /**
  * Zero-dependency MCP Streamable HTTP JSON-RPC 2.0 handler.
- * Safe to import directly in Crossnode WorkbenchServer without loading external MCP packages.
  */
-export async function handleOperatorMcpHttpRequest(
-  req: IncomingMessage,
-  res: ServerResponse,
-  executorOrContext: OperatorExecutor | OperatorInProcessContext,
-): Promise<void> {
+export async function handleOperatorMcpHttpRequest(req, res, executorOrContext, options = {}) {
   const method = (req.method ?? 'GET').toUpperCase();
 
   if (method === 'DELETE' || method === 'OPTIONS') {
@@ -286,10 +250,15 @@ export async function handleOperatorMcpHttpRequest(
       abortController.abort();
     }
   };
+  const onExternalAbort = () => abortController.abort();
   res.on('close', onClose);
+  if (options.signal) {
+    if (options.signal.aborted) abortController.abort();
+    else options.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
 
   try {
-    let rawBody: string;
+    let rawBody;
     try {
       rawBody = await readRequestBody(req, MAX_HTTP_BODY_BYTES);
     } catch (error) {
@@ -305,7 +274,7 @@ export async function handleOperatorMcpHttpRequest(
       return;
     }
 
-    let parsed: unknown;
+    let parsed;
     try {
       parsed = JSON.parse(rawBody);
     } catch {
@@ -336,7 +305,7 @@ export async function handleOperatorMcpHttpRequest(
         parsed.map((item) => dispatchJsonRpcMessage(item, executor, abortController.signal)),
       );
       if (res.writableEnded || res.destroyed) return;
-      const nonNull = responses.filter((item): item is JsonRpcResponse => item !== null);
+      const nonNull = responses.filter((item) => item !== null);
       if (nonNull.length === 0) {
         res.writeHead(202, { 'Cache-Control': 'no-store' });
         res.end();
@@ -360,5 +329,6 @@ export async function handleOperatorMcpHttpRequest(
     sendJson(res, 200, singleResponse);
   } finally {
     res.off('close', onClose);
+    options.signal?.removeEventListener('abort', onExternalAbort);
   }
 }

@@ -29,8 +29,7 @@ const openapi = {
   info: {
     title: 'Crossnode Local Owner API',
     version: '1.0.0',
-    description:
-      'Same-origin local owner interface and local Operator Bearer bridge. Internal Agent MCP grant tokens are not accepted.',
+    description: 'Same-origin local owner interface. Agent MCP credentials are not accepted.',
   },
   servers: [
     {
@@ -193,19 +192,6 @@ const openapi = {
         operationId: 'schema',
         responses: {
           '200': { description: 'Runtime validation schema, including per-method parameters.' },
-        },
-      },
-    },
-    '/api/v1/operator/mcp': {
-      post: {
-        operationId: 'operatorMcp',
-        description:
-          'Local Operator Streamable HTTP MCP endpoint (JSON-RPC 2.0). Authenticated via Owner Cookie or Authorization: Bearer cn_op_... operator token on loopback.',
-        responses: {
-          '200': { description: 'JSON-RPC 2.0 MCP response or batch response.' },
-          '202': { description: 'Accepted JSON-RPC 2.0 notification.' },
-          '401': { description: 'Operator Bearer token or Owner Cookie required.' },
-          '403': { description: 'Operator bridge paused or cross-origin browser request denied.' },
         },
       },
     },

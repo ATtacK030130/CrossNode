@@ -1,62 +1,25 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
-import { applicationDataDirectory } from '../../platform/src/paths.ts';
-
-export type OperatorEndpointSource = 'arg' | 'env' | 'endpoint_file' | 'state_dir' | 'app_data';
-export type OperatorTokenSource = 'arg' | 'env' | 'credentials_file';
-
-export interface OperatorDiscoveryOptions {
-  endpoint?: string;
-  token?: string;
-  endpointFile?: string;
-  credentialsFile?: string;
-  stateDir?: string;
-  env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
-  home?: string;
-}
-
-export interface OperatorEndpointDocument {
-  endpoint?: string;
-  url?: string;
-  state_dir?: string;
-  credentials_file?: string;
-  mcp_http_url?: string;
-  pid?: number;
-}
-
-export interface ResolvedOperatorConnection {
-  endpoint: string;
-  token: string;
-  mcpHttpUrl: string;
-  stateDir?: string;
-  endpointSource: OperatorEndpointSource;
-  tokenSource: OperatorTokenSource;
-  endpointFile?: string;
-  credentialsFile?: string;
-  pid?: number;
-}
+import { applicationDataDirectory } from './paths.mjs';
 
 export class OperatorDiscoveryError extends Error {
-  readonly code: string;
-
-  constructor(code: string, message: string) {
+  constructor(code, message) {
     super(message);
     this.name = 'OperatorDiscoveryError';
     this.code = code;
   }
 }
 
-function cleanString(value: unknown): string | undefined {
+function cleanString(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function normalizeOperatorEndpoint(rawEndpoint: string): string {
-  let parsed: URL;
+export function normalizeOperatorEndpoint(rawEndpoint) {
+  let parsed;
   try {
-    parsed = new URL(rawEndpoint.trim());
+    parsed = new URL(String(rawEndpoint ?? '').trim());
   } catch {
     throw new OperatorDiscoveryError(
       'INVALID_OPERATOR_ENDPOINT',
@@ -70,39 +33,35 @@ export function normalizeOperatorEndpoint(rawEndpoint: string): string {
     );
   }
   let pathname = parsed.pathname.replace(/\/+$/, '');
-  if (pathname.endsWith('/api/v1/operator/mcp')) {
-    pathname = pathname.slice(0, -'/api/v1/operator/mcp'.length);
-  } else if (pathname.endsWith('/api/v1/rpc')) {
-    pathname = pathname.slice(0, -'/api/v1/rpc'.length);
-  } else if (pathname.endsWith('/api/v1')) {
-    pathname = pathname.slice(0, -'/api/v1'.length);
+  for (const suffix of ['/api/v1/operator/mcp', '/api/v1/rpc', '/api/v1', '/mcp', '/rpc']) {
+    if (pathname.endsWith(suffix)) {
+      pathname = pathname.slice(0, -suffix.length);
+      break;
+    }
   }
   return `${parsed.origin}${pathname}`;
 }
 
-async function readJsonObjectFile(
-  filePath: string,
-  kindLabel: string,
-): Promise<{ exists: false; value: null } | { exists: true; value: Record<string, unknown> }> {
-  let raw: string;
+async function readJsonObjectFile(filePath, kindLabel) {
+  let raw;
   try {
     raw = await fs.readFile(filePath, 'utf8');
   } catch (error) {
-    if ((error as { code?: string })?.code === 'ENOENT') {
+    if (error && typeof error === 'object' && error.code === 'ENOENT') {
       return { exists: false, value: null };
     }
     throw new OperatorDiscoveryError(
       'OPERATOR_DISCOVERY_READ_FAILED',
-      `Failed to read Crossnode ${kindLabel} at "${filePath}": ${(error as Error).message}`,
+      `Failed to read Crossnode ${kindLabel} at "${filePath}": ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  let parsed: unknown;
+  let parsed;
   try {
     parsed = JSON.parse(raw);
   } catch {
     throw new OperatorDiscoveryError(
       'OPERATOR_DISCOVERY_INVALID_JSON',
-      `Crossnode ${kindLabel} at "${filePath}" contains invalid JSON. Restart Crossnode or check Settings -> Operator bridge (设置 -> 外部接管).`,
+      `Crossnode ${kindLabel} at "${filePath}" contains invalid JSON. Reload the Operator plugin in Crossnode Settings -> Plugins.`,
     );
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -111,21 +70,20 @@ async function readJsonObjectFile(
       `Crossnode ${kindLabel} at "${filePath}" must contain a JSON object.`,
     );
   }
-  return { exists: true, value: parsed as Record<string, unknown> };
+  return { exists: true, value: parsed };
 }
 
 /**
- * Resolves the local Crossnode Operator connection (`endpoint` + `token`) with zero configuration.
+ * Resolves the local Crossnode Operator plugin connection (`endpoint` + `token`) with zero config.
  *
  * Priority (highest to lowest):
  * 1. Explicit options (`endpoint`, `token`, `endpointFile`, `credentialsFile`, `stateDir`)
  * 2. Environment variables (`CROSSNODE_OPERATOR_ENDPOINT`, `CROSSNODE_OPERATOR_TOKEN`,
  *    `CROSSNODE_OPERATOR_ENDPOINT_FILE`, `CROSSNODE_OPERATOR_CREDENTIALS_FILE`, `CROSSNODE_OPERATOR_STATE_DIR`)
- * 3. Auto-discovery files in `stateDir` or `applicationDataDirectory()`
+ * 3. Auto-discovery `operator-endpoint.json` in `stateDir` / `appDataDir` (with `plugin-data/operator/operator-endpoint.json` fallback)
+ * 4. Token from `credentials_file` in discovery doc or `plugin-data/operator/credentials.operator.json`
  */
-export async function resolveOperatorConnection(
-  options: OperatorDiscoveryOptions = {},
-): Promise<ResolvedOperatorConnection> {
+export async function resolveOperatorConnection(options = {}) {
   const env = options.env ?? process.env;
 
   const argEndpoint = cleanString(options.endpoint);
@@ -147,8 +105,8 @@ export async function resolveOperatorConnection(
     environment: env,
   });
 
-  let endpointRaw: string | undefined = argEndpoint ?? envEndpoint;
-  let endpointSource: OperatorEndpointSource = argEndpoint
+  let endpointRaw = argEndpoint ?? envEndpoint;
+  const endpointSource = argEndpoint
     ? 'arg'
     : envEndpoint
       ? 'env'
@@ -158,31 +116,40 @@ export async function resolveOperatorConnection(
           ? 'state_dir'
           : 'app_data';
 
-  const endpointFileCandidate =
-    argEndpointFile ??
-    envEndpointFile ??
-    (explicitStateDir
-      ? path.join(explicitStateDir, 'operator-endpoint.json')
-      : path.join(appDataDir, 'operator-endpoint.json'));
+  const explicitEndpointFile = argEndpointFile ?? envEndpointFile;
+  const endpointFileCandidates = explicitEndpointFile
+    ? [explicitEndpointFile]
+    : explicitStateDir
+      ? [
+          path.join(explicitStateDir, 'operator-endpoint.json'),
+          path.join(explicitStateDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
+        ]
+      : [
+          path.join(appDataDir, 'operator-endpoint.json'),
+          path.join(appDataDir, 'plugin-data', 'operator', 'operator-endpoint.json'),
+        ];
 
-  let endpointDoc: OperatorEndpointDocument | null = null;
-  let usedEndpointFile: string | undefined;
+  let endpointDoc = null;
+  let usedEndpointFile;
 
   const needEndpointDoc =
     !endpointRaw || (!argToken && !envToken && !argCredentialsFile && !envCredentialsFile);
   if (needEndpointDoc) {
-    const loaded = await readJsonObjectFile(endpointFileCandidate, 'operator endpoint file');
-    if (loaded.exists) {
-      usedEndpointFile = endpointFileCandidate;
-      endpointDoc = loaded.value as OperatorEndpointDocument;
+    for (const candidate of endpointFileCandidates) {
+      const loaded = await readJsonObjectFile(candidate, 'operator endpoint file');
+      if (!loaded.exists) continue;
+      usedEndpointFile = candidate;
+      endpointDoc = loaded.value;
       if (!endpointRaw) {
         endpointRaw = cleanString(endpointDoc.endpoint) ?? cleanString(endpointDoc.url);
       }
-    } else if (!endpointRaw) {
+      break;
+    }
+    if (!usedEndpointFile && !endpointRaw) {
       throw new OperatorDiscoveryError(
         'OPERATOR_ENDPOINT_NOT_FOUND',
-        `Crossnode operator endpoint file was not found at "${endpointFileCandidate}". ` +
-          'Make sure Crossnode is running on this machine and External Takeover is enabled in "Settings -> Operator bridge" (设置 -> 外部接管), ' +
+        `Crossnode operator endpoint file was not found (checked: ${endpointFileCandidates.map((p) => `"${p}"`).join(', ')}). ` +
+          'Make sure Crossnode is running with the "operator" plugin enabled, ' +
           'or pass --endpoint / set CROSSNODE_OPERATOR_ENDPOINT.',
       );
     }
@@ -191,43 +158,49 @@ export async function resolveOperatorConnection(
   if (!endpointRaw) {
     throw new OperatorDiscoveryError(
       'OPERATOR_ENDPOINT_NOT_FOUND',
-      `Crossnode operator endpoint file "${endpointFileCandidate}" did not contain an "endpoint" URL. ` +
-        'Confirm Crossnode is running and External Takeover (设置 -> 外部接管) is enabled.',
+      `Crossnode operator endpoint file "${usedEndpointFile ?? endpointFileCandidates[0]}" did not contain an "endpoint" URL. ` +
+        'Confirm Crossnode is running with the Operator bridge plugin enabled.',
     );
   }
 
   const endpoint = normalizeOperatorEndpoint(endpointRaw);
   const resolvedStateDir =
-    explicitStateDir ?? cleanString(endpointDoc?.state_dir) ?? path.dirname(endpointFileCandidate);
+    explicitStateDir ??
+    cleanString(endpointDoc?.state_dir) ??
+    (usedEndpointFile ? path.dirname(usedEndpointFile) : undefined);
 
-  let token: string | undefined = argToken ?? envToken;
-  let tokenSource: OperatorTokenSource = argToken
-    ? 'arg'
-    : envToken
-      ? 'env'
-      : 'credentials_file';
-  let usedCredentialsFile: string | undefined;
+  let token = argToken ?? envToken;
+  const tokenSource = argToken ? 'arg' : envToken ? 'env' : 'credentials_file';
+  let usedCredentialsFile;
 
   if (!token) {
-    const credentialsCandidates: string[] = [];
+    const credentialsCandidates = [];
     const primaryCredentials =
-      argCredentialsFile ??
-      envCredentialsFile ??
-      cleanString(endpointDoc?.credentials_file);
+      argCredentialsFile ?? envCredentialsFile ?? cleanString(endpointDoc?.credentials_file);
     if (primaryCredentials) {
       credentialsCandidates.push(primaryCredentials);
     }
+    if (cleanString(endpointDoc?.data_dir)) {
+      credentialsCandidates.push(
+        path.join(String(endpointDoc.data_dir), 'credentials.operator.json'),
+      );
+    }
     if (explicitStateDir) {
       credentialsCandidates.push(
+        path.join(explicitStateDir, 'plugin-data', 'operator', 'credentials.operator.json'),
         path.join(explicitStateDir, 'operator', 'credentials.operator.json'),
       );
     }
     if (cleanString(endpointDoc?.state_dir)) {
       credentialsCandidates.push(
-        path.join(String(endpointDoc!.state_dir), 'operator', 'credentials.operator.json'),
+        path.join(String(endpointDoc.state_dir), 'plugin-data', 'operator', 'credentials.operator.json'),
+        path.join(String(endpointDoc.state_dir), 'operator', 'credentials.operator.json'),
       );
     }
-    credentialsCandidates.push(path.join(appDataDir, 'operator', 'credentials.operator.json'));
+    credentialsCandidates.push(
+      path.join(appDataDir, 'plugin-data', 'operator', 'credentials.operator.json'),
+      path.join(appDataDir, 'operator', 'credentials.operator.json'),
+    );
 
     const uniqueCandidates = [...new Set(credentialsCandidates)];
     for (const candidate of uniqueCandidates) {
@@ -242,7 +215,7 @@ export async function resolveOperatorConnection(
         throw new OperatorDiscoveryError(
           'OPERATOR_TOKEN_INVALID',
           `Crossnode operator credentials file "${candidate}" does not contain a valid "token". ` +
-            'Open Crossnode "Settings -> Operator bridge" (设置 -> 外部接管) to inspect or rotate the local token.',
+            'Open Crossnode Operator Bridge plugin settings to inspect or rotate the local token.',
         );
       }
       token = docToken;
@@ -253,14 +226,21 @@ export async function resolveOperatorConnection(
       throw new OperatorDiscoveryError(
         'OPERATOR_TOKEN_NOT_FOUND',
         `Crossnode operator credentials file was not found (checked: ${uniqueCandidates.map((p) => `"${p}"`).join(', ')}). ` +
-          'Open Crossnode "Settings -> Operator bridge" (设置 -> 外部接管) to ensure External Takeover is enabled, ' +
+          'Ensure the Operator bridge plugin is installed and enabled in Crossnode, ' +
           'or pass --token / set CROSSNODE_OPERATOR_TOKEN.',
       );
     }
   }
 
-  const mcpHttpUrl =
-    cleanString(endpointDoc?.mcp_http_url) ?? `${endpoint}/api/v1/operator/mcp`;
+  const mcpHttpUrl = cleanString(endpointDoc?.mcp_http_url) ?? `${endpoint}/api/v1/operator/mcp`;
+  const rpcUrl = cleanString(endpointDoc?.rpc_url) ?? `${endpoint}/api/v1/rpc`;
+  const eventsUrl = cleanString(endpointDoc?.events_url) ?? `${endpoint}/api/v1/events`;
+  const pluginDir = cleanString(endpointDoc?.plugin_dir);
+  const dataDir = cleanString(endpointDoc?.data_dir);
+  const port =
+    typeof endpointDoc?.port === 'number' && Number.isInteger(endpointDoc.port)
+      ? endpointDoc.port
+      : Number(new URL(endpoint).port) || undefined;
   const pid =
     typeof endpointDoc?.pid === 'number' && Number.isInteger(endpointDoc.pid)
       ? endpointDoc.pid
@@ -270,7 +250,12 @@ export async function resolveOperatorConnection(
     endpoint,
     token,
     mcpHttpUrl,
-    stateDir: resolvedStateDir,
+    rpcUrl,
+    eventsUrl,
+    ...(port !== undefined ? { port } : {}),
+    ...(resolvedStateDir ? { stateDir: resolvedStateDir } : {}),
+    ...(pluginDir ? { pluginDir } : {}),
+    ...(dataDir ? { dataDir } : {}),
     endpointSource,
     tokenSource,
     ...(usedEndpointFile ? { endpointFile: usedEndpointFile } : {}),

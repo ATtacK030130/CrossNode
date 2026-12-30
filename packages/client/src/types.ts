@@ -229,19 +229,8 @@ export type Event = {
 };
 export type StreamEvent = ReturnType<Store['localEvents']>[number];
 export type SessionEvent = ReturnType<Sessions['events']>[number];
-type Operator = Backend['operator'];
 type Mobile = NonNullable<Backend['mobile']>;
 type KnownResults = {
-  'operator.status': ReturnType<Operator['status']>;
-  'operator.configure': ReturnType<Operator['configure']>;
-  'operator.enable': ReturnType<Operator['enable']>;
-  'operator.disable': ReturnType<Operator['disable']>;
-  'operator.tokens.create': ReturnType<Operator['createToken']>;
-  'operator.tokens.rotate_local': ReturnType<Operator['rotateLocalToken']>;
-  'operator.tokens.list': ReturnType<Operator['listTokens']>;
-  'operator.tokens.revoke': ReturnType<Operator['revokeToken']>;
-  'operator.activity.list': ReturnType<Operator['listActivity']>;
-  'operator.webhook.test': Awaited<ReturnType<Operator['testWebhook']>>;
   'mobile.status': ReturnType<Mobile['status']>;
   'mobile.configure': ReturnType<Mobile['status']>;
   'mobile.enable': ReturnType<Mobile['status']>;

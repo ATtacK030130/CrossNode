@@ -19,7 +19,6 @@ import type { BetaActivationGate } from './beta-activation-gate.ts';
 
 const cookie = 'crossnode_mobile_session';
 const reads = new Set<string>([
-  'operator.status',
   'projects.list',
   'projects.open',
   'workspaces.policy.get',
@@ -348,19 +347,8 @@ export class MobileGateway {
       });
       return (result as { data: unknown }).data;
     };
-    if (method === 'operator.status') {
-      return { enabled: this.backend.operator.status().enabled };
-    }
     if (reads.has(method)) return call(method as Procedure, p);
     switch (method) {
-      case 'operator.set_enabled': {
-        if (typeof p.enabled !== 'boolean')
-          fail('INVALID_REQUEST', '请指定 enabled 布尔值。');
-        const status = p.enabled
-          ? this.backend.operator.enable()
-          : this.backend.operator.disable();
-        return { enabled: status.enabled };
-      }
       case 'conversations.send':
         return call(
           method,

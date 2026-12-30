@@ -15,7 +15,6 @@ const AnimationSettings = lazyView(async () => ({ default: (await import('./ui-a
 import { ConversationArchive, type ArchiveTab } from './ui-conversation-trash.tsx';
 import { AppUpdates } from './ui-app-updates.tsx';
 import { MobileSettings } from './ui-mobile-settings.tsx';
-import { OperatorSettings } from './ui-operator-settings.tsx';
 import './styles-settings.css';
 import { t, useLocale, setLocale, prepareLocale, liveMessages, type Locale } from './lib-i18n.ts';
 import { Select } from './ui-select.tsx';
@@ -138,11 +137,10 @@ function FontFamilyForm({
   );
 }
 
-type SettingsSection = 'mobile' | 'operator' | 'preferences' | 'animations' | 'archive' | 'data' | 'help' | 'updates';
+type SettingsSection = 'mobile' | 'preferences' | 'animations' | 'archive' | 'data' | 'help' | 'updates';
 const sections: Array<{ id: SettingsSection; label: string }> = liveMessages(() => ([
   { id: 'preferences', label: t('偏好设置', 'Preferences') },
   { id: 'mobile', label: t('手机访问', 'Mobile access') },
-  { id: 'operator', label: t('外部接管', 'Operator bridge') },
   { id: 'animations', label: t('角色与动画', 'Characters & animations') },
   { id: 'archive', label: t('归档', 'Archive') },
   { id: 'data', label: t('数据与备份', 'Data & backups') },
@@ -184,8 +182,6 @@ export function SystemView() {
           <Preferences />
         ) : section === 'mobile' ? (
           <MobileSettings />
-        ) : section === 'operator' ? (
-          <OperatorSettings />
         ) : section === 'animations' ? (
           <AnimationSettings />
         ) : section === 'archive' ? (

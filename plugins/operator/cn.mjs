@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { runOperatorCli } from '../packages/operator-bridge/src/cli.ts';
+import { runOperatorCli } from './lib/cli.mjs';
 
 const exitCode = await runOperatorCli(process.argv.slice(2));
 if (exitCode !== 0) {

@@ -34,8 +34,6 @@ const entries = [
   ['packages/coordinator/src/agent-discovery-runner.ts', 'crossnode-agent-discovery.mjs'],
   ['packages/coordinator/src/agent-update-runner.ts', 'crossnode-agent-update.mjs'],
   ['packages/agent-host/src/node-telemetry-runner.ts', 'crossnode-node-telemetry.mjs'],
-  ['packages/operator-bridge/src/mcp-stdio.ts', 'crossnode-operator-mcp.mjs'],
-  ['scripts/cn.ts', 'crossnode-operator-cli.mjs'],
 ] as const;
 const artifacts = [];
 for (const [entry, filename] of entries) {

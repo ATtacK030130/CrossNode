@@ -176,9 +176,6 @@ const WS_LARGE_PAYLOAD_METHODS = new Set<string>([
 const WS_MAX_RPC_PARAMS_CHARS = 512 * 1024;
 
 const IDEMPOTENT_READ_EXACT = new Set<Procedure>([
-  'operator.status',
-  'operator.tokens.list',
-  'operator.activity.list',
   'mobile.status',
   'mobile.devices.list',
   'system.capabilities',
