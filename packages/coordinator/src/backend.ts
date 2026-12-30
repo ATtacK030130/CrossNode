@@ -74,6 +74,7 @@ import { ModelCatalogRefreshLoop } from './model-catalog-refresh.ts';
 import { loadAgent } from './agent-loading.ts';
 import { SwarmStore } from '../../swarm/src/index.ts';
 import { SwarmService } from './swarm-service.ts';
+import { OperatorAccess } from './operator-access.ts';
 import { resolveSwarmMainChatDelivery } from '../../contracts/src/swarm-delivery.ts';
 
 /** A runaway guard, not a schedule: sessions share it, and one long command must not block the rest. */
@@ -433,6 +434,7 @@ export class Backend {
   private readonly bootstrapHost: Host;
   private readonly startup: Promise<void>;
   nodes: Nodes;
+  operator: OperatorAccess;
   mobile?: import('../../workbench/mobile-gateway.ts').MobileGateway;
   nodeConnections: NodeConnections;
   connectionAuthentication: ConnectionAuthentication;
@@ -797,6 +799,7 @@ export class Backend {
     try {
       this.db.prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
         .run(kind, JSON.stringify(payload), new Date().toISOString());
+      this.deliverOperatorEvents();
     } catch { /* Optional diagnostics must not change execution or shutdown. */ }
   }
   // Order selections before opening a project. A slow open must not claim a newer tab's node slot.
@@ -972,6 +975,11 @@ export class Backend {
   private resourceTimer?: ReturnType<typeof setInterval>;
   private goalTimer?: ReturnType<typeof setInterval>;
   private usageLimitTimer?: ReturnType<typeof setInterval>;
+  private operatorEventTimer?: ReturnType<typeof setInterval>;
+  private operatorEventsInitialized = false;
+  private wasOperatorWebhookActive = false;
+  private operatorSystemCursor = 0;
+  private operatorProjectCursors = new Map<string, number>();
   private streamPruneTimer?: ReturnType<typeof setTimeout>;
   catalogRefresh?: ModelCatalogRefreshLoop;
   accountRefresh?: ModelCatalogRefreshLoop<AgentProfileRecord>;
@@ -1096,6 +1104,8 @@ export class Backend {
     this.bindGrants(host);
     const bootstrapRemoved = this.isProjectRemoved(this.primary);
     if (!bootstrapRemoved) this.hosts.set(this.primary, host);
+    this.operator = new OperatorAccess(host.config.state_dir);
+    this.operator.onWebhookActiveChanged(() => this.deliverOperatorEvents());
     const clientInstanceId = loadOrCreateClientInstanceId(host.config.state_dir);
     this.nodes = new Nodes(this.db, { clientInstanceId });
     observeAgentModelCatalogs(this.nodes, (profile, catalog) => {
@@ -1544,6 +1554,7 @@ export class Backend {
             this.historySearch?.enqueueSwarmOverview(p.swarm_id);
           }
         }
+        this.deliverOperatorEvents();
       },
       attachCoordinatorMainTurn: (input) => this.conversations.attachSwarmCoordinatorTurn(input),
       isUsageLimitAutoContinueEnabled: () => this.preferences.get().usage_limit_auto_continue,
@@ -2041,7 +2052,7 @@ export class Backend {
           );
     };
     this.conversations.onUsageLimitContinue = (conversationId, state) => {
-      if (!this.closing)
+      if (!this.closing) {
         this.db
           .prepare('INSERT INTO management_events(kind,payload_json,created_at) VALUES(?,?,?)')
           .run(
@@ -2049,6 +2060,8 @@ export class Backend {
             JSON.stringify({ conversation_id: conversationId, state }),
             new Date().toISOString(),
           );
+        this.deliverOperatorEvents();
+      }
     };
     this.conversations.isUsageLimitAutoContinueEnabled = () =>
       this.preferences.get().usage_limit_auto_continue;
@@ -2283,10 +2296,15 @@ export class Backend {
                 JSON.stringify(publicError(error)),
                 new Date().toISOString(),
               );
+            this.deliverOperatorEvents();
           } catch {}
       });
     }, 10_000);
     this.usageLimitTimer.unref();
+    this.operatorEventsInitialized = true;
+    this.deliverOperatorEvents();
+    this.operatorEventTimer = setInterval(() => this.deliverOperatorEvents(), 200);
+    this.operatorEventTimer.unref();
     this.resourceTimer = setInterval(() => {
       if (this.updates.gated) return;
       if (!this.closing) void this.conversations.interjections.reconcile().catch(() => {});
@@ -2611,6 +2629,13 @@ export class Backend {
     // Keep normal mutation ordering. Reads and revocations must remain responsive
     // while an approved external tool is awaiting a remote response.
     const readOnly =
+      request.method === 'operator.status' ||
+      request.method === 'operator.disable' ||
+      request.method === 'operator.enable' ||
+      request.method === 'operator.tokens.list' ||
+      request.method === 'operator.tokens.revoke' ||
+      request.method === 'operator.activity.list' ||
+      request.method === 'operator.webhook.test' ||
       request.method === 'mobile.status' ||
       request.method === 'mobile.devices.list' ||
       request.method === 'mobile.devices.revoke' ||
@@ -4312,6 +4337,14 @@ export class Backend {
       this.closedPendingSummaryCache.delete(id);
       await this.refreshBridges(host);
       this.hosts.set(id, host);
+      try {
+        this.operatorProjectCursors.set(
+          id,
+          this.eventState({ source: 'project', project_id: id }).last_sequence,
+        );
+      } catch {
+        // Best-effort baseline cursor initialization for newly opened project.
+      }
       void this.swarmService.recoverProject(id).catch(() => {});
       return host;
     } catch (error) {
@@ -4784,6 +4817,7 @@ export class Backend {
     clearInterval(this.resourceTimer);
     clearInterval(this.goalTimer);
     clearInterval(this.usageLimitTimer);
+    clearInterval(this.operatorEventTimer);
     if (this.streamPruneTimer) clearTimeout(this.streamPruneTimer);
     await this.shutdownStage('resource_sampling', async () => {
       // The in-flight sampler may itself be waiting on telemetry; stop the
@@ -4813,6 +4847,7 @@ export class Backend {
         this.extensions.close(),
         this.skillInstalls.close(),
         this.plugins.close(),
+        this.operator.close(),
       ]),
     );
     await this.conversations.interjections.close();
@@ -4853,6 +4888,71 @@ export class Backend {
       .flatMap(result => result.status === 'rejected' ? [result.reason] : []);
     if (errors.length === 1) throw errors[0];
     if (errors.length) throw new AggregateError(errors, 'Backend shutdown incomplete: ' + errors.map(String).join('; '));
+  }
+  private deliverOperatorEvents(): void {
+    if (this.closing || !this.operator || !this.operatorEventsInitialized) return;
+    if (!this.operator.isWebhookActive()) {
+      this.wasOperatorWebhookActive = false;
+      return;
+    }
+    try {
+      if (!this.wasOperatorWebhookActive) {
+        this.operatorSystemCursor = this.eventState({ source: 'system' }).last_sequence;
+        this.operatorProjectCursors.clear();
+        for (const [id, host] of this.hosts) {
+          if (!host.closed) {
+            this.operatorProjectCursors.set(
+              id,
+              this.eventState({ source: 'project', project_id: id }).last_sequence,
+            );
+          }
+        }
+        this.wasOperatorWebhookActive = true;
+        return;
+      }
+      for (const event of this.managementEvents(this.operatorSystemCursor, 200)) {
+        this.operatorSystemCursor = event.sequence;
+        try {
+          this.operator.notifyEvent({
+            source: 'system',
+            kind: event.kind,
+            payload: event.payload,
+            created_at: event.created_at,
+          });
+        } catch {
+          // Operator webhook delivery must never affect backend execution.
+        }
+      }
+      for (const [id, host] of this.hosts) {
+        if (host.closed) {
+          this.operatorProjectCursors.delete(id);
+          continue;
+        }
+        let cursor = this.operatorProjectCursors.get(id);
+        if (cursor === undefined) {
+          cursor = this.eventState({ source: 'project', project_id: id }).last_sequence;
+          this.operatorProjectCursors.set(id, cursor);
+          continue;
+        }
+        for (const event of host.store.localEvents(cursor, 200)) {
+          this.operatorProjectCursors.set(id, event.sequence);
+          try {
+            this.operator.notifyEvent({
+              source: 'project',
+              project_id: id,
+              operation_id: event.operation_id ? String(event.operation_id) : null,
+              kind: event.kind,
+              payload: event.payload,
+              created_at: event.created_at,
+            });
+          } catch {
+            // Operator webhook delivery must never affect backend execution.
+          }
+        }
+      }
+    } catch {
+      // A project may close concurrently; next tick continues safely.
+    }
   }
   private emitMemoryUpdated(entry: MemoryEntryRecord): void {
     if (this.closing) return;

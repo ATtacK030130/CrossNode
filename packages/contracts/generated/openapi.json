@@ -3,7 +3,7 @@
   "info": {
     "title": "Crossnode Local Owner API",
     "version": "1.0.0",
-    "description": "Same-origin local owner interface. Agent MCP credentials are not accepted."
+    "description": "Same-origin local owner interface and local Operator Bearer bridge. Internal Agent MCP grant tokens are not accepted."
   },
   "servers": [
     {
@@ -262,6 +262,36 @@
             "application/json": {
               "schema": {
                 "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/operator.status"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.configure"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.enable"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.disable"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.tokens.create"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.tokens.rotate_local"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.tokens.list"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.tokens.revoke"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.activity.list"
+                  },
+                  {
+                    "$ref": "#/components/schemas/operator.webhook.test"
+                  },
                   {
                     "$ref": "#/components/schemas/mobile.status"
                   },
@@ -1559,10 +1589,370 @@
           }
         }
       }
+    },
+    "/api/v1/operator/mcp": {
+      "post": {
+        "operationId": "operatorMcp",
+        "description": "Local Operator Streamable HTTP MCP endpoint (JSON-RPC 2.0). Authenticated via Owner Cookie or Authorization: Bearer cn_op_... operator token on loopback.",
+        "responses": {
+          "200": {
+            "description": "JSON-RPC 2.0 MCP response or batch response."
+          },
+          "202": {
+            "description": "Accepted JSON-RPC 2.0 notification."
+          },
+          "401": {
+            "description": "Operator Bearer token or Owner Cookie required."
+          },
+          "403": {
+            "description": "Operator bridge paused or cross-origin browser request denied."
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "operator.status": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.status"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.configure": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.configure"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "webhook_enabled": {
+                "type": "boolean"
+              },
+              "webhook_url": {
+                "type": "string",
+                "maxLength": 2048
+              },
+              "webhook_header": {
+                "type": "string",
+                "maxLength": 128
+              },
+              "webhook_secret": {
+                "type": "string",
+                "maxLength": 4096
+              },
+              "clear_webhook_secret": {
+                "type": "boolean"
+              },
+              "webhook_events": {
+                "maxItems": 16,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "question",
+                    "approval",
+                    "turn_finished",
+                    "turn_failed",
+                    "swarm_attention",
+                    "usage_limit"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.enable": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.enable"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.disable": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.disable"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.tokens.create": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.tokens.create"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              }
+            },
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.tokens.rotate_local": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.tokens.rotate_local"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.tokens.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.tokens.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.tokens.revoke": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.tokens.revoke"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.activity.list": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.activity.list"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "operator.webhook.test": {
+        "type": "object",
+        "required": [
+          "api_version",
+          "request_id",
+          "method",
+          "params"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "api_version": {
+            "const": "1"
+          },
+          "request_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+          },
+          "method": {
+            "const": "operator.webhook.test"
+          },
+          "params": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {},
+            "additionalProperties": false
+          }
+        }
+      },
       "mobile.status": {
         "type": "object",
         "required": [
@@ -30012,6 +30402,16 @@
     }
   },
   "x-crossnode-procedures": [
+    "operator.status",
+    "operator.configure",
+    "operator.enable",
+    "operator.disable",
+    "operator.tokens.create",
+    "operator.tokens.rotate_local",
+    "operator.tokens.list",
+    "operator.tokens.revoke",
+    "operator.activity.list",
+    "operator.webhook.test",
     "mobile.status",
     "mobile.configure",
     "mobile.enable",

@@ -92,7 +92,37 @@ const optionalFontFamilySchema = z
   )
   .nullable()
   .optional();
+const operatorWebhookEventSchema = z.enum([
+  'question',
+  'approval',
+  'turn_finished',
+  'turn_failed',
+  'swarm_attention',
+  'usage_limit',
+]);
 export const procedures = {
+  'operator.status': z.object({}).strict(),
+  'operator.configure': z
+    .object({
+      enabled: z.boolean().optional(),
+      webhook_enabled: z.boolean().optional(),
+      webhook_url: z.string().trim().max(2048).optional(),
+      webhook_header: z.string().trim().max(128).optional(),
+      webhook_secret: z.string().max(4096).optional(),
+      clear_webhook_secret: z.boolean().optional(),
+      webhook_events: z.array(operatorWebhookEventSchema).max(16).optional(),
+    })
+    .strict(),
+  'operator.enable': z.object({}).strict(),
+  'operator.disable': z.object({}).strict(),
+  'operator.tokens.create': z.object({ name: z.string().trim().min(1).max(80) }).strict(),
+  'operator.tokens.rotate_local': z.object({}).strict(),
+  'operator.tokens.list': z.object({}).strict(),
+  'operator.tokens.revoke': z.object({ id }).strict(),
+  'operator.activity.list': z
+    .object({ limit: z.number().int().min(1).max(200).optional() })
+    .strict(),
+  'operator.webhook.test': z.object({}).strict(),
   'mobile.status': z.object({}).strict(),
   'mobile.configure': z.object({
     mode: z.enum(['relay_http','relay_https','relay_reverse_proxy','local_only']),

@@ -15,6 +15,16 @@
       "method": {
         "type": "string",
         "enum": [
+          "operator.status",
+          "operator.configure",
+          "operator.enable",
+          "operator.disable",
+          "operator.tokens.create",
+          "operator.tokens.rotate_local",
+          "operator.tokens.list",
+          "operator.tokens.revoke",
+          "operator.activity.list",
+          "operator.webhook.test",
           "mobile.status",
           "mobile.configure",
           "mobile.enable",
@@ -478,6 +488,126 @@
     "additionalProperties": false
   },
   "procedures": {
+    "operator.status": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "operator.configure": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "webhook_enabled": {
+          "type": "boolean"
+        },
+        "webhook_url": {
+          "type": "string",
+          "maxLength": 2048
+        },
+        "webhook_header": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "webhook_secret": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "clear_webhook_secret": {
+          "type": "boolean"
+        },
+        "webhook_events": {
+          "maxItems": 16,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "question",
+              "approval",
+              "turn_finished",
+              "turn_failed",
+              "swarm_attention",
+              "usage_limit"
+            ]
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "operator.enable": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "operator.disable": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "operator.tokens.create": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "operator.tokens.rotate_local": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "operator.tokens.list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "operator.tokens.revoke": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,100}$"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "operator.activity.list": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "operator.webhook.test": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
     "mobile.status": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
