@@ -15,6 +15,7 @@
 <!-- PLUGINS_TABLE_START -->
 | 插件 | 版本 | 简介 | 作者 | 安装地址 |
 | --- | --- | --- | --- | --- |
+| [外部接管](./operator/PREVIEW.md) | `1.0.0` | 在顶栏与侧栏开启本机 127.0.0.1 全权桥接台，让 Grok Bot 等外部智能体通过 MCP、CLI 与 Webhook 替你驾驶 Crossnode 的全部功能，随时一键暂停。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/operator` |
 | [Agent 额度](./quota/PREVIEW.md) | `2.0.0` | 点顶栏左侧的图标，用表盘查看所有已接入 Agent 的额度：用了多少、是不是用得太快、什么时候重置。包括远端节点上的。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/quota` |
 <!-- PLUGINS_TABLE_END -->
 
