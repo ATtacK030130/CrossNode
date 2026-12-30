@@ -26,6 +26,7 @@ import { ProjectImagePreviews, projectImagePreviewSchema } from './project-image
 import { chatDraftKeyPattern, chatSendKeyPattern, chatSendPrefix, chatStorageElementId, chatStorageEndpoint, durableChatSendMethods } from './chat-storage-contract.ts';
 import { bootstrapElementId } from './bootstrap-contract.ts';
 import { MobileGateway } from './mobile-gateway.ts';
+import { handleOperatorMcpHttpRequest } from '../operator-bridge/src/mcp-http.ts';
 import type { ProtectedArchive } from '../platform/src/protected-pack.ts';
 import { getProtectedBetaInfo } from '../platform/src/protected-runtime.ts';
 import type { BetaActivationGate } from './beta-activation-gate.ts';
@@ -244,7 +245,7 @@ export class WorkbenchServer {
       ) => Promise<unknown>;
       schema: () => unknown;
     },
-  ) => Promise<void>;
+  ) => Promise<void> = handleOperatorMcpHttpRequest;
   private launchCodes = new Set<string>();
   private cookieName = 'crossnode_owner';
   private session = randomBytes(32).toString('base64url');
