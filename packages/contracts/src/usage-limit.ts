@@ -77,7 +77,8 @@ const NON_RESET_BILLING_RE =
   /\b(?:402|payment required|insufficient balance|insufficient_quota|credit limit exceeded|billing_error|billing error|upgrade your plan|add a payment method|account_on_hold|subscription expired)\b/i;
 
 const RELATIVE_RESET_LEAD_RE = /\b(?:resets?\s+(?:in|after)|retry\s+in|try\s+again\s+in)\s+/i;
-const DURATION_PART_RE = /^(\d+(?:\.\d+)?)\s*(ms|milliseconds?|d|days?|h|hr|hrs|hours?|m|min|mins|minutes?|s|sec|secs|seconds?)\b[\s,]*/i;
+// Units may be followed directly by the next number (`1h1m21s`), so only another letter ends the match.
+const DURATION_PART_RE = /^(\d+(?:\.\d+)?)\s*(ms|milliseconds?|d|days?|h|hr|hrs|hours?|m|min|mins|minutes?|s|sec|secs|seconds?)(?![a-z_])[\s,]*/i;
 
 const UNIT_MS: Record<string, number> = {
   ms: 1,
@@ -149,7 +150,7 @@ export function sanitizeUsageLimitMeta(value: unknown, now = Date.now()): UsageL
   };
 }
 
-/** Parse relative reset wait such as `resets in 2h 15m 30s` or `retry in 45s`. */
+/** Parse relative reset wait such as `resets in 2h 15m 30s`, `resets in 1h1m21s` or `retry in 45s`. */
 export function parseRelativeResetWaitMs(text: string): number | null {
   const lead = RELATIVE_RESET_LEAD_RE.exec(text);
   if (!lead) return null;

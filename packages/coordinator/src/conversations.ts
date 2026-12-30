@@ -44,6 +44,7 @@ import {
   ConversationUsageLimitContinue,
   type CachedQuotaReading,
   type QuotaResetVerification,
+  type SwarmConversationUsageLimitWait,
 } from './conversation-usage-limit.ts';
 import { isUsageLimitError, type ConversationUsageLimitContinueState, type UsageLimitFailureMeta } from '../../contracts/src/usage-limit.ts';
 import { ConversationChanges, type ChangeSession, type ConversationChangesSummary } from './conversation-changes.ts';
@@ -271,6 +272,14 @@ export class Conversations {
   onBackgroundContinuation?: (conversationId: string, state: BackgroundContinuationState) => void;
   onUsageLimitContinue?: (conversationId: string, state: ConversationUsageLimitContinueState | null) => void;
   isUsageLimitAutoContinueEnabled?: () => boolean;
+  /** Set when Swarms are available: a coordinator's usage-limit wait belongs to its Swarm. */
+  swarmUsageLimit?: {
+    wait: (conversationId: string) => SwarmConversationUsageLimitWait | null;
+    conversationIds: () => string[];
+    cancel: (conversationId: string) => void;
+    /** Sends into the open Swarm of this conversation; null when there is none. */
+    send: (input: { conversation_id: string }) => Promise<{ conversation: Conversation; turn: ConversationTurn }> | null;
+  };
   peekCachedQuotaSync?: (profileId: string) => CachedQuotaReading | null;
   peekCachedQuota?: (profile: AgentProfileRecord | null) => Promise<CachedQuotaReading | null>;
   verifyQuotaAfterReset?: (profile: AgentProfileRecord | null, resetsAtMs: number) => Promise<QuotaResetVerification>;
@@ -543,7 +552,11 @@ export class Conversations {
           return null;
         }
       },
-      send: (input) => this.send(input, undefined, 'system'),
+      send: (input) =>
+        this.swarmUsageLimit?.send(input as { conversation_id: string }) ?? this.send(input, undefined, 'system'),
+      swarmWait: (id) => this.swarmUsageLimit?.wait(id) ?? null,
+      swarmWaitConversationIds: () => this.swarmUsageLimit?.conversationIds() ?? [],
+      cancelSwarmWait: (id) => this.swarmUsageLimit?.cancel(id),
       allowed: (id) =>
         !this.branchMutations.has(id) &&
         !this.pending.has(id) &&
@@ -864,6 +877,7 @@ export class Conversations {
     const unknownInterjectionsByConv = new Map<string, Row[]>();
     const approvalErrorById = new Map<string, SQLOutputValue>();
     const backgroundIds = new Set<string>();
+    const swarmWaitIds = this.usageLimitContinue?.swarmWaitConversationIds() ?? new Set<string>();
     this.forEachChunk(ids, 200, (chunk) => {
       const placeholders = chunk.map(() => '?').join(',');
       for (const row of this.db
@@ -1022,7 +1036,8 @@ export class Conversations {
         fork_root_id: fork?.root_conversation_id ?? null,
         background_resume_state: backgroundIds.has(id) ? (this.background?.state(id) ?? null) : null,
         usage_limit_continue_state:
-          !row.deleted_at && !row.archived_at && displayStatus === 'failed'
+          !row.deleted_at && !row.archived_at &&
+          (displayStatus === 'failed' || (!active && swarmWaitIds.has(id)))
             ? (this.usageLimitContinue?.state(id) ?? null)
             : null,
         active_session_id: active ? String(last!.id) : null,
@@ -1383,7 +1398,8 @@ export class Conversations {
       fork_root_id: fork?.root_conversation_id ?? null,
       background_resume_state: this.background?.state(id) ?? null,
       usage_limit_continue_state:
-        !row.deleted_at && !row.archived_at && displayStatus === 'failed'
+        !row.deleted_at && !row.archived_at &&
+        (displayStatus === 'failed' || (!active && !!this.swarmUsageLimit?.wait(id)))
           ? (this.usageLimitContinue?.state(id) ?? null)
           : null,
       active_session_id: active ? String(last!.id) : null,

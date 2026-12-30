@@ -15,6 +15,40 @@ export interface SwarmMemberErrorSummary {
   subcode?: string;
   code: string | null;
   message: string | null;
+  /** Set while a usage-limited member waits; Crossnode continues it by itself at this time. */
+  resumes_at?: string;
+}
+
+/** `last_error.usage_limit_wait`: the member's turn was cut off by a provider usage limit. */
+export interface SwarmUsageLimitWait {
+  source_session_id: string;
+  /** When the member continues by itself. Null once the wait was released, cancelled or given up. */
+  resume_at: string | null;
+  /** Whether the cut-off turn had already run tools. */
+  worked: boolean;
+  /** Consecutive limits without any progress; continuing now needs an owner action. */
+  chain_limited?: boolean;
+}
+
+export function swarmUsageLimitWait(lastError: unknown): SwarmUsageLimitWait | null {
+  const raw = (lastError as { usage_limit_wait?: unknown } | null | undefined)?.usage_limit_wait;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.source_session_id !== 'string') return null;
+  const resumeAt = typeof record.resume_at === 'string' ? record.resume_at : '';
+  return {
+    source_session_id: record.source_session_id,
+    resume_at: Number.isFinite(Date.parse(resumeAt)) ? resumeAt : null,
+    worked: record.worked === true,
+    ...(record.chain_limited === true ? { chain_limited: true } : {}),
+  };
+}
+
+/** Planned continue time of a member that is waiting for its usage limit to reset, else null. */
+export function swarmMemberResumeAtMs(member: { member_state: string; last_error?: unknown }): number | null {
+  if (member.member_state !== 'queued') return null;
+  const resumeAt = swarmUsageLimitWait(member.last_error)?.resume_at;
+  return resumeAt ? Date.parse(resumeAt) : null;
 }
 
 export const SWARM_MEMBER_ERROR_CODE_MAX_CHARS = 120;
@@ -73,7 +107,13 @@ export function sanitizeSwarmMemberError(raw: unknown): SwarmMemberErrorSummary 
     cleanField(record.message, SWARM_MEMBER_ERROR_MESSAGE_MAX_CHARS) ??
     cleanField(record.reason, SWARM_MEMBER_ERROR_MESSAGE_MAX_CHARS);
   if (!code && !message) return null;
-  return { code, message, ...(code === 'NATIVE_PROVIDER_FAILED' ? dshFailureCause(record.subcode) : {}) };
+  const resumesAt = swarmUsageLimitWait(record)?.resume_at;
+  return {
+    code,
+    message,
+    ...(code === 'NATIVE_PROVIDER_FAILED' ? dshFailureCause(record.subcode) : {}),
+    ...(resumesAt ? { resumes_at: resumesAt } : {}),
+  };
 }
 
 export type SwarmWorkerFailureKind = 'authentication' | 'configuration' | 'other';
@@ -86,9 +126,9 @@ export function classifySwarmWorkerFailure(code: string | null | undefined): Swa
 }
 
 /**
- * Board notice for the member that manages a worker whose turn ended in `failed`.
- * Such a worker does not continue by itself, so the notice says whether any work was
- * done, what stopped it, and what can be done next.
+ * Board notice for the member that manages a worker whose turn ended in `failed`, or that
+ * waits for a usage limit to reset. The notice says whether any work was done, what stopped
+ * it, whether it continues by itself, and what can be done next.
  */
 export function buildWorkerFailureNotice(input: {
   member_name: string;
@@ -102,6 +142,14 @@ export function buildWorkerFailureNotice(input: {
   const work = input.had_tool_activity
     ? `It ran tools before failing: check the current files or swarm_inspect_evidence(member_name="${input.member_name}") before reassigning, so finished work is not repeated.`
     : 'No tool activity was recorded in this turn, so the assignment has not been carried out.';
+  if (summary?.resumes_at) {
+    return [
+      `[Host] Worker "${input.member_name}" hit a provider usage limit. It continues by itself at ${summary.resumes_at}.`,
+      `Cause: ${cause}`,
+      work,
+      `Next step: nothing if the task can wait until then. Otherwise switch this worker to another model, reassign the task to a different Agent, or do it yourself.`,
+    ].join('\n');
+  }
   const kind = classifySwarmWorkerFailure(summary?.code);
   const next =
     kind === 'authentication'

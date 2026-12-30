@@ -12,6 +12,13 @@ import { nativePermissionAuthoritySchema, type PermissionMode } from '../../cont
 import { SWARM_COORDINATOR_ONLY_TOOLS } from '../../contracts/src/tool-scope.ts';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { markRequestRejected } from '../../contracts/src/request-outcome.ts';
+import {
+  isUsageLimitError,
+  sanitizeUsageLimitMeta,
+  USAGE_LIMIT_GRACE_MS,
+  USAGE_LIMIT_MAX_CHAIN,
+  type UsageLimitFailureMeta,
+} from '../../contracts/src/usage-limit.ts';
 import { defaultNativeControls } from '../../agent-host/src/native-controls.ts';
 import type { NativeControls } from '../../agent-host/src/native-controls.ts';
 import type { InferenceOptions } from '../../agent-host/src/inference-options.ts';
@@ -32,6 +39,7 @@ import type { Host } from '../../p0-host/src/host.ts';
 import type { AgentProfiles } from './agent-profiles.ts';
 import { AssistantOutputStore } from './assistant-output-store.ts';
 import type { CheckoutLeases } from './checkout-leases.ts';
+import type { SwarmConversationUsageLimitWait } from './conversation-usage-limit.ts';
 import type { ConversationTurnSwarmMeta, ConversationTurnSwarmSlot } from './conversations.ts';
 import { verifyLocalRuntimeStopped } from './conversation-runtimes.ts';
 import type { ExecutionPriority, ExecutionScheduler } from './execution-scheduler.ts';
@@ -71,8 +79,10 @@ import {
   resolveContextTransfer,
   resolveSwarmHostPermissionMode,
   sanitizeSwarmMemberError,
+  swarmMemberResumeAtMs,
   swarmOwnerProcedures,
   swarmSpawnInputSchema,
+  swarmUsageLimitWait,
   type CheckoutTreeSnapshot,
   type HostCommandOutputSnapshot,
   type HostOperationSnapshot,
@@ -93,6 +103,7 @@ import {
   type SwarmRestartRecoveryDecision,
   type SwarmSnapshot,
   type SwarmTaskReadGrant,
+  type SwarmUsageLimitWait,
   type SwarmWatchdogMemberProbe,
   type SwarmWatchdogSchedulerInfo,
   type SwarmWatchdogThresholds,
@@ -136,6 +147,13 @@ export interface SwarmTurnDispatchContext {
 /** How often a turn checks whether the ordinary reply or worktree setup it waits for has ended. */
 const DISPATCH_RECHECK_MS = 1_500;
 
+/** Longest delay setTimeout accepts; a later wake is rescheduled when this one fires. */
+const MAX_TIMER_MS = 2_147_483_647;
+const USAGE_LIMIT_REPEAT_BACKOFF_MS = 60_000;
+const USAGE_LIMIT_RESUME_NOTE =
+  'Your previous turn was cut off by a provider usage limit. Continue where you left off without repeating finished work; ' +
+  'board messages shown above may be ones you already handled. If a newer message changes the task, follow the newer message.';
+
 const NON_RESUMABLE_ERRORS = new Set([
   'EXTENSIONS_CHANGED',
   'AGENT_PROFILE_CHANGED',
@@ -162,7 +180,7 @@ export interface SwarmTurnSettlement {
   tree_hash?: string | null;
   fail_cmd_signature?: string | null;
   native_session_id?: string | null;
-  error?: { code: string; message: string; subcode?: string } | null;
+  error?: { code: string; message: string; subcode?: string; usage_limit?: UsageLimitFailureMeta } | null;
 }
 
 export interface SwarmUrgentDeliveryReceipt {
@@ -347,6 +365,10 @@ export interface SwarmServicePorts {
     attachments: ReadonlyArray<{ artifact_id: string }>,
   ) => void;
   listHostContextArtifactIds?: (conversationId: string) => string[];
+  /** Owner preference `usage_limit_auto_continue`; defaults to on. */
+  isUsageLimitAutoContinueEnabled?: () => boolean;
+  /** The coordinator started, changed or left a usage-limit wait. */
+  onUsageLimitWaitChanged?: (conversationId: string) => void;
 }
 
 type PendingContextTransfer =
@@ -632,6 +654,8 @@ export class SwarmService {
   private coldFallbackAttempted = new Set<string>();
   private targetedRetryAllowed = new Set<string>();
   private busyRetryCount = new Map<string, number>();
+  // Consecutive usage limits without progress, so a wrong reset time cannot cause a retry loop.
+  private usageLimitHits = new Map<string, number>();
   // checkout_id -> snapshot base commit, or null when the base is in primary history.
   private worktreeSnapshotBases = new Map<string, string | null>();
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -1169,7 +1193,209 @@ export class SwarmService {
         active_session_id: updated.active_session_id,
       });
     }
+    if (
+      memberName === SWARM_COORDINATOR_NAME &&
+      updated.member_state !== 'working' &&
+      (swarmUsageLimitWait(prev.last_error) || swarmUsageLimitWait(updated.last_error))
+    ) {
+      this.notifyUsageLimitWaitChanged(swarmId);
+    }
     return updated;
+  }
+
+  private notifyUsageLimitWaitChanged(swarmId: string): void {
+    try {
+      this.ports.onUsageLimitWaitChanged?.(this.store.getSwarm(swarmId).host_conversation_id);
+    } catch {
+      /* Durable swarm state never fails because an observer threw. */
+    }
+  }
+
+  private usageLimitAutoContinueEnabled(): boolean {
+    return this.ports.isUsageLimitAutoContinueEnabled?.() ?? true;
+  }
+
+  private addUsageLimitResumeNote(key: string): void {
+    if (!this.pendingWatchdogNudge.has(key)) this.pendingWatchdogNudge.set(key, USAGE_LIMIT_RESUME_NOTE);
+  }
+
+  /**
+   * Queue a usage-limited member until its provider quota resets. The wait lives in
+   * `last_error`, so it survives a restart. `not_applicable` leaves the ordinary failure
+   * path in charge: unknown reset time, or the owner turned auto-continue off.
+   */
+  private waitForUsageLimitReset(
+    swarmId: string,
+    memberName: string,
+    sessionId: string,
+    wakeOrigin: string | null,
+    errObj: NonNullable<SwarmTurnSettlement['error']>,
+    options: { worked: boolean; native_session_id?: string },
+  ): 'waiting' | 'chain_limited' | 'not_applicable' {
+    if (!isUsageLimitError(errObj) || !this.usageLimitAutoContinueEnabled()) return 'not_applicable';
+    const now = this.nowMs();
+    const resetsAtMs = Date.parse(sanitizeUsageLimitMeta(errObj.usage_limit, now)?.resets_at ?? '');
+    if (!Number.isFinite(resetsAtMs)) return 'not_applicable';
+    const key = this.memberKey(swarmId, memberName);
+    const hits = options.worked ? 1 : (this.usageLimitHits.get(key) ?? 0) + 1;
+    this.usageLimitHits.set(key, hits);
+    if (hits > USAGE_LIMIT_MAX_CHAIN) return 'chain_limited';
+    const backoffMs = hits > 1 ? USAGE_LIMIT_REPEAT_BACKOFF_MS * 2 ** (hits - 2) : 0;
+    const resumeAtMs = Math.max(resetsAtMs + USAGE_LIMIT_GRACE_MS, now + Math.max(USAGE_LIMIT_GRACE_MS, backoffMs));
+    const resumeAt = new Date(resumeAtMs).toISOString();
+
+    const swarm = this.store.getSwarm(swarmId);
+    const current = this.store.getMember(swarmId, memberName);
+    this.updateMemberStateAndEmit(
+      swarmId,
+      memberName,
+      {
+        // Unread messages stay unread, as after any other quota hit.
+        ...(current.pending_wake_seq <= current.delivered_seq && current.delivered_seq > current.acked_seq
+          ? { delivered_seq: Math.max(0, current.acked_seq) }
+          : {}),
+        member_state: 'queued',
+        runtime_state: 'cold',
+        active_session_id: null,
+        active_grant_id: null,
+        last_error: {
+          ...errObj,
+          usage_limit_wait: { source_session_id: sessionId, resume_at: resumeAt, worked: options.worked },
+        },
+        ...(options.native_session_id ? { native_session_id: options.native_session_id } : {}),
+      },
+      swarm.project_id,
+    );
+    this.emit('swarm.usage_limit.waiting', {
+      swarm_id: swarmId,
+      project_id: swarm.project_id,
+      member_name: memberName,
+      resume_at: resumeAt,
+      consecutive_hits: hits,
+    });
+    this.clearWakeTimer(swarmId, memberName);
+    this.scheduleWake(swarmId, memberName, wakeOrigin, resumeAtMs - now);
+    return 'waiting';
+  }
+
+  /** Let a waiting member run now: the owner wrote to it, retried it, or switched its model. */
+  private releaseUsageLimitWait(swarmId: string, memberName: string): boolean {
+    const member = this.store.getMember(swarmId, memberName);
+    const wait = swarmUsageLimitWait(member.last_error);
+    if (!wait?.resume_at || member.member_state !== 'queued') return false;
+    const key = this.memberKey(swarmId, memberName);
+    this.usageLimitHits.delete(key);
+    this.addUsageLimitResumeNote(key);
+    this.updateMemberStateAndEmit(swarmId, memberName, {
+      last_error: { ...member.last_error, usage_limit_wait: { ...wait, resume_at: null } },
+    });
+    return true;
+  }
+
+  /** End a wait without continuing. The member shows as failed and can be retried. */
+  private stopUsageLimitWait(swarm: SwarmRecord, member: SwarmMemberRecord): void {
+    const wait = swarmUsageLimitWait(member.last_error);
+    if (!wait) return;
+    this.clearWakeTimer(swarm.id, member.name);
+    this.pendingWatchdogNudge.delete(this.memberKey(swarm.id, member.name));
+    this.updateMemberStateAndEmit(
+      swarm.id,
+      member.name,
+      {
+        member_state: 'failed',
+        last_error: {
+          ...member.last_error,
+          usage_limit_wait: { source_session_id: wait.source_session_id, resume_at: null, worked: wait.worked },
+        },
+      },
+      swarm.project_id,
+    );
+    this.reclaimTaskReadGrantIfFinished(swarm.id, member.name);
+    this.reportWorkerFailure(swarm.id, member.name, wait.worked);
+  }
+
+  /**
+   * Re-arm waits whose timer is gone (restart, or the Swarm was paused meanwhile) and end
+   * them when the owner has turned auto-continue off.
+   */
+  reconcileUsageLimitWaits(): void {
+    if (this.closed) return;
+    const enabled = this.usageLimitAutoContinueEnabled();
+    for (const swarm of this.store.listSwarms()) {
+      if (swarm.status !== 'active') continue;
+      for (const member of this.store.listMembers(swarm.id)) {
+        const wait = swarmUsageLimitWait(member.last_error);
+        if (!wait || member.member_state !== 'queued') continue;
+        const key = this.memberKey(swarm.id, member.name);
+        if (this.inFlightTurns.has(key)) continue;
+        if (wait.resume_at && !enabled) {
+          this.stopUsageLimitWait(swarm, member);
+          continue;
+        }
+        if (this.wakeTimers.has(key)) continue;
+        try {
+          this.ports.host(swarm.project_id);
+        } catch {
+          break; // The project is not open yet.
+        }
+        this.addUsageLimitResumeNote(key);
+        this.scheduleWake(
+          swarm.id,
+          member.name,
+          this.wakeOrigin.get(key) ?? null,
+          Math.max(0, (swarmMemberResumeAtMs(member) ?? 0) - this.nowMs()),
+        );
+      }
+    }
+  }
+
+  /** Recovery of the main chat's coordinator while this Swarm, not the conversation, owns it. */
+  usageLimitWaitForConversation(conversationId: string): SwarmConversationUsageLimitWait | null {
+    if (this.closed) return null;
+    try {
+      const swarm = this.store.getSwarmByConversation(conversationId);
+      if (!swarm || !['active', 'needs_attention', 'paused'].includes(swarm.status)) return null;
+      const member = this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME);
+      const wait = swarmUsageLimitWait(member.last_error);
+      if (!wait) return null;
+      const chainLimited = member.member_state === 'failed' && wait.chain_limited === true;
+      if (member.member_state !== 'queued' && !chainLimited) return null;
+      const usageLimit = sanitizeUsageLimitMeta(member.last_error?.usage_limit, this.nowMs());
+      const message = member.last_error?.message;
+      return {
+        source_session_id: wait.source_session_id,
+        provider: member.provider,
+        window: usageLimit?.window ?? null,
+        resets_at: usageLimit?.resets_at ?? null,
+        resume_at: wait.resume_at,
+        paused: swarm.status === 'paused',
+        chain_limited: chainLimited,
+        error_message: usageLimit?.detail ?? (typeof message === 'string' ? message : null),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Conversations whose coordinator may be in `usageLimitWaitForConversation`, for list views. */
+  usageLimitWaitConversationIds(): string[] {
+    if (this.closed) return [];
+    return this.db
+      .prepare(
+        `SELECT s.host_conversation_id AS id FROM swarm_members m JOIN swarms s ON s.id = m.swarm_id
+         WHERE m.name = ? AND m.member_state IN ('queued', 'failed')
+           AND s.status IN ('active', 'needs_attention', 'paused')
+           AND m.last_error_json LIKE '%"usage_limit_wait"%'`,
+      )
+      .all(SWARM_COORDINATOR_NAME)
+      .map((row) => String(row.id));
+  }
+
+  /** Owner chose not to continue the coordinator automatically. */
+  cancelUsageLimitWait(conversationId: string): void {
+    if (!this.usageLimitWaitForConversation(conversationId)) return;
+    const swarm = this.store.getSwarmByConversation(conversationId);
+    if (swarm) this.stopUsageLimitWait(swarm, this.store.getMember(swarm.id, SWARM_COORDINATOR_NAME));
   }
 
   private async executeMemberKill(
@@ -1408,6 +1634,15 @@ export class SwarmService {
     const nextModel = input.model;
     const nextModelProvider = input.model_provider;
     const nextReasoningEffort = input.reasoning_effort;
+    // Usage limits belong to a model, so a member moved to another one no longer has to wait.
+    const releaseWaitAfterSwitch = () => {
+      const routeChanged =
+        nextModel !== target.model ||
+        (nextModelProvider !== undefined && nextModelProvider !== target.model_provider);
+      if (routeChanged && this.releaseUsageLimitWait(swarm.id, target.name)) {
+        this.scheduleWake(swarm.id, target.name, null, 0);
+      }
+    };
     if (target.provider === 'dsh') {
       const nextEpoch = target.member_epoch + 1;
       const nextDshHome = this.ephemeralDshHomePath(
@@ -1486,6 +1721,7 @@ export class SwarmService {
         context_continuity: 'handoff_reincarnated',
         member_epoch: nextEpoch,
       });
+      releaseWaitAfterSwitch();
       return {
         target_name: target.name,
         model: nextModel,
@@ -1525,6 +1761,7 @@ export class SwarmService {
       reasoning_effort: nextReasoningEffort,
       context_continuity: 'native_session_resumed',
     });
+    releaseWaitAfterSwitch();
     return {
       target_name: target.name,
       model: nextModel,
@@ -4642,6 +4879,9 @@ export class SwarmService {
               swarm.project_id,
             );
           }
+          // A direct owner message is tried now instead of waiting for the quota reset.
+          this.releaseUsageLimitWait(swarm.id, SWARM_COORDINATOR_NAME);
+          this.usageLimitHits.delete(this.memberKey(swarm.id, SWARM_COORDINATOR_NAME));
           this.emit('swarm.board.posted', {
             swarm_id: swarm.id,
             project_id: swarm.project_id,
@@ -4689,6 +4929,7 @@ export class SwarmService {
             project_id: swarm.project_id,
             reason: input.reason ?? null,
           });
+          this.notifyUsageLimitWaitChanged(swarm.id);
           return this.store.snapshot(swarm.id);
         }
 
@@ -4740,11 +4981,13 @@ export class SwarmService {
               this.scheduleWake(swarm.id, member.name, null, 0);
             }
           }
+          this.reconcileUsageLimitWaits();
           this.emit('swarm.resumed', {
             swarm_id: swarm.id,
             project_id: swarm.project_id,
             epoch: swarm.epoch,
           });
+          this.notifyUsageLimitWaitChanged(swarm.id);
           return this.store.snapshot(swarm.id);
         }
 
@@ -5069,10 +5312,12 @@ export class SwarmService {
           const trackedActive = [...this.activeSessionToMember.values()].some(
             (entry) => entry.swarmId === swarm.id && entry.memberName === member.name,
           );
+          const usageLimitWait = swarmUsageLimitWait(member.last_error);
+          const waitingForReset = swarmMemberResumeAtMs(member) !== null;
           if (
             member.member_state === 'working' ||
             member.member_state === 'spawning' ||
-            member.member_state === 'queued' ||
+            (member.member_state === 'queued' && !waitingForReset) ||
             member.runtime_state === 'reconnecting' ||
             member.active_session_id !== null ||
             this.inFlightTurns.has(key) ||
@@ -5085,7 +5330,7 @@ export class SwarmService {
               snapshot: this.store.snapshot(swarm.id),
             };
           }
-          if (member.member_state !== 'failed') {
+          if (member.member_state !== 'failed' && !waitingForReset) {
             return {
               target_name: member.name,
               queued: false,
@@ -5093,7 +5338,8 @@ export class SwarmService {
               snapshot: this.store.snapshot(swarm.id),
             };
           }
-          if (member.pending_wake_seq <= member.acked_seq) {
+          // A cut-off turn is unfinished work even when no board message is unread.
+          if (member.pending_wake_seq <= member.acked_seq && !usageLimitWait) {
             return {
               target_name: member.name,
               queued: false,
@@ -5109,6 +5355,11 @@ export class SwarmService {
               reason: 'budget_exhausted',
               snapshot: currentSnapshot,
             };
+          }
+          this.releaseUsageLimitWait(swarm.id, member.name);
+          if (usageLimitWait) {
+            this.usageLimitHits.delete(key);
+            this.addUsageLimitResumeNote(key);
           }
           this.updateMemberStateAndEmit(
             swarm.id,
@@ -5584,7 +5835,7 @@ export class SwarmService {
           error: publicError(error),
         });
       });
-    }, Math.max(0, debounceMs));
+    }, Math.min(MAX_TIMER_MS, Math.max(0, debounceMs)));
     this.wakeTimers.set(key, timer);
   }
 
@@ -5623,6 +5874,23 @@ export class SwarmService {
       ) {
         return;
       }
+    }
+    const usageLimitWait = swarmUsageLimitWait(member.last_error);
+    const usageLimitResumeAtMs = swarmMemberResumeAtMs(member);
+    if (usageLimitResumeAtMs !== null) {
+      const remainingMs = usageLimitResumeAtMs - this.nowMs();
+      if (remainingMs > 0) {
+        this.clearWakeTimer(swarmId, memberName);
+        this.scheduleWake(swarmId, memberName, this.wakeOrigin.get(key) ?? null, remainingMs);
+        return;
+      }
+      if (!this.usageLimitAutoContinueEnabled()) {
+        this.stopUsageLimitWait(swarm, member);
+        return;
+      }
+    }
+    if (usageLimitWait && (usageLimitResumeAtMs !== null || member.pending_wake_seq > member.delivered_seq)) {
+      this.addUsageLimitResumeNote(key);
     }
     const hasPendingNudge = this.pendingWatchdogNudge.has(key);
     if (member.pending_wake_seq <= member.delivered_seq && !hasPendingNudge) return;
@@ -6058,6 +6326,8 @@ export class SwarmService {
         }
         const suppressMainTurn =
           watchdogNudge !== null &&
+          // The user saw work stop at the limit, so continuing it is shown as well.
+          usageLimitWait === null &&
           pendingText === undefined &&
           !(consumedPendingAttachments && consumedPendingAttachments.length > 0) &&
           member.pending_wake_seq <= member.delivered_seq;
@@ -6301,6 +6571,8 @@ export class SwarmService {
         }
         this.scheduleWake(swarmId, memberName, wakeOrigin, cd.cooldown_ms);
       } else if (busyRetryDelayMs !== null) {
+        // Without unread messages the nudge is the only reason for the retried turn.
+        if (watchdogNudge !== null) this.pendingWatchdogNudge.set(key, watchdogNudge);
         this.updateMemberStateAndEmit(
           swarmId,
           memberName,
@@ -6374,15 +6646,17 @@ export class SwarmService {
           checkoutId,
         );
         const sessionResult = session.result as {
-          error?: { code?: string; message?: string; subcode?: unknown };
+          error?: { code?: string; message?: string; subcode?: unknown; usage_limit?: unknown };
           stop_reason?: unknown;
           stderr?: unknown;
         } | null;
         const sessionError = sessionResult?.error;
+        const usageLimit = sanitizeUsageLimitMeta(sessionError?.usage_limit, this.nowMs());
         let settlementError: SwarmTurnSettlement['error'] =
           sessionError && typeof sessionError.message === 'string' && sessionError.message.trim()
             ? { code: String(sessionError.code ?? 'RUNTIME_FAILED'), message: sessionError.message,
-                ...(sessionError.code === 'NATIVE_PROVIDER_FAILED' ? dshFailureCause(sessionError.subcode) : {}) }
+                ...(sessionError.code === 'NATIVE_PROVIDER_FAILED' ? dshFailureCause(sessionError.subcode) : {}),
+                ...(usageLimit ? { usage_limit: usageLimit } : {}) }
             : null;
         if (outcome === 'failed' && !settlementError) {
           const stopReason = sessionResult?.stop_reason;
@@ -6581,14 +6855,40 @@ export class SwarmService {
     }
     if (settlement.outcome === 'failed') {
       this.memberActivityMs.set(key, this.nowMs());
-      const errObj = settlement.error ?? { code: 'RUNTIME_FAILED', message: 'Turn failed.' };
+      let errObj: NonNullable<SwarmTurnSettlement['error']> & { usage_limit_wait?: SwarmUsageLimitWait } =
+        settlement.error ?? { code: 'RUNTIME_FAILED', message: 'Turn failed.' };
       const preservedNativeSessionId =
         typeof settlement.native_session_id === 'string' &&
         settlement.native_session_id.trim() &&
         !NON_RESUMABLE_ERRORS.has(errObj.code)
           ? settlement.native_session_id
           : undefined;
-      const quotaHit = isQuotaOrRateLimitError(errObj);
+      const worked = settlement.had_external_evidence === true;
+      // Synchronous: the member leaves `working` in the same tick, as on every failure path.
+      const usageLimit = this.waitForUsageLimitReset(swarmId, memberName, sessionId, wakeOrigin, errObj, {
+        worked,
+        native_session_id: preservedNativeSessionId,
+      });
+      if (usageLimit === 'waiting') {
+        if (this.hasPendingModelSwitch(swarmId, memberName)) {
+          // A switch to another model ends the wait right away.
+          await this.applyPendingModelSwitchIfAny(swarmId, memberName);
+        }
+        this.reportWorkerFailure(swarmId, memberName, worked);
+        return;
+      }
+      if (isUsageLimitError(errObj)) {
+        errObj = {
+          ...errObj,
+          usage_limit_wait: {
+            source_session_id: sessionId,
+            resume_at: null,
+            worked,
+            ...(usageLimit === 'chain_limited' ? { chain_limited: true } : {}),
+          },
+        };
+      }
+      const quotaHit = usageLimit === 'chain_limited' ? { matched: false } : isQuotaOrRateLimitError(errObj);
       if (quotaHit.matched) {
         const bucket = this.quotaBucketForMember(member);
         const cd = this.quotaTracker.recordCooldown(bucket, {
@@ -6858,6 +7158,7 @@ export class SwarmService {
     this.memberActivityMs.set(key, this.nowMs());
     this.coldFallbackAttempted.delete(key);
     this.busyRetryCount.delete(key);
+    this.usageLimitHits.delete(key);
     this.quotaTracker.clearCooldown(this.quotaBucketForMember(member));
 
     // Succeeded: check silent-turn fallback for woken Workers (Phase 2 Q1 Option A).
@@ -7733,6 +8034,7 @@ export class SwarmService {
    */
   async runWatchdogTick(nowMs = this.nowMs()): Promise<SwarmWatchdogTickResult[]> {
     if (this.closed) return [];
+    this.reconcileUsageLimitWaits();
     const results: SwarmWatchdogTickResult[] = [];
     const activeSwarms = this.store.listSwarms().filter((s) => s.status === 'active');
 
@@ -7853,7 +8155,8 @@ export class SwarmService {
     try {
       const swarm = this.store.getSwarm(swarmId);
       const member = this.store.getMember(swarmId, memberName);
-      if (member.role !== 'worker' || member.member_state !== 'failed') return;
+      const waiting = swarmMemberResumeAtMs(member) !== null;
+      if (member.role !== 'worker' || (member.member_state !== 'failed' && !waiting)) return;
       if (
         swarm.status === 'completed' ||
         swarm.status === 'cancelled' ||
@@ -7883,7 +8186,7 @@ export class SwarmService {
           code: member.last_error?.code ?? null,
         }),
       ).slice(7, 39);
-      const idempotencyKey = `worker_failed_${fingerprint}`;
+      const idempotencyKey = `worker_${waiting ? 'waiting' : 'failed'}_${fingerprint}`;
       if (this.failureNoticePosted(swarmId, idempotencyKey)) return;
       const routed = this.router.routePost(
         swarmId,
@@ -7997,6 +8300,7 @@ export class SwarmService {
     this.resumedSessions.clear();
     this.coldFallbackAttempted.clear();
     this.targetedRetryAllowed.clear();
+    this.usageLimitHits.clear();
     this.busyRetryCount.clear();
     this.quotaTracker.clear();
   }

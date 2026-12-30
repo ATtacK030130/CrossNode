@@ -246,5 +246,11 @@ export {
   classifySwarmWorkerFailure,
   formatSwarmMemberErrorSummary,
   sanitizeSwarmMemberError,
+  swarmMemberResumeAtMs,
+  swarmUsageLimitWait,
 } from './member-error.ts';
-export type { SwarmMemberErrorSummary, SwarmWorkerFailureKind } from './member-error.ts';
+export type {
+  SwarmMemberErrorSummary,
+  SwarmUsageLimitWait,
+  SwarmWorkerFailureKind,
+} from './member-error.ts';

@@ -73,6 +73,7 @@
 
 | 现象 | 原写法 | 修复 | 来源 |
 |---|---|---|---|
+| agy 写了一段正文后额度用尽，本轮却记为成功，“额度恢复后自动继续”不触发；Swarm 成员撞限后也不会等到重置时间（2026-12-30） | `antigravity-runtime.ts` 要求整轮回复只有额度提示；`usage-limit.ts` 不认 `1h1m21s` 这种紧凑写法；Swarm 不识别 provider 的额度错误码，也丢弃重置时间 | 按 `messageId` 单独判断最后一条消息；没有 `messageId` 时仍按整轮判断。支持紧凑时长。Swarm 成员由 Swarm 自己等到重置时间再续，普通自动继续只显示卡片、不重复发送。保留：正文引用额度提示不算撞限；用户发消息、重试或换模型立即解除等待；连续撞限 5 次后停止 | `tests/antigravity-turn-stall-recovery.test.ts`、`tests/usage-limit-auto-continue.test.ts`、`tests/swarm-usage-limit-wait.test.ts` |
 | Claude 只读 Swarm 报 `no_credential`（2026-12-16） | 隔离用户设置时连同自定义路由一并移除 | 只为受限会话子进程恢复所绑定的认证、地址和模型映射，保留工具限制及探针隔离 | [验证记录](../claude-native-reference/COVERAGE.md) |
 | DSH 连续生成时 Swarm 报静默（2026-12-13） | 同阶段去重，工具实参增量不可见 | 仅用非空增量节流上报，保留真正停流告警、会话隔离和推理内容保护 | [#22 验证记录](../DEEPSEEK_NATIVE_INTERFACES.md#15-2026-12-13-swarm-长流进度与错误摘要22) |
 | 打开账号面板时要启动 CLI、连接节点，很慢 | 展示时实时读取 | 只读本地快照，后台更新（PV-4） | `docs/ACCOUNT_SNAPSHOT_CACHE_20261111.md` |

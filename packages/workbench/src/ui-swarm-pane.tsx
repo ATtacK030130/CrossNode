@@ -76,7 +76,12 @@ import { SwarmGraph } from './ui-swarm-graph.tsx';
 import { MemberFigure, memberRoleLabel, MemberName, SectionHead } from './ui-swarm-parts.tsx';
 import { RosterSubagentBadge, SpotlightSubagents, useSwarmSubagents, type SwarmSubagents } from './ui-swarm-subagents.tsx';
 import { modelIdentifier } from '../../contracts/src/model-identifier-pattern.ts';
-import { classifySwarmWorkerFailure, type SwarmWorkerFailureKind } from '../../swarm/src/member-error.ts';
+import {
+  classifySwarmWorkerFailure,
+  swarmMemberResumeAtMs,
+  type SwarmWorkerFailureKind,
+} from '../../swarm/src/member-error.ts';
+import { formatUsageLimitClock } from './lib-usage-limit-continue.ts';
 import type { CatalogModel } from '../../agent-host/src/model-catalog.ts';
 
 const ConfigProfileEditor = lazyView(
@@ -179,6 +184,14 @@ function memberErrorText(member: SwarmMember): string | null {
   const message = typeof err.message === 'string' && err.message.trim() ? err.message.trim() : null;
   if (message && code) return `${message} (${code})`;
   return message ?? code;
+}
+
+/** A member that hit a usage limit and continues by itself after the reset. */
+function memberUsageLimitText(member: SwarmMember): string | null {
+  const resumeAtMs = swarmMemberResumeAtMs(member);
+  if (resumeAtMs === null) return null;
+  const time = formatUsageLimitClock(new Date(resumeAtMs).toISOString());
+  return tr(`额度已用尽，${time} 自动继续`, `Usage limit reached. Continues automatically at ${time}`);
 }
 
 function memberFailureKind(member: SwarmMember): SwarmWorkerFailureKind | null {
@@ -1936,6 +1949,7 @@ function MembersTab({
     const calmStandby = isCoordinatorCalmStandby(member, data);
     const errorText = isFailed || member.member_state === 'unknown' ? memberErrorText(member) : null;
     const failureHint = open ? memberFailureHint(member) : null;
+    const usageLimitText = open ? memberUsageLimitText(member) : null;
     const brief = memberBrief(summary?.brief_excerpt);
     return (
       <div
@@ -1948,6 +1962,7 @@ function MembersTab({
           <MemberIdentity member={member} calmStandby={calmStandby} />
           {errorText ? <p className="swarm-member-error">{errorText}</p> : null}
           {failureHint ? <p className="swarm-member-facts">{failureHint}</p> : null}
+          {usageLimitText ? <p className="swarm-member-facts">{usageLimitText}</p> : null}
           {summary?.active_workstream_title ? <p className="swarm-member-task">{summary.active_workstream_title}</p> : null}
           {brief ? <p className="swarm-member-brief">{brief}</p> : null}
           <p className="swarm-member-facts">
@@ -1981,14 +1996,14 @@ function MembersTab({
               <Button small variant="quiet" disabled={!!action.busy} onClick={() => setRemoving(member)}>{tr('移除', 'Remove')}</Button>
             ) : null}
             {open ? configReload.button(member, !!action.busy) : null}
-            {open && isFailed ? (
+            {open && (isFailed || usageLimitText) ? (
               <Button
                 small
                 busy={action.busy === 'retry:' + member.name}
                 disabled={!!action.busy}
                 onClick={() => void retryMemberAction(action, data.swarm.id, member.name, scope, onChanged)}
               >
-                {tr('重试', 'Retry')}
+                {usageLimitText ? tr('立即继续', 'Continue now') : tr('重试', 'Retry')}
               </Button>
             ) : null}
           </div>

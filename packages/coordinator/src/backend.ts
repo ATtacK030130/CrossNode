@@ -16,7 +16,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { enableIdleCompaction, openSqliteDatabase } from '../../platform/src/sqlite.ts';
 import { readRemoteBundleBytes } from '../../platform/src/protected-runtime.ts';
 import { buildBackendCapabilities } from './backend-capabilities.ts';
-import { dispatchManagementProcedure } from './backend-dispatch.ts';
+import { dispatchManagementProcedure, publishConversationSend } from './backend-dispatch.ts';
 import { dispatchProjectProcedure } from './backend-dispatch-project.ts';
 import { materializeAntigravityFork } from './antigravity-eager-fork.ts';
 import { Host } from '../../p0-host/src/host.ts';
@@ -1546,6 +1546,8 @@ export class Backend {
         }
       },
       attachCoordinatorMainTurn: (input) => this.conversations.attachSwarmCoordinatorTurn(input),
+      isUsageLimitAutoContinueEnabled: () => this.preferences.get().usage_limit_auto_continue,
+      onUsageLimitWaitChanged: (conversationId) => this.conversations.usageLimitContinue.refresh(conversationId),
       canResumeInterjection: (conversationId, id, session) =>
         this.conversations.interjections.canResumeSwarm(conversationId, id, session),
       failCoordinatorMainTurn: (sessionId, error) =>
@@ -2050,6 +2052,16 @@ export class Backend {
     };
     this.conversations.isUsageLimitAutoContinueEnabled = () =>
       this.preferences.get().usage_limit_auto_continue;
+    this.conversations.swarmUsageLimit = {
+      wait: (conversationId) => this.swarmService.usageLimitWaitForConversation(conversationId),
+      conversationIds: () => this.swarmService.usageLimitWaitConversationIds(),
+      cancel: (conversationId) => this.swarmService.cancelUsageLimitWait(conversationId),
+      // An ordinary send would run beside the open Swarm's coordinator.
+      send: (input) =>
+        this.swarmService.findOpenSwarmForConversation(input.conversation_id)
+          ? publishConversationSend(this, input)
+          : null,
+    };
     this.conversations.peekCachedQuotaSync = (profileId) =>
       this.dashboardQuotas?.peekCachedByProfileSync(profileId) ?? null;
     this.conversations.peekCachedQuota = (profile) =>

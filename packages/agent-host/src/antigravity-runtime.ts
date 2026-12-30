@@ -931,6 +931,8 @@ const DEFAULT_POST_RESPONSE_STALL_TIMEOUT_MS = 20_000;
 const STALL_TRANSCRIPT_TAIL_BYTES = 64 * 1024;
 const STALL_TRANSCRIPT_CLOCK_SKEW_MS = 15_000;
 const STALL_STREAM_PROBE_LIMIT = 160;
+/** One past the longest quota notice, so a longer message can never be mistaken for one. */
+const LAST_MESSAGE_PROBE_LIMIT = 2049;
 
 const isTerminalToolCallStatus = (status: unknown): boolean =>
   status === 'completed' || status === 'failed' || status === 'cancelled' || status === 'error' || status === 'rejected';
@@ -1088,6 +1090,8 @@ async function startAntigravityProcess(
     responseChunksSinceWork: number;
     streamedHead: string;
     streamedTail: string;
+    /** Text of the newest assistant message since the last work; absent when agy sent no message id. */
+    lastMessage?: { id: string; text: string };
     usageUpdateAfterResponse: boolean;
     lastAcpActivityAt: number;
     onStallSignal?: () => void };
@@ -1095,6 +1099,7 @@ async function startAntigravityProcess(
     turn.responseChunksSinceWork = 0;
     turn.streamedHead = '';
     turn.streamedTail = '';
+    turn.lastMessage = undefined;
     turn.usageUpdateAfterResponse = false;
   };
   let active: Turn | undefined;
@@ -1550,6 +1555,9 @@ async function startAntigravityProcess(
                 active.streamedHead = (active.streamedHead + text).trimStart().slice(0, STALL_STREAM_PROBE_LIMIT);
               }
               active.streamedTail = (active.streamedTail + text).slice(-STALL_STREAM_PROBE_LIMIT);
+              if (!id(update.messageId)) active.lastMessage = undefined;
+              else if (active.lastMessage?.id !== update.messageId) active.lastMessage = { id: update.messageId, text: text.slice(0, LAST_MESSAGE_PROBE_LIMIT) };
+              else active.lastMessage.text = (active.lastMessage.text + text).slice(0, LAST_MESSAGE_PROBE_LIMIT);
               if (text.trim().length > 0) {
                 active.responseChunksSinceWork++;
               }
@@ -2393,7 +2401,10 @@ async function startAntigravityProcess(
           if (!record(response) || !id(response.stopReason)) throw error('ACP_PROTOCOL_ERROR', 'Antigravity omitted the prompt stop reason.');
           result = response;
           const trimmedTail = turn.streamedTail.trimStart();
-          const noticeText = turn.streamedHead.length === trimmedTail.length && turn.streamedHead === trimmedTail ? turn.streamedHead : '';
+          const wholeReply = turn.streamedHead.length === trimmedTail.length && turn.streamedHead === trimmedTail ? turn.streamedHead : '';
+          // agy sends the notice as a message of its own, often after ordinary reply text. Text that merely
+          // quotes the notice shares its message with the rest of the reply and does not match.
+          const noticeText = turn.lastMessage && isAntigravityQuotaNoticeLine(turn.lastMessage.text) ? turn.lastMessage.text : wholeReply;
           const quotaFromNotice =
             result.stopReason === 'rate_limit'
               ? (parseAntigravityQuotaNotice(noticeText) ?? {})

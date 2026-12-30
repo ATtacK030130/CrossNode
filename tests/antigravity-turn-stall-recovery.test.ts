@@ -75,6 +75,27 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       // Intentionally hang without sending JSON-RPC response for f.id.
       return;
     }
+    if (scenario.startsWith('quota-')) {
+      const notice = '\\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h1m21s.\\n';
+      const say = (messageId, text) => update({ sessionUpdate: 'agent_message_chunk', ...(messageId ? { messageId } : {}), content: { type: 'text', text } });
+      if (scenario === 'quota-own-message') {
+        say('step-278', 'I will check the ');
+        say('step-278', 'remaining files next.');
+        say('step-280', notice.slice(0, 40));
+        say('step-280', notice.slice(40));
+      } else if (scenario === 'quota-quoted') {
+        say('step-278', 'agy prints this line when the quota is used up:');
+        say('step-278', notice);
+      } else if (scenario === 'quota-then-text') {
+        say('step-278', notice);
+        say('step-280', 'The line above is only an example.');
+      } else {
+        say(null, 'I will check the remaining files next.');
+        say(null, notice);
+      }
+      send({ id: f.id, result: { stopReason: 'end_turn' } });
+      return;
+    }
     if (scenario === 'open-tool-no-false-positive') {
       const prelim = 'Running verification tool before final summary...';
       update({
@@ -256,6 +277,31 @@ test('post-response stall watchdog does not fire while a tool call is still open
     .join('');
   assert.match(streamedText, /Tool finished cleanly\./);
 });
+
+for (const [scenario, limited] of [
+  ['quota-own-message', true],
+  ['quota-quoted', false],
+  ['quota-then-text', false],
+  ['quota-without-message-ids', false],
+] as const) {
+  test(`quota notice after reply text: ${scenario} ${limited ? 'ends as a usage limit' : 'stays a normal reply'}`, async (t) => {
+    const runtime = await (await createFixture(t, scenario)).create();
+    const before = Date.now();
+    const events: Record<string, any>[] = [];
+    const result = await runtime.prompt({
+      prompt: 'Continue',
+      signal: new AbortController().signal,
+      emit: (frame) => events.push(frame),
+    });
+    assert.equal(result.status, limited ? 'failed' : 'completed');
+    const finished = events.find((frame) => frame.params?.event === 'turn_finished')!;
+    assert.equal(finished.params.error?.code, limited ? 'ANTIGRAVITY_RATE_LIMITED' : undefined);
+    if (limited) {
+      const resetInMs = Date.parse(finished.params.error.usage_limit.resets_at) - before;
+      assert.ok(Math.abs(resetInMs - (61 * 60 + 21) * 1000) < 10_000, `reset in ${resetInMs}ms`);
+    }
+  });
+}
 
 test('interject timeout clears pendingSteer so the active prompt finishes cleanly without hanging', async (t) => {
   const fixture = await createFixture(t, 'interject-timeout-then-complete', {

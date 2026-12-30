@@ -155,6 +155,14 @@ test('usage-limit parsers normalize Claude, Codex, and Antigravity notices and e
   const agyMeta = parseAntigravityQuotaNotice(agyLine, now);
   assert.equal(agyMeta?.resets_at, new Date(now + 65 * 60_000).toISOString());
 
+  // Real agy 1.6 notice: units follow each other without spaces.
+  const compact = '\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h1m21s.\n';
+  assert.equal(isAntigravityQuotaNoticeLine(compact), true);
+  assert.equal(parseAntigravityQuotaNotice(compact, now)?.resets_at, new Date(now + (61 * 60 + 21) * 1000).toISOString());
+  assert.equal(parseRelativeResetWaitMs('resets in 2d3h'), 51 * 3_600_000);
+  assert.equal(parseRelativeResetWaitMs('retry in 1500ms'), 1500);
+  assert.equal(parseRelativeResetWaitMs('resets in 5 monkeys'), null);
+
   // Billing / 402 errors must NOT be classified as auto-resumable usage limits.
   assert.equal(parseAntigravityQuotaNotice('HTTP 402 payment required: insufficient balance', now), null);
   assert.equal(parseClaudeLimitLine("You've hit your limit - upgrade your plan to add a payment method", now), null);
@@ -335,6 +343,94 @@ test('ConversationUsageLimitContinue schedules with 15s grace, verifies quota af
   await restarted.reconcile();
   assert.equal(sends.length - beforeBatch, 3, 'third due chat dispatches on next pass');
   assert.ok(emitted.length > 0);
+});
+
+test('a wait owned by the Swarm is shown but never sent by the conversation service', async () => {
+  const db = setupDb();
+  let clock = Date.parse('2026-12-03T10:00:00.000Z');
+  const sends: unknown[] = [];
+  const cancelledWaits: string[] = [];
+  const resetsAt = new Date(clock + 60_000).toISOString();
+  const wait = {
+    source_session_id: 'sess-swarm',
+    provider: 'antigravity',
+    window: null,
+    resets_at: resetsAt,
+    resume_at: new Date(clock + 60_000 + USAGE_LIMIT_GRACE_MS).toISOString() as string | null,
+    paused: false,
+    chain_limited: false,
+    error_message: 'limit',
+  };
+  let swarmOwns = true;
+  const service = new ConversationUsageLimitContinue(db, {
+    get: (id) => ({ id, revision: 1, active_session_id: null }) as any,
+    path: (id) =>
+      db.prepare(
+        `SELECT t.*, s.status AS session_status FROM conversation_turns t
+         LEFT JOIN agent_sessions s ON s.id=t.id WHERE t.conversation_id=? ORDER BY t.sequence`,
+      ).all(id) as any,
+    profile: () => ({ id: 'prof-agy', provider: 'antigravity' }) as any,
+    send: async (input) => {
+      sends.push(input);
+      return {} as any;
+    },
+    allowed: () => true,
+    isAutoContinueEnabled: () => true,
+    peekCachedQuotaSync: () => null,
+    peekCachedQuota: async () => null,
+    verifyQuotaAfterReset: async () => ({ status: 'clear' }),
+    swarmWait: () => (swarmOwns ? wait : null),
+    cancelSwarmWait: (id) => {
+      cancelledWaits.push(id);
+      swarmOwns = false;
+    },
+    emit: () => {},
+    now: () => clock,
+  });
+  seedFailedTurn(db, {
+    conversationId: 'conv-swarm',
+    sessionId: 'sess-swarm',
+    error: { code: 'ANTIGRAVITY_RATE_LIMITED', message: 'limit', usage_limit: { resets_at: resetsAt } },
+    nowIso: new Date(clock).toISOString(),
+  });
+
+  assert.equal(service.state('conv-swarm')?.state, 'scheduled');
+  assert.equal(service.isHolding('conv-swarm'), true);
+  clock += 60_000 + USAGE_LIMIT_GRACE_MS;
+  await service.reconcile();
+  assert.equal(sends.length, 0, 'the Swarm restarts its coordinator, a second message would run beside it');
+
+  wait.resume_at = null;
+  await service.reconcile();
+  assert.equal(service.state('conv-swarm'), null);
+  assert.equal(sends.length, 0, 'a coordinator that is being restarted is still owned by the Swarm');
+
+  wait.chain_limited = true;
+  assert.equal(service.state('conv-swarm')?.reason, 'CHAIN_LIMIT');
+  wait.chain_limited = false;
+  wait.resume_at = new Date(clock).toISOString();
+  wait.paused = true;
+  await service.reconcile();
+  assert.equal(service.state('conv-swarm'), null);
+  assert.equal(sends.length, 0, 'a paused Swarm stays paused');
+
+  // An ordinary reply that hit the limit while the Swarm is paused still continues by itself.
+  seedFailedTurn(db, {
+    conversationId: 'conv-swarm',
+    sessionId: 'sess-ordinary',
+    sequence: 2,
+    error: { code: 'ANTIGRAVITY_RATE_LIMITED', message: 'limit', usage_limit: { resets_at: resetsAt } },
+    nowIso: new Date(clock).toISOString(),
+  });
+  await service.reconcile();
+  assert.equal(sends.length, 1);
+
+  wait.paused = false;
+  service.cancel('conv-swarm', 'sess-swarm');
+  assert.deepEqual(cancelledWaits, ['conv-swarm']);
+  assert.equal(service.state('conv-swarm')?.state, 'cancelled');
+  await service.reconcile();
+  assert.equal(sends.length, 1, 'cancelling the Swarm wait must not hand it to the conversation service');
 });
 
 test('WorkbenchPreferences defaults usage_limit_auto_continue to true and persists updates', () => {

@@ -34,6 +34,20 @@ export interface QuotaResetVerification {
   window?: UsageLimitWindow | null;
 }
 
+/** A main chat whose Swarm coordinator hit the limit. The Swarm continues it, never this service. */
+export interface SwarmConversationUsageLimitWait {
+  source_session_id: string;
+  provider: string;
+  window: UsageLimitWindow | null;
+  resets_at: string | null;
+  /** Null while the coordinator is already being restarted. */
+  resume_at: string | null;
+  paused: boolean;
+  /** The Swarm gave up after repeated limits; only the owner can continue. */
+  chain_limited: boolean;
+  error_message: string | null;
+}
+
 interface UsageLimitPorts {
   get(id: string): Conversation;
   path(id: string): Row[];
@@ -45,6 +59,9 @@ interface UsageLimitPorts {
   peekCachedQuota(profile: AgentProfileRecord | null): Promise<CachedQuotaReading | null>;
   verifyQuotaAfterReset(profile: AgentProfileRecord | null, resetsAtMs: number): Promise<QuotaResetVerification>;
   boundarySequence?: (conversationId: string) => number;
+  swarmWait?: (conversationId: string) => SwarmConversationUsageLimitWait | null;
+  swarmWaitConversationIds?: () => string[];
+  cancelSwarmWait?: (conversationId: string) => void;
   emit(conversationId: string, state: ConversationUsageLimitContinueState | null): void;
   now?: () => number;
 }
@@ -257,6 +274,46 @@ export class ConversationUsageLimitContinue {
     };
   }
 
+  /** The Swarm recovery that owns this conversation's current cut, if any. */
+  private swarmWait(conversationId: string): SwarmConversationUsageLimitWait | null {
+    const wait = this.ports.swarmWait?.(conversationId) ?? null;
+    if (!wait) return null;
+    const conv = this.getConversationRow(conversationId);
+    if (!conv || conv.archived_at || conv.deleted_at) return null;
+    if (wait.paused) {
+      // The owner may keep chatting normally while the Swarm is paused; those turns are ours.
+      const cut = this.readCut(conversationId);
+      if (cut && cut.sourceSessionId !== wait.source_session_id) return null;
+    }
+    return wait;
+  }
+
+  /** Conversations to check for a Swarm-owned state even though their latest turn did not fail. */
+  swarmWaitConversationIds(): Set<string> {
+    return new Set(this.ports.swarmWaitConversationIds?.() ?? []);
+  }
+
+  private buildSwarmState(wait: SwarmConversationUsageLimitWait): ConversationUsageLimitContinueState | null {
+    if (wait.paused || (!wait.resume_at && !wait.chain_limited)) return null;
+    const now = this.now();
+    return {
+      source_session_id: wait.source_session_id,
+      provider: wait.provider,
+      state: wait.chain_limited ? 'failed' : now < Date.parse(wait.resume_at!) ? 'scheduled' : 'ready',
+      window: wait.window,
+      resets_at: wait.resets_at,
+      continue_at: wait.chain_limited ? null : wait.resume_at,
+      auto_continue_enabled: this.ports.isAutoContinueEnabled(),
+      chain_count: wait.chain_limited ? USAGE_LIMIT_MAX_CHAIN : 0,
+      max_chain: USAGE_LIMIT_MAX_CHAIN,
+      attempt_count: 0,
+      max_attempts: USAGE_LIMIT_MAX_ATTEMPTS,
+      reason: wait.chain_limited ? 'CHAIN_LIMIT' : null,
+      error_message: wait.error_message,
+      updated_at: new Date(now).toISOString(),
+    };
+  }
+
   private isCancelled(sourceSessionId: string): boolean {
     return !!this.db
       .prepare('SELECT 1 FROM conversation_usage_limit_cancellations WHERE source_session_id=?')
@@ -419,8 +476,20 @@ export class ConversationUsageLimitContinue {
     return current?.state === 'scheduled' || current?.state === 'ready';
   }
 
+  /** Publish a computed state; clearing one that was never published is not an event. */
+  private publish(conversationId: string, next: ConversationUsageLimitContinueState | null): void {
+    if (next || this.lastEmitted.has(conversationId)) this.emitIfChanged(conversationId, next);
+  }
+
+  /** Re-evaluate after the Swarm started, changed or ended a wait. */
+  refresh(conversationId: string): void {
+    if (!this.closed) this.publish(conversationId, this.state(conversationId));
+  }
+
   /** Fast synchronous state projection for `conversations.get` and `conversations.list`. */
   state(conversationId: string): ConversationUsageLimitContinueState | null {
+    const wait = this.swarmWait(conversationId);
+    if (wait) return this.buildSwarmState(wait);
     const cut = this.readCut(conversationId);
     if (!cut) return null;
     const cached = this.ports.peekCachedQuotaSync(cut.agentProfileId);
@@ -429,6 +498,12 @@ export class ConversationUsageLimitContinue {
 
   /** Async state query that hydrates cached quota from SQLite before evaluating. */
   async getState(conversationId: string): Promise<ConversationUsageLimitContinueState | null> {
+    const wait = this.swarmWait(conversationId);
+    if (wait) {
+      const current = this.buildSwarmState(wait);
+      this.publish(conversationId, current);
+      return current;
+    }
     const cut = this.readCut(conversationId);
     if (!cut) return null;
     const profile = this.ports.profile(cut.agentProfileId);
@@ -468,22 +543,28 @@ export class ConversationUsageLimitContinue {
 
   /** Persist cancellation for the current usage-limit cut (survives restart). */
   cancel(conversationId: string, sourceSessionId?: string): ConversationUsageLimitContinueState | null {
+    const wait = this.swarmWait(conversationId);
     const cut = this.readCut(conversationId);
-    const targetSessionId = sourceSessionId ?? cut?.sourceSessionId;
+    const currentSessionId = wait?.source_session_id ?? cut?.sourceSessionId;
+    const targetSessionId = sourceSessionId ?? currentSessionId;
     if (!targetSessionId) return null;
-    if (cut && cut.sourceSessionId !== targetSessionId) {
+    if (currentSessionId && currentSessionId !== targetSessionId) {
       return this.state(conversationId);
     }
     const nowIso = new Date(this.now()).toISOString();
-    const resetsAt = cut?.usageLimit?.resets_at ?? this.state(conversationId)?.resets_at ?? null;
-    this.db
-      .prepare(
-        `INSERT INTO conversation_usage_limit_cancellations(source_session_id,conversation_id,resets_at,cancelled_at)
-         VALUES(?,?,?,?)
-         ON CONFLICT(source_session_id) DO UPDATE SET resets_at=excluded.resets_at,cancelled_at=excluded.cancelled_at`,
-      )
-      .run(targetSessionId, conversationId, resetsAt, nowIso);
-    this.attempts.delete(targetSessionId);
+    const resetsAt = wait?.resets_at ?? cut?.usageLimit?.resets_at ?? this.state(conversationId)?.resets_at ?? null;
+    // An older cut under a cancelled Swarm wait must not take over the recovery.
+    for (const sessionId of new Set([targetSessionId, ...(wait && cut ? [cut.sourceSessionId] : [])])) {
+      this.db
+        .prepare(
+          `INSERT INTO conversation_usage_limit_cancellations(source_session_id,conversation_id,resets_at,cancelled_at)
+           VALUES(?,?,?,?)
+           ON CONFLICT(source_session_id) DO UPDATE SET resets_at=excluded.resets_at,cancelled_at=excluded.cancelled_at`,
+        )
+        .run(sessionId, conversationId, resetsAt, nowIso);
+      this.attempts.delete(sessionId);
+    }
+    if (wait) this.ports.cancelSwarmWait?.(conversationId);
     const updated = this.state(conversationId);
     this.emitIfChanged(conversationId, updated);
     return updated;
@@ -491,6 +572,11 @@ export class ConversationUsageLimitContinue {
 
   /** Called by `conversations.cancel()` — cancels any pending auto-continue for a failed cut. */
   cancelOnOwnerStop(conversationId: string): void {
+    const wait = this.swarmWait(conversationId);
+    if (wait) {
+      this.cancel(conversationId, wait.source_session_id);
+      return;
+    }
     const cut = this.readCut(conversationId);
     if (!cut) return;
     if (!this.isCancelled(cut.sourceSessionId)) {
@@ -505,7 +591,8 @@ export class ConversationUsageLimitContinue {
     clientIdempotencyKey?: string,
   ): Promise<{ conversation: Conversation; turn: ConversationTurn }> {
     const cut = this.readCut(conversationId);
-    if (sourceSessionId && (!cut || cut.sourceSessionId !== sourceSessionId)) {
+    const currentSessionId = this.swarmWait(conversationId)?.source_session_id ?? cut?.sourceSessionId;
+    if (sourceSessionId && currentSessionId !== sourceSessionId) {
       throw Object.assign(new Error('The conversation has already moved past this usage-limit turn.'), {
         code: 'CONFLICT',
       });
@@ -517,8 +604,8 @@ export class ConversationUsageLimitContinue {
     const turnId = 'session-' + randomUUID().replace(/-/g, '').slice(0, 16);
     const idempotencyKey =
       clientIdempotencyKey ??
-      (cut
-        ? `usage-limit-manual-${cut.sourceSessionId}`
+      (currentSessionId
+        ? `usage-limit-manual-${currentSessionId}`
         : `usage-limit-manual-${randomUUID().slice(0, 12)}`);
     if (cut) {
       this.attempts.delete(cut.sourceSessionId);
@@ -576,9 +663,14 @@ export class ConversationUsageLimitContinue {
 
     for (const conversationId of candidateIds) {
       if (this.closed) return;
+      const wait = this.swarmWait(conversationId);
+      if (wait) {
+        this.publish(conversationId, this.buildSwarmState(wait));
+        continue;
+      }
       const cut = this.readCut(conversationId);
       if (!cut) {
-        if (this.lastEmitted.has(conversationId)) this.emitIfChanged(conversationId, null);
+        this.publish(conversationId, null);
         continue;
       }
       const profile = this.ports.profile(cut.agentProfileId);
@@ -668,7 +760,7 @@ export class ConversationUsageLimitContinue {
       return false;
     }
     const freshCut = this.readCut(cut.conversationId);
-    if (!freshCut || freshCut.sourceSessionId !== cut.sourceSessionId) {
+    if (this.swarmWait(cut.conversationId) || !freshCut || freshCut.sourceSessionId !== cut.sourceSessionId) {
       this.emitIfChanged(cut.conversationId, this.state(cut.conversationId));
       return false;
     }

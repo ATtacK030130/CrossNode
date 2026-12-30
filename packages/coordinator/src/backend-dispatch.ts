@@ -61,7 +61,7 @@ export function swarmRuntimeOptionsChanged(
   );
 }
 
-async function publishConversationSend(backend: Backend, p: any, assertCurrent?: () => void) {
+export async function publishConversationSend(backend: Backend, p: any, assertCurrent?: () => void) {
   // Option A: Route normal main-chat follow-ups into an open (active / needs_attention)
   // Swarm bound to this host conversation so the user stays in one continuous chat.
   const openSwarm = backend.swarmService.findOpenSwarmForConversation(p.conversation_id);
@@ -403,6 +403,7 @@ export async function dispatchManagementProcedure(
       p.usage_limit_auto_continue !== undefined &&
       p.usage_limit_auto_continue !== current.usage_limit_auto_continue
     ) {
+      backend.swarmService.reconcileUsageLimitWaits();
       backend.conversations.usageLimitContinue.onPreferenceChanged();
     }
     return updated;
