@@ -342,9 +342,11 @@ export function nativeSessionActivity(
       return activityHint('waiting_model');
     if (native.method === 'item/started' && params.item?.type === 'webSearch')
       return activityHint('searching', 'native', 'web_search');
+    if (native.method === 'item/started' && params.item?.type === 'contextCompaction')
+      return activityHint('compacting_context', 'lifecycle');
     if (
       native.method === 'item/completed' &&
-      ['agentMessage', 'webSearch'].includes(params.item?.type)
+      ['agentMessage', 'webSearch', 'contextCompaction'].includes(params.item?.type)
     )
       return activityHint('waiting_model');
     if (native.method === 'item/tool/call') return toolActivity(params.tool);

@@ -102,3 +102,25 @@ test('a compaction stands between the work before it and the work after it, with
     [step('r1', 3), step('r2', 6), step('r3', 7)], null, found);
   assert.deepEqual(order(segments), ['text:a', 'steps:r1', 'compact:5', 'steps:r2,r3', 'compact:8', 'text:final']);
 });
+
+test('a Codex compaction takes its sizes from the readings around it, and claims none it was not given', () => {
+  const native = (sequence: number, method: string, params: Record<string, unknown>) =>
+    ({ sequence, kind: 'native.event', payload: { native: { method, params: { threadId: 't', turnId: 'u', ...params } } } });
+  const usage = (sequence: number, totalTokens: number) => native(sequence, 'thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens }, total: { totalTokens: 9_000_000 } } });
+  const item = (sequence: number, state: 'started' | 'completed', type = 'contextCompaction') => native(sequence, 'item/' + state, { item: { id: 'c', type } });
+  const events = [
+    usage(1, 200_000), usage(2, 240_000), item(3, 'started'),
+    usage(4, 243_000), // the request that wrote the summary
+    usage(5, 18_000), // what Codex counts once the summary is in place
+    item(6, 'completed'), usage(7, 30_000), item(8, 'started', 'reasoning'), item(9, 'completed', 'reasoning'),
+    item(10, 'started'), item(11, 'completed'),
+  ];
+  assert.deepEqual(compactions('codex', events), [
+    { id: 'compact:6', sequence: 6, before: 240_000, after: 18_000 },
+    { id: 'compact:11', sequence: 11, before: 30_000, after: undefined },
+  ]);
+  assert.deepEqual(compactions('codex', events.slice(0, 5)), [], 'one that was cut short left nothing behind');
+  assert.deepEqual(compactions('codex', [item(1, 'started'), usage(2, 18_000), item(3, 'completed')]),
+    [{ id: 'compact:3', sequence: 3, before: undefined, after: 18_000 }]);
+  assert.deepEqual(buildSteps('codex', events.filter(({ sequence }) => sequence < 7), true), [], 'it is a line of its own, not a step');
+});

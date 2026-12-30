@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CrystalMotion, type CrystalState } from '../packages/workbench/src/lib-antigravity-crystal.ts';
 import { MarkMotion, type MarkState } from '../packages/workbench/src/lib-claude-mark.ts';
+import { CYCLE as INK_CYCLE, inkEdge, inkHome, inkPose } from '../packages/workbench/src/lib-codex-ink.ts';
 import { liveLine, runningStep, stepState } from '../packages/workbench/src/lib-live-row.ts';
 import { CODEX_SPINNER_VERBS, DSH_SPINNER_VERBS, GROK_SPINNER_VERBS, MINIMAX_SPINNER_VERBS, PI_SPINNER_VERBS, ZCODE_SPINNER_VERBS } from '../packages/workbench/src/lib-provider-spinner.ts';
 import { buildSteps, summarizeSteps, type StepEvent } from '../packages/workbench/src/lib-steps.ts';
+import { CYCLE as DIVE_CYCLE, dived, spray } from '../packages/workbench/src/lib-whale-dive.ts';
 import { COUNT, DotsMotion, type DotsState } from '../packages/workbench/src/lib-zcode-dots.ts';
 
 type Call = { name: string; input: Record<string, unknown>; done?: boolean };
@@ -138,7 +140,7 @@ test('only the ellipsis of Claude and Antigravity waves, and never behind an ope
 });
 
 test('the crystal keeps every shard finite, near its field and whole through every change of state', () => {
-  const states: CrystalState[] = ['think', 'reply', 'read', 'search', 'edit', 'run', 'compose', 'wait'];
+  const states: CrystalState[] = ['think', 'reply', 'read', 'search', 'edit', 'run', 'compose', 'wait', 'pack'];
   const motion = new CrystalMotion('think'), count = motion.slots.length;
   const check = (what: string) => {
     assert.equal(motion.slots.length, count, what);
@@ -165,6 +167,78 @@ test('the crystal keeps every shard finite, near its field and whole through eve
   motion.go('gone');
   motion.advance(1);
   assert.ok(motion.slots.every((slot) => slot.al < 0.02), 'it leaves completely');
+});
+
+test('the packed crystal is solid and lies still, without a bounce, until it grows back', () => {
+  const motion = new CrystalMotion('pack');
+  const seats = () => motion.grains!.map(({ x, y }) => `${Math.round(y * 100) / 100}:${Math.round(x * 100) / 100}`).sort();
+  motion.advance(1.2);
+  const packed = seats(), rows = new Map<number, number[]>();
+  assert.equal(new Set(packed).size, packed.length, 'no pixel hides another');
+  for (const { x, y } of motion.grains!) rows.set(y, [...(rows.get(y) ?? []), x]);
+  for (const [y, row] of rows) assert.equal(Math.max(...row) - Math.min(...row) + 1, row.length, `row ${y} has a gap`);
+  for (let frame = 0; frame < 50; frame++) {
+    motion.advance(1 / 60);
+    assert.deepEqual(seats(), packed, `it moves in frame ${frame}`);
+  }
+  motion.advance(1.25);
+  assert.equal(motion.grains, null, 'by the end of the round it is the whole gem again');
+});
+
+test('work that goes on mid-compaction sends every pixel of the crystal straight home', () => {
+  for (const after of [0.5, 1, 1.5, 2.3, 2.8]) {
+    const motion = new CrystalMotion('pack');
+    motion.advance(after);
+    motion.go('think');
+    motion.advance(0.001);
+    let before = motion.grains!, way: { x: number; y: number }[] | null = null;
+    for (let frame = 0; frame < 22; frame++) {
+      motion.advance(1 / 60);
+      if (!motion.grains) break;
+      const moved = motion.grains.map(({ x, y }, i) => ({ x: x - before[i]!.x, y: y - before[i]!.y }));
+      assert.ok(motion.grains.every(({ x, y, c }) => [x, y, ...c].every(Number.isFinite)));
+      way?.forEach((was, i) => assert.ok(was.x * moved[i]!.x + was.y * moved[i]!.y > -1e-6, `${after}: a pixel turns back`));
+      [before, way] = [motion.grains, moved];
+    }
+    assert.equal(motion.grains, null, `${after}: it is whole again`);
+  }
+});
+
+test('the ink of a compaction stays on its canvas, never runs dry and ends as the point it came from', () => {
+  const POINT = 4.9, border = Array.from({ length: 25 }, (_, i) => i - 2).flatMap((i) => [[i, -2], [i, 22], [-2, i], [22, i]] as const);
+  for (let t = 0; t < INK_CYCLE * 2.2; t += 1 / 60) {
+    const pose = inkPose(t, POINT);
+    assert.ok([pose.ink, pose.flat, pose.at, ...pose.blobs.flatMap(Object.values)].every(Number.isFinite) && pose.ink > 0.5 && pose.ink <= 1, `${t}`);
+    assert.ok(border.every(([x, y]) => inkEdge(pose, x, y) > 1), `${t}: it is cut off`);
+    let covered = 0;
+    for (let y = 0; y <= 20; y++) for (let x = 0; x <= 20; x++) if (inkEdge(pose, x, y) < 0) covered++;
+    assert.ok(covered > 20, `${t}: hardly any ink is left`);
+    const home = inkHome(pose, 1, POINT);
+    for (const [x, y] of [[10 + POINT, 10], [10, 10 - POINT], [10 - POINT, 10]] as const) assert.ok(Math.abs(inkEdge(home, x, y)) < 0.05, `${t}: it is not the point`);
+  }
+});
+
+test('the whale dives and comes up without a jump, inside its canvas, and is small and solid at the bottom', () => {
+  const step = 1 / 60, dots = Array.from({ length: 63 }, (_, i) => [(i % 9) / 8, Math.floor(i / 9) / 6] as const);
+  // The canvas reaches 5 px beyond the 27 x 21 glyph.
+  const inside = (x: number, y: number) => x > -5 && x < 32 && y > -5 && y < 26;
+  let before: { x: number; y: number }[] | null = null;
+  for (let t = 0; t < DIVE_CYCLE * 2.2; t += step) {
+    const now = dots.map(([dx, dy]) => {
+      const { x, y, cos, sin } = dived(t, dx, dy, 1), ox = (dx - 0.5) * 24.84, oy = (dy - 0.5) * 18.28;
+      return { x: 13.5 + x + ox * cos - oy * sin, y: 10.5 + y + ox * sin + oy * cos };
+    });
+    now.forEach(({ x, y }, i) => {
+      assert.ok(inside(x, y), `${t}: a dot is cut off`);
+      if (before) assert.ok(Math.hypot(x - before[i]!.x, y - before[i]!.y) < 1.5, `${t}: a dot jumps`);
+    });
+    for (const { x, y, r, al } of spray(t)) assert.ok(r > 0 && al >= 0 && al <= 1 && (al < 0.05 || inside(x, y)), `${t}: spray`);
+    before = now;
+  }
+  const deep = dived(2.2, 0.5, 0.5, 1);
+  assert.ok(deep.size < 0.5 && deep.press > 0.95);
+  const { x, y, cos, sin, size, press } = dived(2.2, 0.3, 0.3, 0);
+  assert.ok(x === 0 && y === 0 && cos === 1 && sin === 0 && size === 1 && press === 0, 'at the surface nothing is moved');
 });
 
 test('the dots stay finite, in their row and never jump while they can be seen', () => {

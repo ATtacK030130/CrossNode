@@ -39,6 +39,11 @@ test('compacting shows its own glyph everywhere and leaves a line with the sizes
           ],
           manual: [boundary(1, 'manual', 354680, 7541)],
         };
+        const codex = (sequence, method, params) => native(sequence, { method, params: { threadId: 't', turnId: 'u', ...params } });
+        const usage = (sequence, totalTokens) => codex(sequence, 'thread/tokenUsage/updated', { tokenUsage: { last: { totalTokens }, total: { totalTokens } } });
+        const item = (sequence, state) => codex(sequence, 'item/' + state, { item: { id: 'c', type: 'contextCompaction' } });
+        window.sessionEvents.codex = [usage(1, 240000), item(2, 'started')];
+        window.codexCompacted = () => { window.sessionEvents.codex = [...window.sessionEvents.codex, usage(3, 18000), item(4, 'completed')]; };
         window.compacted = () => { window.sessionEvents.turn = [...window.sessionEvents.turn, boundary(4, 'auto', 367807, 22333)]; };
         window.fetch = async (_url, init = {}) => {
           const req = JSON.parse(init.body);
@@ -51,16 +56,17 @@ test('compacting shows its own glyph everywhere and leaves a line with the sizes
         const output = { version: 1, messages: [], final_message_id: null, status: 'streaming', truncated: false };
         const parts = [{ kind: 'reply', text: '', output }];
         function Harness() {
-          const [view, setView] = useState({ phase: 'waiting_model', live: true, at: 0, manual: 'running' });
+          const [view, setView] = useState({ provider: 'claude', phase: 'waiting_model', live: true, at: 0, manual: 'running' });
           window.show = (next) => setView(previous => ({ ...previous, ...next }));
-          const manual = { id: 'manual', kind: 'compact', status: view.manual, session: { id: 'manual', provider: 'claude' } };
+          const { provider } = view, own = provider !== 'claude', sessionId = own ? provider : 'turn';
+          const manual = { id: 'manual', kind: 'compact', status: view.manual, session: { id: own ? 'manual-' + provider : 'manual', provider } };
           return (
             <div className="chat-page" style={{ padding: 24, maxWidth: 760 }}>
-              <aside><ConversationStatus state="working" provider="claude" sessionId="turn" /></aside>
+              <aside><ConversationStatus state="working" provider={provider} sessionId={sessionId} /></aside>
               <TurnTimeline key={view.at}
                 element={<ChatMessage role="agent" who="Claude" hideHeader text="" assistantOutput={output} streaming={view.live} pending={view.live} />}
                 parts={parts} projectId="proj"
-                execution={{ provider: 'claude', sessionId: 'turn', live: view.live, activity: { phase: view.phase } }}
+                execution={{ provider, sessionId, live: view.live, activity: { phase: view.phase } }}
                 renderInput={() => null} onQuestionChanged={() => {}}
               />
               <section><CompactTurn turn={manual} projectId="proj" /></section>
@@ -127,5 +133,22 @@ test('compacting shows its own glyph everywhere and leaves a line with the sizes
   await line.waitFor();
   assert.equal(await line.getAttribute('data-fresh'), null);
   assert.equal(await line.innerText(), '上下文已压缩\n367.8K→22.3K');
+
+  // The other agents draw a compaction of their own, in the same three places.
+  for (const [provider, glyph] of [
+    ['antigravity', '.ag-crystal[data-state="pack"] > canvas'], ['dsh', '.pv-whale[data-shape="pack"] > canvas'], ['codex', '.pv-point[data-shape="pack"] > canvas'],
+  ]) {
+    await show({ provider, live: true, at: provider, phase: 'compacting_context', manual: 'running' });
+    for (const place of ['.turn-work[data-live="1"] ', '.cs-slot ', '.session-compact-label ']) await page.locator(place + glyph).waitFor();
+    assert.match(await live.locator('.live-text:not(.live-ghost)').innerText(), /^Compacting context/, provider);
+    assert.equal(await line.count(), 0, provider);
+  }
+  // Codex says how much is left; afterwards the ink runs together into its point again.
+  await page.evaluate(() => (window as any).codexCompacted());
+  await line.waitFor();
+  assert.equal(await line.innerText(), '上下文已压缩\n240K→18K');
+  await show({ phase: 'waiting_model' });
+  await live.locator('.pv-point[data-shape="think"]').waitFor();
+  assert.equal(await live.locator('.pv-point > canvas').count(), 0);
   assert.deepEqual(errors, []);
 });

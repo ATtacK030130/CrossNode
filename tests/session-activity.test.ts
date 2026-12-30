@@ -161,6 +161,19 @@ test('Pi receipts show compaction and retries mid-reply, and its unlabelled tool
   assert.equal(tool('grok', { name: 'mcp__crossnode__files_read' }), 'waiting_model');
 });
 
+test('Codex compacting its context is shown from the start of the item to its end', () => {
+  const item = (method: string, type: string) => ({ method, params: { threadId: 't', turnId: 'u', item: { id: 'i', type } } });
+  const advance = (from: ReturnType<typeof activityHint>, native: ReturnType<typeof item>) =>
+    advanceNativeActivity({ native: from }, nativeSessionActivity('codex', 'native.event', native)!, native.method).native;
+  const compacting = advance(activityHint('responding'), item('item/started', 'contextCompaction'));
+  assert.deepEqual(compacting, activityHint('compacting_context', 'lifecycle'));
+  assert.equal(advance(compacting, item('item/completed', 'contextCompaction')).phase, 'waiting_model');
+  assert.equal(nativeSessionActivity('codex', 'native.event', item('item/started', 'plan')), undefined);
+  // A subagent's compaction arrives wrapped and is its own.
+  assert.equal(nativeSessionActivity('codex', 'native.event',
+    { method: 'crossnode/subagentEvent', params: { event: item('item/started', 'contextCompaction') } }), undefined);
+});
+
 test('ZCode tools, which carry no ACP kind, are classified by name from scheduling to the result', () => {
   const phase = (update: Record<string, unknown>) => nativeSessionActivity('zcode', 'native.event', {
     method: 'session/update', params: { sessionId: 'z-1', update: { sessionUpdate: 'tool_call_update', status: 'in_progress', ...update } },

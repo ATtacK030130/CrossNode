@@ -67,7 +67,7 @@ function createPainter(canvas: HTMLCanvasElement) {
     ctx.arc(x, y, radius, 0, TAU);
     ctx.fill();
   };
-  return ({ pose, slots, motes, lamp, open, focus }: CrystalMotion) => {
+  return ({ pose, slots, grains, motes, lamp, open, focus }: CrystalMotion) => {
     if (ratio !== (window.devicePixelRatio || 1)) fit();
     pen.setTransform(1, 0, 0, 1, 0, 0);
     pen.clearRect(0, 0, big.width, big.height);
@@ -83,7 +83,11 @@ function createPainter(canvas: HTMLCanvasElement) {
       }
       pen.restore();
     }
-    slots.forEach((slot, i) => {
+    if (grains) for (const p of grains) { // the stone, packed pixel by pixel
+      fill(p.c, (p.lit ?? 0) + (lamp ? sheen(lamp.sheen, p.x + 0.5, p.y + 0.5, focus[0]) : 0), p.al ?? 1);
+      dot(p.x, p.y);
+    }
+    else slots.forEach((slot, i) => {
       if (slot.al < 0.02) return;
       const turned = Math.abs(slot.a) > 0.004 || Math.abs(slot.s - 1) > 0.004;
       if (turned) {

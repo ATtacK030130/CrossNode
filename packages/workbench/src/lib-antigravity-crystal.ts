@@ -9,12 +9,14 @@ import type { LiveState } from './lib-live-row.ts';
  *
  * This file is shapes and motion only; ui-antigravity-crystal.tsx draws it.
  */
-export type CrystalState = Exclude<LiveState, 'pack'> | 'gone';
+export type CrystalState = LiveState | 'gone';
 export type Rgb = readonly [number, number, number];
 type Point = readonly [number, number];
 type Cell = { x: number; y: number; c: Rgb };
 /** A loose pixel: how strongly it is lit, and its opacity. */
 export type Grain = Cell & { lit?: number; al?: number };
+/** A pixel of the packed stone; a higher z lies on top. */
+export type Packed = Grain & { z?: number };
 /** A pool of light: centre, radius, strength. */
 export type Pool = readonly [x: number, y: number, radius: number, strength: number];
 /** A cross of light; `strong` gives it a firmer edge on a light background. */
@@ -36,6 +38,8 @@ type Pose = {
   extra?: Grain[];
   /** The page behind the lens, and how far the lens has moved. */
   text?: { grains: Grain[]; dx: number; dy: number };
+  /** Where each pixel of the gem is while the stone is packed. */
+  warp?: (home: Cell) => Packed;
   /** Sparks per second, where they start, and their colours. */
   spark?: readonly [rate: number, x: number, y: number, colours: string] | null;
 };
@@ -268,7 +272,7 @@ const WHOLE = sprite(GEMS);
 const BARS = split(BAR, HALF, (p) => p.x * 40 + p.y).map((list) => shard(list)).sort((a, b) => a.cx - b.cx).map((bar, i) => ({ ...bar, key: 'bar' + i }));
 const isUpper = (p: Cell) => alongNib(p.x + 0.5, p.y + 0.5)[1] < 0;
 const SPRITES: Record<CrystalState, Sprite> = {
-  think: WHOLE, reply: WHOLE, wait: WHOLE, gone: WHOLE,
+  think: WHOLE, reply: WHOLE, wait: WHOLE, pack: WHOLE, gone: WHOLE,
   read: sprite(GEMS, [12, 13], () => [-3, -2]),
   edit: sprite(GEMS, [15, 15], (i) => [i < HALF ? -3 : 3, 0]),
   run: sprite([...BARS, ...GEMS.slice(HALF)], [9, 14], (i) => [i < HALF ? 0 : -9, 0]),
@@ -342,6 +346,65 @@ const CYCLE = 3.1;
 const PAGE = [[3, 4, 2, 5], [5, 2, 4, 3], [2, 6, 3, 3], [4, 3, 5, 2]];
 const KEYS = [0.12, 0.4, 0.82, 1.06, 1.5];
 const INK: Hue[] = ['green', 'green', 'blue', 'blue', 'violet', 'violet', 'red', 'red', 'gold', 'gold'];
+
+/* ---------- Packing: the same pixels in less room ---------- */
+const blend = (a: Rgb, b: Rgb, k: number): Rgb => [mix(a[0], b[0], k), mix(a[1], b[1], k), mix(a[2], b[2], k)];
+/** Sand. The upper half trickles down and fills the hollow of the lower half; `n` is the order of falling. */
+const BRIM = 14;
+const HEAPED = (() => {
+  const rows: number[][] = [], ys: number[] = [];
+  for (let y = 19; y >= 10; y--) {
+    const half = 6 - 2 * (BRIM - 1 - y);
+    rows.push(y >= BRIM ? HOLLOW.filter(([, hy]) => hy === y).map(([x]) => x) : Array.from({ length: 30 }, (_, x) => x).filter((x) => Math.abs(x + 0.5 - 15) < half));
+    ys.push(y);
+  }
+  const loose = GEM.filter((p) => p.y < BRIM).sort((a, b) => b.y - a.y || Math.abs(a.x - 15) - Math.abs(b.x - 15));
+  const out = new Map<string, { x: number; y: number; n: number }>();
+  let n = 0;
+  rows.forEach((row, r) => {
+    const batch = loose.splice(0, row.length).sort((a, b) => a.x - b.x), skip = (row.length - batch.length) >> 1;
+    const first = n;
+    batch.forEach((p, i) => out.set(spot(p.x, p.y), { x: row[i + skip], y: ys[r], n: first + ((i * 5) % batch.length) }));
+    n += batch.length;
+  });
+  return out;
+})();
+/** In the heap the pale inner rim takes on colour, or it would look like holes. */
+const FILLED = new Map(GEM.map((p) => {
+  const { x, y } = HEAPED.get(spot(p.x, p.y)) ?? p;
+  return [spot(p.x, p.y), Math.min(...p.c) < 150 ? p.c : tone(hueAt(x + 0.5 - 15, y + 0.5 - 15.5), 1 + (x + y) % 2)];
+}));
+/** The way back up: the heap is used from its top, the walls grow from their foot. `n` is the order of climbing. */
+const CLIMB = (() => {
+  const rows = new Map<number, { x: number; y: number }[]>(), out = new Map<string, { x: number; y: number; n: number }>(), ebb = new Map<number, number>();
+  for (const { x, y } of HEAPED.values()) rows.set(y, [...(rows.get(y) ?? []), { x, y }]);
+  const homes = GEM.filter((p) => p.y < BRIM).sort((a, b) => b.y - a.y || Math.abs(b.x - 15) - Math.abs(a.x - 15));
+  let n = 0;
+  for (const y of [...rows.keys()].sort((a, b) => a - b)) {
+    const row = rows.get(y)!.sort((a, b) => a.x - b.x), batch = homes.splice(0, row.length).sort((a, b) => a.x - b.x), first = n;
+    batch.forEach((p, i) => out.set(spot(p.x, p.y), { ...row[i], n: first + 2 * Math.min(i, batch.length - 1 - i) }));
+    ebb.set(y, first);
+    n += batch.length;
+  }
+  return { from: out, ebb };
+})();
+const PALE = new Set([...'WIQYMSPL'].map((name) => PALETTE[name]));
+/** The heap once the light has passed: a cut stone with a flat table, on exactly the pixels of the heap. */
+const CUT = new Map(cells([
+  '....TTAAAAKK....',
+  '..TEMMGYYGPPRK..',
+  'TEEMMWGYYGWPPRRK',
+  'NBBSSWQIILWLLVVU',
+  'NNBBSSQIILLLVVU.',
+  '.NBBBSQIILLVVU..',
+  '.NNBBSQWILVVU...',
+  '..NBBSQWLVVU....',
+  '...NBBQWLVU.....',
+  '...NNBQLVU......',
+  '....NNQVU.......',
+  '.....NBU........',
+  '......U.........',
+], 7, 12).map((p) => [spot(p.x, p.y), p.c]));
 
 const POSES: Record<CrystalState, (t: number) => Pose> = {
   /* The crystal rests, shatters, comes together piece by piece and flashes. */
@@ -487,10 +550,35 @@ const POSES: Record<CrystalState, (t: number) => Pose> = {
       glow: [[15, 15, 11.5, 0.6 * clamp(shine)]],
       stars: [[15.6, 5, 1.1 * peak(u, 0.44, 0.56, 0.85)]] };
   },
+  /* Packing. The upper half trickles into the hollow of the lower one until no gap is left. A light passes over the
+     heap and leaves a cut stone, half the size and solid. Then the walls grow out of it and close at the golden tip. */
+  pack(t) {
+    const u = t % 3.5, wipe = seg(u, 1.06, 1.76, linear), front = mix(-6, 34, wipe), up = 2.1, step = 0.0125;
+    return { at: still,
+      warp: u <= 0.16 || u >= 3.2 ? undefined : (p) => {
+        const key = spot(p.x, p.y), heap = HEAPED.get(key), sand = FILLED.get(key)!;
+        const set = (x: number, y: number) => (wipe ? clamp((front - (y - 15) * 0.25 - x) / 2) : 0);
+        if (!heap) { // the lower half stays; its pale rim is coloured while it is covered
+          const dry = up + step * (CLIMB.ebb.get(p.y) ?? 30), sunk = blend(p.c, PALE.has(p.c) ? sand : p.c, seg(u, 0.4, 0.95));
+          return { ...p, c: blend(blend(sunk, CUT.get(key)!, set(p.x, p.y)), p.c, seg(u, dry, dry + 0.3)) };
+        }
+        if (u < 1.9) {
+          const from = 0.18 + heap.n * 0.013, time = Math.sqrt(2 * (heap.y - p.y) / 190), k = clamp((u - from) / time);
+          return { x: mix(p.x, heap.x, easeInOut(k)), y: mix(p.y, heap.y, k * k), z: 1,
+            c: blend(blend(p.c, sand, k), CUT.get(spot(heap.x, heap.y))!, set(heap.x, heap.y)),
+            lit: k === 1 ? 0.55 * Math.exp(-(u - from - time) * 9) : 0.2 * k };
+        }
+        // A cut stone looks the same whichever grain is where, so each may leave from the seat that suits it.
+        const seat = CLIMB.from.get(key)!, from = up + seat.n * step, k = clamp((u - from) / (0.2 + 0.012 * Math.hypot(p.x - seat.x, p.y - seat.y)));
+        return { x: mix(seat.x, p.x, easeOut(k)), y: mix(seat.y, p.y, easeInOut(k)), z: 1, c: blend(CUT.get(spot(seat.x, seat.y))!, p.c, k), lit: 0.2 * Math.sin(Math.PI * k) };
+      },
+      stars: [[20.4, 11.6, 1.15 * peak(u, 1.56, 1.74, 2.06)]],
+      lit: (x, y, i) => sheen(wipe, x, y) + (u < 0.3 || u > 3.3 ? glint(t, i, 0.3) : 0) };
+  },
   gone: () => ({ at: () => place(0, -4, { al: 0 }), lit: () => 0 }),
 };
 /** Seconds into each state that show it plainly when motion is reduced. */
-const STILL: Record<CrystalState, number> = { think: 1, read: 0.8, search: 0.3, edit: 1.9, run: 1.1, compose: 1.95, reply: 0.7, wait: 2.7, gone: 0 };
+const STILL: Record<CrystalState, number> = { think: 1, read: 0.8, search: 0.3, edit: 1.9, run: 1.1, compose: 1.95, reply: 0.7, wait: 2.7, pack: 1.95, gone: 0 };
 
 /** Seconds the old shape takes to burst, then the time between one shard setting off and the next. */
 const BURST = 0.14;
@@ -507,6 +595,11 @@ export class CrystalMotion {
   lamp: Flash | null = null;
   /** How far the state's own light and additions have come up, 0 to 1. */
   open = 1;
+  /** The stone pixel by pixel, while it is packed or on its way back from that; it replaces the shards. */
+  grains: Packed[] | null = null;
+  /** How far every pixel is from its place, by shard; and the same at the moment the packing ended. */
+  private strayed: Packed[][] | null = null;
+  private left: Packed[][] | null = null;
   private from: Slot[] | null = null;
   private age = 0;
   private settle = 0;
@@ -529,6 +622,7 @@ export class CrystalMotion {
       this.motes.push({ x, y, c, vx: (Math.random() - 0.5) * 16, vy: -4 - Math.random() * 14, age: 0, life: 0.25 + Math.random() * 0.35 });
     }
     this.from = this.slots;
+    this.left = this.strayed;
     this.state = state;
     this.age = 0;
     const same = this.from.every((slot, i) => slot.key === SPRITES[state].shards[i].key);
@@ -539,7 +633,7 @@ export class CrystalMotion {
   /** The one frame that stands for a state when motion is reduced. */
   hold(state: CrystalState) {
     this.state = state;
-    this.from = null;
+    this.from = this.left = null;
     this.motes = [];
     this.settle = 0;
     this.age = STILL[state];
@@ -592,5 +686,28 @@ export class CrystalMotion {
     });
     this.lamp = from && this.state !== 'gone' ? flash(age - settle + 0.06, shape.focus, 0.9) : null;
     this.open = from ? seg(age, settle - 0.12, settle + 0.14) : 1;
+    this.loosen();
+  }
+
+  /** Packing moves single pixels. When it ends, wherever it was, each of them goes straight back to its shard. */
+  private loosen() {
+    const { pose, age, open } = this, { warp } = pose, left = this.left;
+    const far = left && age < 0.34 ? 1 - seg(age, 0.02, 0.34, easeOut) : 0;
+    this.grains = this.strayed = null;
+    if (!warp && !far) return;
+    const grains: Packed[] = [];
+    this.strayed = this.slots.map((slot, i) => slot.cells.map((cell, n) => {
+      const cos = Math.cos(slot.a) * slot.s, sin = Math.sin(slot.a) * slot.s;
+      const x = slot.cx + cell.dx * cos - cell.dy * sin - 0.5, y = slot.cy + cell.dx * sin + cell.dy * cos - 0.5;
+      let at: Packed;
+      if (warp) at = warp({ x: Math.round(x), y: Math.round(y), c: cell.c });
+      else {
+        const was = left![i][n % left![i].length], k = clamp(far);
+        at = { x: x + was.x * far, y: y + was.y * far, c: blend(cell.c, was.c, k), lit: (was.lit ?? 0) * k, al: Math.max(slot.al, k), z: was.z };
+      }
+      grains.push({ ...at, lit: (at.lit ?? 0) + slot.hot + pose.lit(at.x + 0.5, at.y + 0.5, i) * open });
+      return { ...at, x: at.x - x, y: at.y - y };
+    }));
+    this.grains = grains.sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
   }
 }

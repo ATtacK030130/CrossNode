@@ -130,22 +130,22 @@ export function AgentIcon({ provider, state, activity }: Pick<LiveInfo, 'provide
   const last = useRef<LiveState>('think');
   if (shown !== 'gone') last.current = shown;
   const shape = SHAPES[last.current];
-  // Claude and Pi draw a compaction; the others think meanwhile.
-  const plain = last.current === 'pack' ? 'think' : last.current;
+  // MiniMax, Grok and ZCode do not draw a compaction yet; they think meanwhile.
+  const packing = last.current === 'pack', plain = last.current === 'pack' ? 'think' : last.current;
   let glyph: ReactNode;
   switch (provider) {
     case 'claude':
       glyph = <ClaudeMark state={state === 'gone' ? 'gone' : last.current === 'reply' ? 'think' : last.current} still={still} />;
       break;
-    case 'antigravity': glyph = <AntigravityCrystal state={shown === 'gone' ? 'gone' : plain} still={still} />; break;
+    case 'antigravity': glyph = <AntigravityCrystal state={shown === 'gone' ? 'gone' : last.current} still={still} />; break;
     case 'zcode': glyph = <ZcodeDots state={state === 'gone' ? 'gone' : plain} still={still} />; break;
-    case 'codex': glyph = <InkPoint shape={shape} />; break;
-    case 'dsh': glyph = <HalftoneWhale shape={shape} reducedMotion={still} />; break;
+    case 'codex': glyph = <InkPoint shape={packing ? 'pack' : shape} reducedMotion={still} />; break;
+    case 'dsh': glyph = <HalftoneWhale shape={packing ? 'pack' : shape} reducedMotion={still} />; break;
     case 'minimax': glyph = <MinimaxWaveGlyph shape={shape} reducedMotion={still} />; break;
     case 'grok': glyph = <GrokOrbitGlyph shape={shape} reducedMotion={still} />; break;
     case 'pi': {
       // Pi also draws the two waits it reports itself.
-      const own = last.current === 'pack' ? 'pack' : piSpinnerShape(activity);
+      const own = packing ? 'pack' : piSpinnerShape(activity);
       glyph = <PiBlocksGlyph shape={(own === 'pack' || own === 'retry') && (shape === 'think' || shape === 'reply') ? own : shape} reducedMotion={still} />;
       break;
     }

@@ -120,6 +120,14 @@ Crossnode 在推理强度面板独立选择 Fast。`model/list` 的 `serviceTier
 
 最近速度取最后一个合格响应。本轮平均为当轮所有可测响应的非推理输出之和除以相应时长之和。近期峰值取最近最多 24 个合格响应的最高平均速率。旧快照只有一个速率时，Host 可按保存的原生文本项时间和用量只读恢复已完成回合的统计。近期样本只从当前模型和所选分支的原生续聊链补齐。新一轮尚无可测速输出时，面板将保留最近一次有样本的平均并标为「上次平均」。
 
+#### 上下文压缩（2026-12-30）
+
+自动压缩和 `thread/compact/start` 都以 `contextCompaction` 项通知：`item/started` 开始，`item/completed` 结束。Crossnode 把开始映射为 `compacting_context`，结束映射为 `waiting_model`。子代理的压缩包在 `crossnode/subagentEvent` 里，不影响主会话。
+
+按 2026-12-30 读取的 openai/codex main 源码，换上摘要后会先重算并发出一条 `thread/tokenUsage/updated`，再发 `item/completed`；写摘要的那次请求可能在更早时另报自己的用量。因此压缩后的大小取两者之间最后一条 `last.totalTokens`，压缩前的大小取 `item/started` 之前最后一条，缺一个就不显示数字。部分阶段等摘要写好才发 `item/started`，这时几乎看不到压缩状态。旧事件 `thread/compacted` 已不再发给 v2 客户端，界面不用它画分隔线。[compact.rs](https://github.com/openai/codex/blob/main/codex-rs/core/src/compact.rs)
+
+本机现存的 Codex 会话记录里没有压缩事件，以上顺序来自源码和模拟事件测试，尚未用一次真实压缩验收。
+
 ### 工具、权限与交互
 
 当前schema导出的服务端请求全部为：

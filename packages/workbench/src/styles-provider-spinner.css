@@ -59,10 +59,20 @@
 }
 
 .pv-whale {
+  --pv-room: 5px;
+  position: relative;
   flex: none;
   display: block;
   width: 27px;
   height: 21px;
+}
+.pv-whale > canvas {
+  position: absolute;
+  left: calc(-1 * var(--pv-room));
+  top: calc(-1 * var(--pv-room));
+  width: calc(100% + 2 * var(--pv-room));
+  height: calc(100% + 2 * var(--pv-room));
+  max-width: none;
 }
 
 /* ---------- ink point: all three parts coincide as one dot until the work gives them a shape ---------- */
@@ -95,6 +105,24 @@
 
 .pv-point[data-shape='think'] i {
   animation: pv-breathe 1.7s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+/* compacting: the ink of ui-codex-ink.tsx, laid over the point until that has closed up behind it */
+.pv-point[data-shape='pack'] i {
+  visibility: hidden;
+  animation: pv-under-ink 240ms;
+}
+.pv-point > canvas {
+  position: absolute;
+  left: -0.1em;
+  top: -0.1em;
+  width: 1.2em;
+  height: 1.2em;
+}
+@keyframes pv-under-ink {
+  from {
+    visibility: visible;
+  }
 }
 
 /* reading: a dot scanning between two lines of text */

@@ -1,15 +1,22 @@
-import { useEffect, useId, useRef, type CSSProperties } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { clamp, easeInOut } from './lib-motion.ts';
 import type { PiSpinnerShape, SpinnerShape } from './lib-provider-spinner.ts';
+import { dived, spray } from './lib-whale-dive.ts';
 import { DS_FISH } from './member-card-deepseek-marks.ts';
+import { CodexInk } from './ui-codex-ink.tsx';
 import './styles-provider-spinner.css';
 
-/** Codex: one breathing ink dot whose three parts open into the shape of the work. */
-export function InkPoint({ shape }: { shape: SpinnerShape }) {
+/** Codex: one breathing ink dot whose three parts open into the shape of the work; compacting, it is loose ink. */
+export function InkPoint({ shape, reducedMotion }: { shape: SpinnerShape | 'pack'; reducedMotion: boolean }) {
+  // The ink has to run together before the next shape opens from it.
+  const [ink, setInk] = useState(shape === 'pack');
+  if (shape === 'pack' && !ink) setInk(true);
   return (
-    <span className="pv-point" data-shape={shape} aria-hidden="true">
+    <span className="pv-point" data-shape={ink ? 'pack' : shape} aria-hidden="true">
       <i />
       <i />
       <i />
+      {ink ? <CodexInk leaving={shape !== 'pack'} still={reducedMotion} onHome={() => setInk(false)} /> : null}
     </span>
   );
 }
@@ -54,25 +61,29 @@ function rgb(value: string): Rgb {
   return Number.isFinite(n) ? [n >> 16, (n >> 8) & 255, n & 255] : [77, 107, 254];
 }
 
-function drawWhale(canvas: HTMLCanvasElement, tones: Rgb[], shape: SpinnerShape, time: number, still: boolean) {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
+/** `dive` is how long the whale has been compacting, and `much` how far it is in that pose. */
+function drawWhale(canvas: HTMLCanvasElement, tones: Rgb[], shape: SpinnerShape | 'pack', time: number, still: boolean, dive: number, much: number) {
+  const { clientWidth: width, clientHeight: height } = canvas.parentElement!;
   const context = canvas.getContext('2d');
   if (!width || !context) return;
+  // The canvas is larger than the glyph all round, so that a raised tail and the spout are not cut off.
+  const room = (canvas.clientWidth - width) / 2;
   const ratio = Math.min(3, window.devicePixelRatio || 1);
-  if (canvas.width !== Math.round(width * ratio)) {
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
+  if (canvas.width !== Math.round(canvas.clientWidth * ratio)) {
+    canvas.width = Math.round(canvas.clientWidth * ratio);
+    canvas.height = Math.round(canvas.clientHeight * ratio);
   }
   const dots = sampleWhale(context);
-  context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  context.clearRect(0, 0, width, height);
+  context.setTransform(ratio, 0, 0, ratio, room * ratio, room * ratio);
+  context.clearRect(-room, -room, canvas.clientWidth, canvas.clientHeight);
   const fishWidth = width * 0.92;
   const fishHeight = (fishWidth * FISH_HEIGHT) / FISH_WIDTH;
   const left = (width - fishWidth) / 2;
   const top = (height - fishHeight) / 2;
   const pitch = fishWidth / COLUMNS;
   const t = still ? 0 : time / 1000;
+  const unit = width / 27;
+  const middle = [width / 2, height / 2] as const;
   for (const dot of dots) {
     let glow = 0.5;
     let dx = 0;
@@ -82,6 +93,7 @@ function drawWhale(canvas: HTMLCanvasElement, tones: Rgb[], shape: SpinnerShape,
       else if (shape === 'read') glow = Math.max(0, 1 - Math.abs(dot.y - (((t * 0.9) % 1.3) - 0.15)) * 4.5);
       else if (shape === 'run') glow = Math.max(0, 1 - Math.abs(dot.x - (1.15 - ((t * 1.4) % 1.3))) * 4);
       else if (shape === 'edit') glow = Math.sin(t * 5 + dot.seed * 40) > 0.45 ? 1 : 0.2;
+      else if (shape === 'pack') glow = 0.5 + 0.5 * Math.sin(t * 3.2 + dot.x * 6 + dot.y * 2);
       else glow = 0.5 + 0.5 * Math.sin(Math.hypot(dot.x - 0.3, dot.y - 0.5) * 14 - t * 6);
       dy = Math.sin(t * 2.4 + dot.x * 4.5) * pitch * 0.38;
       // Every six seconds of thinking the school breaks apart and snaps back.
@@ -92,19 +104,48 @@ function drawWhale(canvas: HTMLCanvasElement, tones: Rgb[], shape: SpinnerShape,
         dy -= (0.3 + ((dot.seed * 7) % 1)) * pitch * 2 * burst;
       }
     }
+    let x = left + dot.x * fishWidth + dx;
+    let y = top + dot.y * fishHeight + dy;
+    let size = 1;
+    if (much > 0) {
+      const d = dived(dive, dot.x, dot.y, much);
+      const ox = x - middle[0];
+      const oy = y - middle[1];
+      x = middle[0] + d.x * unit + ox * d.cos - oy * d.sin;
+      y = middle[1] + d.y * unit + ox * d.sin + oy * d.cos;
+      // Under pressure the dots close up until the whale is solid, and all of it is lit.
+      size = d.size * (1 + 0.42 * d.press);
+      glow += (1 - glow) * d.press;
+    }
     // Brand blues run from tail to head.
     const half = dot.x < 0.5 ? 0 : 1;
     const f = dot.x * 2 - half;
     const [r, g, b] = tones[half].map((v, k) => Math.round(v + (tones[half + 1][k] - v) * f));
     context.fillStyle = `rgba(${r},${g},${b},${0.66 + 0.34 * glow})`;
     context.beginPath();
-    context.arc(left + dot.x * fishWidth + dx, top + dot.y * fishHeight + dy, pitch * (0.3 + 0.26 * dot.coverage) * (0.82 + 0.28 * glow), 0, Math.PI * 2);
+    context.arc(x, y, pitch * (0.3 + 0.26 * dot.coverage) * (0.82 + 0.28 * glow) * size, 0, Math.PI * 2);
     context.fill();
   }
+  if (much > 0) for (const drop of spray(dive)) {
+    context.globalAlpha = drop.al * much;
+    context.beginPath();
+    context.arc(drop.x * unit, drop.y * unit, drop.r * unit, 0, Math.PI * 2);
+    if (drop.ring) {
+      context.strokeStyle = `rgb(${tones[2].join(',')})`;
+      context.lineWidth = 0.7 * unit;
+      context.stroke();
+    } else {
+      context.fillStyle = `rgb(${tones[1].join(',')})`;
+      context.fill();
+    }
+    context.globalAlpha = 1;
+  }
 }
+/** The moment of the dive that stands for it when motion is reduced: small and solid, its breath above it. */
+const DIVE_STILL = 2.45;
 
 /** DeepSeek: the Harness home page's dotted whale, with light travelling through it. */
-export function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape; reducedMotion: boolean }) {
+export function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape | 'pack'; reducedMotion: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const shapeRef = useRef(shape);
   shapeRef.current = shape;
@@ -112,28 +153,39 @@ export function HalftoneWhale({ shape, reducedMotion }: { shape: SpinnerShape; r
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas) return;
-    // 30 fps is enough for dots this small; a still whale only needs to follow a theme change.
-    const interval = reducedMotion ? 500 : 33;
+    let dive = 0;
+    let much = 0;
     let frame = 0;
     let drawn = -Infinity;
     let toned = -Infinity;
     let tones: Rgb[] = [];
     const paint = (time: number) => {
       frame = window.requestAnimationFrame(paint);
-      if (time - drawn < interval - 2) return;
+      const packing = shapeRef.current === 'pack';
+      // 30 fps is enough for dots this small, but not for a dive; a still whale only needs to follow a theme change.
+      if (time - drawn < (reducedMotion ? (packing === much > 0 ? 498 : 0) : packing || much ? 0 : 31)) return;
+      const seconds = Math.min(64, time - drawn) / 1000;
       drawn = time;
+      // It leaves the surface from where it swims, and comes back up from wherever it is when the work goes on.
+      if (reducedMotion) {
+        dive = DIVE_STILL;
+        much = packing ? 1 : 0;
+      } else {
+        much = clamp(much + (packing ? seconds / 0.2 : -seconds / 0.45));
+        dive = packing ? dive + seconds : much ? dive : 0;
+      }
       if (time - toned > 500) {
         toned = time;
         const style = getComputedStyle(canvas);
         tones = ['--pv-d1', '--pv-d2', '--pv-d3'].map((name) => rgb(style.getPropertyValue(name)));
       }
-      drawWhale(canvas, tones, shapeRef.current, time, reducedMotion);
+      drawWhale(canvas, tones, shapeRef.current, time, reducedMotion, dive, easeInOut(much));
     };
     frame = window.requestAnimationFrame(paint);
     return () => window.cancelAnimationFrame(frame);
   }, [reducedMotion]);
 
-  return <canvas ref={ref} className="pv-whale" data-shape={shape} aria-hidden="true" />;
+  return <span className="pv-whale" data-shape={shape} aria-hidden="true"><canvas ref={ref} /></span>;
 }
 
 const MINIMAX_WAVE_BARS: ReadonlyArray<{ x: number; y: number; h: number }> = [
