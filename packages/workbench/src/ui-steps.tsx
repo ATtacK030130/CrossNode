@@ -21,6 +21,7 @@ import {
   type StepKind,
   type StepStatus,
 } from "./lib-steps.ts";
+import { mergeStepEvents } from './lib-step-events.ts';
 import { Icon, type IconName } from "./ui-icons.tsx";
 import { stepView } from './lib-step-detail.ts';
 import { StepViewBody } from './ui-step-detail.tsx';
@@ -124,16 +125,6 @@ async function readStepEventsPage(
     }
   }
   return read("sessions.events", page, signal);
-}
-
-function mergeStepEvents(previous: StepEvent[] | null, pageFresh: StepEvent[]): StepEvent[] {
-  const known = new Map((previous ?? []).map((event) => [event.sequence, event]));
-  let changed = !previous;
-  for (const event of pageFresh) {
-    if (!known.has(event.sequence)) changed = true;
-    known.set(event.sequence, event);
-  }
-  return changed ? [...known.values()].sort((a, b) => a.sequence - b.sequence) : previous!;
 }
 
 const STATUS: Record<string, string> = {
