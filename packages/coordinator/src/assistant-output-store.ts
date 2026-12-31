@@ -249,10 +249,11 @@ export class AssistantOutputStore {
     }
     const events = (this.eventsAfter ??= this.db.prepare(
       'SELECT seq,kind,payload_json FROM session_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?',
-    )).all(sessionId, cursor, PAGE_SIZE + 1);
-    const rebuilding = events.length > PAGE_SIZE;
+    )).iterate(sessionId, cursor, PAGE_SIZE + 1);
+    let processed = 0;
+    let rebuilding = false;
+    let onlyDeltas = true;
     let malformed = cursor > 0 && cached?.incomplete === 1;
-    let projectionChanged = !memHit || events.length > 0;
     let pendingActivity: Record<string, unknown> | undefined;
     const flushActivity = () => {
       if (!pendingActivity) return;
@@ -264,7 +265,16 @@ export class AssistantOutputStore {
         malformed = true;
       }
     };
-    for (const event of events.slice(0, PAGE_SIZE)) {
+    // Stream potentially large tool results. The lookahead belongs to the next
+    // page and must never advance the cursor or affect this page's checkpoint.
+    for (const event of events) {
+      if (processed === PAGE_SIZE) {
+        rebuilding = true;
+        break;
+      }
+      processed++;
+      if (event.kind !== 'message.delta' && event.kind !== 'stream.event' && event.kind !== 'reasoning.delta')
+        onlyDeltas = false;
       try {
         const payload = JSON.parse(String(event.payload_json));
         const frame = {
@@ -285,6 +295,7 @@ export class AssistantOutputStore {
       cursor = Number(event.seq);
     }
     flushActivity();
+    let projectionChanged = !memHit || processed > 0;
     // Runtime teardown is distinct from the protocol's final-answer signal. Never
     // manufacture a successful final answer from a process exit or a job status.
     if (!rebuilding && projection && !active.has(status) &&
@@ -302,8 +313,7 @@ export class AssistantOutputStore {
       // Keep first paint, cache migrations, rebuilds and all boundary events
       // durable. The source journal already contains every streaming delta.
       if (memHit && mem && !rebuilding && !malformed && active.has(status) &&
-          now - mem.checkpointAt < 1000 && !this.db.isTransaction &&
-          events.every(row => row.kind === 'message.delta' || row.kind === 'stream.event' || row.kind === 'reasoning.delta')) {
+          now - mem.checkpointAt < 1000 && !this.db.isTransaction && onlyDeltas) {
         if (projectionChanged) this.cacheProjection(sessionId, { ...mem, projection, cursor });
       } else if (projectionChanged || dirty) {
         const encoded = JSON.stringify(projection);
