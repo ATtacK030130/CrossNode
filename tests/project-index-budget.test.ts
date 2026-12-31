@@ -26,9 +26,11 @@ function fixture(t: TestContext) {
   } as Files));
   const small = new Set([roots[4].root, roots[5].root]);
   const scans = new Map<string, number>();
+  const blocked = new Map<string, Promise<void>>();
   const probe = t.mock.method(fs, 'readdir', async (directory: string) => {
     if (path.basename(directory).startsWith('dir')) return frames.slice();
     scans.set(directory, (scans.get(directory) ?? 0) + 1);
+    if (blocked.has(directory)) await blocked.get(directory);
     return small.has(directory) ? frames.slice(0, 1) : folders.slice();
   });
   syncBuiltinESMExports();
@@ -38,7 +40,7 @@ function fixture(t: TestContext) {
     invalidateProjectIndex();
   });
   const scan = (i: number, now = 0) => locateProjectFile(roots[i], 'missing.ts', { now: () => now });
-  return { roots, small, scans, scan };
+  return { roots, small, scans, scan, blocked };
 }
 
 test('the project path budget counts duplicate names, honors recency and releases invalidated weight', async t => {
@@ -46,7 +48,7 @@ test('the project path budget counts duplicate names, honors recency and release
   for (let i = 0; i < 4; i++) assert.equal((await scan(i)).truncated, false);
   assert.equal(projectIndexCacheStats().size, 4);
   await scan(0);
-  await scan(4); // 200,001 paths. Evict root 1, the least recently queried.
+  await scan(4, PROJECT_INDEX_TTL_MS + 1); // Evict root 1, the least recently queried stale index.
   assert.equal(projectIndexCacheStats().size, 4);
   await scan(0);
   assert.equal(scans.get(roots[0].root), 1);
@@ -81,7 +83,7 @@ test('path pressure preserves in-flight refreshes and a late scan cannot undo in
   const later = PROJECT_INDEX_TTL_MS + 1;
   // Touch the other projects while root 0 is refreshing. The one-file scan
   // settles before the 100-directory refresh, with root 0 now oldest.
-  await Promise.all([scan(0, later), scan(1), scan(2), scan(3), scan(4)]);
+  await Promise.all([scan(0, later), scan(1), scan(2), scan(3), scan(4, later)]);
   await scan(0, later);
   assert.equal(scans.get(roots[0].root), 2);
   assert.equal(projectIndexCacheStats().size, 4);
@@ -90,4 +92,41 @@ test('path pressure preserves in-flight refreshes and a late scan cannot undo in
   await pending;
   assert.equal(projectIndexCacheStats().size, 4);
   assert.equal(scans.get(roots[1].root), 2);
+});
+
+test('five large projects stay hot through the inclusive TTL and settle to budget without another read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const { small, scans, scan } = fixture(t);
+  small.clear();
+  for (let round = 0; round < 3; round++) {
+    if (round) t.mock.timers.tick(PROJECT_INDEX_TTL_MS / 2);
+    for (let i = 0; i < 5; i++) await scan(i, Date.now());
+  }
+  assert.deepEqual([...scans.values()], [1, 1, 1, 1, 1]);
+  assert.equal(projectIndexCacheStats().size, 5);
+  t.mock.timers.tick(1);
+  assert.equal(projectIndexCacheStats().size, 4);
+});
+
+test('a new small project remains cached during four concurrent stale refreshes', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const { roots, scans, scan, blocked } = fixture(t);
+  for (let i = 0; i < 4; i++) await scan(i);
+  t.mock.timers.tick(PROJECT_INDEX_TTL_MS + 1);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  for (const root of roots.slice(0, 4)) blocked.set(root.root, gate);
+  const refreshing = Promise.all([0, 1, 2, 3].map(i => scan(i, Date.now())));
+  try {
+    for (let i = 0; i < 3; i++) await scan(4, Date.now());
+    assert.deepEqual([...scans.values()], [2, 2, 2, 2, 1]);
+    assert.equal(projectIndexCacheStats().size, 5);
+  } finally {
+    release();
+    await refreshing;
+  }
+  await scan(4, Date.now());
+  assert.equal(scans.get(roots[4].root), 1);
+  t.mock.timers.tick(PROJECT_INDEX_TTL_MS + 1);
+  assert.equal(projectIndexCacheStats().size, 4);
 });
