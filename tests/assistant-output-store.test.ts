@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { AssistantOutputStore } from '../packages/coordinator/src/assistant-output-store.ts';
 
 function fixture() {
@@ -84,6 +84,56 @@ test('bounded historical replay advertises a refresh until the terminal event is
   const next = f.store.read('s', 'succeeded', 'Complete response.');
   assert.notEqual(next.rebuilding, true);
   assert.equal(next.messages.find((m) => m.id === next.final_message_id)?.text, 'Complete response.');
+});
+
+test('a full output page streams without materializing payloads or requesting a phantom next page', (t) => {
+  const f = fixture(); t.after(() => f.db.close());
+  f.message(1, 'Exactly one page.');
+  const append = f.db.prepare("INSERT INTO session_events(session_id,kind,payload_json) VALUES('s','session.activity','{}')");
+  for (let i = 1; i < 4096; i++) append.run();
+  const all = t.mock.method(StatementSync.prototype, 'all');
+  const output = f.store.read('s', 'running', '');
+  assert.equal(all.mock.calls.some(call =>
+    call.this instanceof StatementSync && call.this.sourceSQL.includes('session_events')), false);
+  assert.notEqual(output.rebuilding, true);
+  assert.equal(output.messages[0]?.text, 'Exactly one page.');
+  assert.equal(f.store.cursor('s'), 4096);
+});
+
+test('malformed lookahead stays on the next page and a reopened store consumes it exactly once', (t) => {
+  const f = fixture(); t.after(() => f.db.close());
+  f.message(1, 'Only the retained part.');
+  const append = f.db.prepare("INSERT INTO session_events(session_id,kind,payload_json) VALUES('s','session.activity',?)");
+  for (let i = 1; i < 4096; i++) append.run('{}');
+  append.run('{invalid');
+  const checkpoint = f.db.prepare('SELECT event_cursor,incomplete FROM assistant_output_views');
+  assert.equal(f.store.read('s', 'running', '').rebuilding, true);
+  assert.deepEqual({ ...checkpoint.get() }, { event_cursor: 4096, incomplete: 0 });
+  const next = new AssistantOutputStore(f.db).read('s', 'running', 'Retained fallback.');
+  assert.notEqual(next.rebuilding, true);
+  assert.equal(next.messages[0]?.text, 'Retained fallback.');
+  assert.deepEqual({ ...checkpoint.get() }, { event_cursor: 4097, incomplete: 1 });
+});
+
+test('only pure delta batches defer live checkpoints, including across idle polls', (t) => {
+  const f = fixture(); t.after(() => f.db.close());
+  t.mock.method(performance, 'now', () => 1000);
+  const cursor = () => f.db.prepare('SELECT event_cursor FROM assistant_output_views').get()?.event_cursor;
+  const read = () => f.store.read('s', 'running', '').messages[0]?.text;
+  f.emit('message.delta', { text: 'A' });
+  assert.equal(read(), 'A');
+  f.emit('stream.event', {});
+  f.emit('reasoning.delta', {});
+  f.emit('message.delta', { text: 'B' });
+  assert.equal(read(), 'AB');
+  assert.equal(read(), 'AB');
+  assert.equal(cursor(), 1);
+  assert.equal(f.store.cursor('s'), 4);
+  f.emit('session.activity', { phase: 'thinking' });
+  f.emit('message.delta', { text: 'C' });
+  assert.equal(read(), 'ABC');
+  assert.equal(cursor(), 6);
+  assert.equal(new AssistantOutputStore(f.db).read('s', 'running', '').messages[0]?.text, 'ABC');
 });
 
 test('malformed historical events keep the fallback across cache reopen', (t) => {
