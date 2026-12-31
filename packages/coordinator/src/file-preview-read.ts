@@ -189,12 +189,15 @@ const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'target', 
   '__pycache__', 'venv', 'bower_components']);
 const INDEX_LIMIT = 50_000;
 const INDEX_MAX_ROOTS = 32;
+// Keep four full-sized projects, or more smaller ones, without reducing the
+// number of files searchable in any individual project.
+const INDEX_MAX_CACHED_PATHS = 4 * INDEX_LIMIT;
 const DEFAULT_LOCATE_LIMIT = 10;
 
 export const PROJECT_INDEX_TTL_MS = 30_000;
 export const LOCATE_BATCH_MAX_NAMES = 100;
 
-type ProjectIndex = { names: Map<string, string[]>; truncated: boolean };
+type ProjectIndex = { names: Map<string, string[]>; pathCount: number; truncated: boolean };
 type CachedProjectIndex = {
   settled: { index: ProjectIndex; completedAt: number } | null;
   inFlight: Promise<ProjectIndex> | null;
@@ -224,6 +227,21 @@ function touchIndexEntry(root: string, entry: CachedProjectIndex) {
       indexes.delete(oldestKey);
       if (indexes.size <= INDEX_MAX_ROOTS) break;
     }
+  }
+}
+
+// Recount the small root map only when publishing a scan. This also accounts
+// for invalidations and replaced snapshots without tracking a second counter.
+function trimIndexPaths() {
+  let paths = 0;
+  for (const entry of indexes.values()) paths += entry.settled?.index.pathCount ?? 0;
+  for (const [root, entry] of indexes) {
+    if (paths <= INDEX_MAX_CACHED_PATHS) break;
+    // Keep stale hits available while a shared refresh is in progress.
+    if (entry.inFlight || !entry.settled?.index.pathCount) continue;
+    paths -= entry.settled.index.pathCount;
+    clearIndexEntry(entry);
+    indexes.delete(root);
   }
 }
 
@@ -269,7 +287,8 @@ async function projectIndex(root: string): Promise<ProjectIndex> {
         const relative = directory ? directory + '/' + entry.name : entry.name;
         if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name)) next.push(relative); continue; }
         if (!entry.isFile()) continue;
-        if (++count > INDEX_LIMIT) { truncated = true; break; }
+        if (count === INDEX_LIMIT) { truncated = true; break; }
+        count++;
         const key = entry.name.toLowerCase();
         const list = names.get(key);
         if (list) list.push(relative); else names.set(key, [relative]);
@@ -278,7 +297,7 @@ async function projectIndex(root: string): Promise<ProjectIndex> {
     }
     level = next;
   }
-  return { names, truncated };
+  return { names, pathCount: count, truncated };
 }
 
 function startIndexScan(
@@ -292,6 +311,7 @@ function startIndexScan(
       if (entry.inFlight === scan && indexes.get(root) === entry) {
         entry.settled = { index, completedAt: now() };
         entry.inFlight = null;
+        trimIndexPaths();
       }
       return index;
     },
