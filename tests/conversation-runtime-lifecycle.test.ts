@@ -837,6 +837,57 @@ test('An active turn completes on its original runtime after an update and the n
     ['hold until component update', 'continue after completed update']);
 });
 
+/** Eight older idle processes, so the next chat to finish is one over the allowance. */
+function fillIdlePool(backend: Backend, close: (key: string) => Promise<void> = async () => {}) {
+  const pool = backend.sessions.conversationRuntimes, internal = pool as any;
+  internal.capacity = 4;
+  const permitted = pool.canHibernateRuntime!;
+  pool.canHibernateRuntime = input => input.conversationId.startsWith('older-') ? {allowed:true,reason:'fixture'} : permitted(input);
+  for (let i = 0; i < 8; i++) {
+    const key = 'older-' + i;
+    internal.entries.set(key, {key, node:'local', provider:'claude', directory:'/absent/' + key, lease:'lease-' + key,
+      durable:false, alive:true, preparing:false, transportLost:false, idleAt:Date.now() - 100_000 + i,
+      lastSessionId:'turn-' + key, completedNativeId:'native-' + key, host:{shutdownHooks:new Set()},
+      shutdown:async () => {}, readyReject:() => {}, transport:{close:() => close(key)}});
+  }
+  return {pool, keys:() => [...internal.entries.keys()] as string[]};
+}
+
+test('A finished side chat is reclaimed by its own completed turn, not at the expense of an older chat', execution, async t => {
+  const f = await setup(t);
+  const chat = await f.create('side-chat-over-allowance');
+  const {pool, keys} = fillIdlePool(f.backend);
+  pool.isSidecarConversation = id => id === chat.id;
+  const sent = await f.send(chat.id, 'side-chat-turn', 'answer briefly');
+  assert.equal(pool.isSessionLive?.(sent.turn.session_id), true);
+  assert.equal((await f.finished(sent.turn.session_id)).status, 'succeeded');
+  assert.equal(pool.isSessionLive?.(sent.turn.session_id), false);
+  await until(async () => keys(), left => left.length === 8, 'idle allowance after the turn');
+  assert.deepEqual(keys(), Array.from({length:8}, (_, i) => 'older-' + i));
+  assert.equal(processAlive((await f.log()).find(row => row.type === 'boot')!.pid), false);
+});
+
+test('A slow idle shutdown delays neither the finished turn nor the next one', execution, async t => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; }), closing: string[] = [];
+  // Registered before the backend's own cleanup, which waits for this shutdown.
+  t.after(() => release());
+  const f = await setup(t);
+  const chat = await f.create('chat-beside-slow-shutdown');
+  const {keys} = fillIdlePool(f.backend, async key => { closing.push(key); await held; });
+  const first = await f.send(chat.id, 'beside-slow-first', 'first');
+  assert.equal((await f.finished(first.turn.session_id)).status, 'succeeded');
+  await until(async () => closing, list => list.length > 0, 'idle shutdown started');
+  const second = await f.send(chat.id, 'beside-slow-second', 'second');
+  assert.equal((await f.finished(second.turn.session_id)).status, 'succeeded');
+  assert.deepEqual(closing, ['older-0']);
+  assert.equal(keys().length, 9, 'the slow process is still shutting down');
+  release();
+  await until(async () => keys(), left => left.length === 8, 'idle allowance after the shutdown');
+  assert.ok(keys().includes(chat.id));
+  assert.equal((await f.log()).filter(row => row.type === 'boot').length, 1, 'both turns used one process');
+});
+
 test('native permissions never reinterpret a legacy read-only selection or discard the current context', execution, async t => {
  const f=await setup(t);const chat=await f.create('policy-chat');
  let current=await f.get(chat.id);

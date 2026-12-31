@@ -644,7 +644,7 @@ interface Entry {
   metadataSupported?:boolean;
   /** The worker accepts `ttl_ms`; older strict workers drop unknown fields. */
   controlTtlSupported?: boolean;
-  metadataRequests?:Map<string,{sessionId:string;nativeId:string;finish:(value:NativeMetadata|null)=>void}>;
+  metadataRequests?:Map<string,{sessionId:string;nativeId:string;finish:(value:NativeMetadata|null)=>void;done:Promise<unknown>}>;
   prewarm?: Omit<RuntimePrewarm, 'mcp'>;
   prewarmState?: string;
   nativeMcpSupported?: boolean;
@@ -829,6 +829,8 @@ export class ConversationRuntimes {
   onOwnedRuntimeStopped?: (proof: OwnedRuntimeStopProof) => boolean;
   nodeMemoryBytes?: (nodeId: string) => { total_bytes: number; available_bytes: number } | undefined;
   isSidecarConversation?: (conversationId: string) => boolean;
+  /** True while a finished turn is still being settled; its process cannot be reclaimed yet. */
+  isSessionLive?: (sessionId: string) => boolean;
   /** Lower score is evicted first on warm-pool capacity overflow; 0 is default for ordinary chats. */
   warmPoolEvictionScore?: (conversationId: string) => number;
   onDurableTurnRegistered?: (record: DurableTurnRecord, cursor: DurableCursor) => DurableCursor;
@@ -862,6 +864,8 @@ export class ConversationRuntimes {
   /** Shared capacity reservations between concurrent runtime launches and idle trimming. */
   private capacityReservations = new Set<string>();
   private trimmingEntries = new Map<Entry, Promise<void>>();
+  /** One after-turn trim per node; requests arriving meanwhile only ask it to run once more. */
+  private idleTrims = new Map<string, { again: boolean; running: Promise<void> }>();
   private failedEvictionBackoff = new WeakMap<Entry, { until: number; failures: number }>();
   private failedEvictionBaseCooldownMs = 60_000;
   private failedEvictionMaxCooldownMs = 5 * 60_000;
@@ -1823,8 +1827,11 @@ export class ConversationRuntimes {
   private effectiveResidentCount(nodeId?: string, idleOnly = false):number{
     if (idleOnly) {
       let idle=0;
+      // A turn still being settled, or having its title read, asks for its own trim.
+      // Counting it now would reclaim another chat in its place.
       for(const entry of this.entries.values())
-        if((nodeId===undefined||entry.node===nodeId)&&!entry.active&&!entry.preparing)idle++;
+        if((nodeId===undefined||entry.node===nodeId)&&!entry.active&&!entry.preparing&&!entry.metadataRequests?.size&&
+            !(entry.lastSessionId&&this.isSessionLive?.(entry.lastSessionId)))idle++;
       return idle;
     }
     if (nodeId === undefined) {
@@ -1874,16 +1881,38 @@ export class ConversationRuntimes {
     );
     this.failedEvictionBackoff.set(entry, { until: now + cooldownMs, failures });
   }
+  /** Call once a turn is fully settled: earlier, its own process still counts as busy.
+   * Never waits, so slow process shutdown cannot delay the turn that asked. */
+  requestIdleTrim(nodeId:string):void{
+    if(this.closed)return;
+    const current=this.idleTrims.get(nodeId);
+    if(current){current.again=true;return;}
+    const state={again:false,running:Promise.resolve()};
+    this.idleTrims.set(nodeId,state);
+    state.running=(async()=>{
+      do{
+        state.again=false;
+        // A finished turn's title is read from its own process, usually for about a second
+        // after the turn is settled (5s at most). The process cannot go before that answer.
+        await Promise.allSettled([...this.entries.values()].filter(entry=>entry.node===nodeId)
+          .flatMap(entry=>[...entry.metadataRequests?.values()??[]].map(request=>request.done)));
+        await this.trimIdleResidents(nodeId).catch(()=>{});
+      }while(state.again&&!this.closed);
+      this.idleTrims.delete(nodeId);
+    })();
+  }
   private async trimIdleResidents(nodeId:string){
     const capacity=this.nodeResidentCapacity(nodeId);
-    if(this.memoryBound(nodeId))return this.trimResidentCapacity(capacity,nodeId);
+    if(this.memoryBound(nodeId))return this.trimResidentCapacity(capacity,nodeId,false,true);
     // Hosts too small for the core allowance keep their own lower limit.
-    await this.trimResidentCapacity(capacity<CORE_RESIDENTS?capacity:CORE_RESIDENTS+EXTRA_IDLE_RESIDENTS,nodeId,true);
+    await this.trimResidentCapacity(capacity<CORE_RESIDENTS?capacity:CORE_RESIDENTS+EXTRA_IDLE_RESIDENTS,nodeId,true,true);
   }
   /** Retire idle runtimes with bounded parallelism (up to 3) while respecting
    * active capacity reservations so concurrent starts neither over-trim nor
-   * collide on the same idle victim. Failed retirements retain recoverable state. */
-  private async trimResidentCapacity(target:number, nodeId?:string, idleOnly=false){
+   * collide on the same idle victim. Failed retirements retain recoverable state.
+   * After a turn, the open chat and the latest one stay even when nothing else can
+   * go; a launch that needs room may still take them. */
+  private async trimResidentCapacity(target:number, nodeId?:string, idleOnly=false, afterTurn=false){
     const reason=idleOnly||nodeId===undefined?'capacity':'node_memory';
     const TRIM_CONCURRENCY=3;
     const attempted=new WeakSet<Entry>();
@@ -1908,6 +1937,7 @@ export class ConversationRuntimes {
       const batch:Entry[]=[];
       const core=new Set([...new Set([...this.entries.values()].map(entry=>entry.node))]
         .filter(node=>nodeId===undefined||node===nodeId).flatMap(node=>[...this.coreKeys(node)]));
+      const kept=new Set(afterTurn&&nodeId!==undefined?[...this.coreKeys(nodeId)].slice(0,2):[]);
       const candidates=[...this.entries.values()]
         .filter(entry=>nodeId===undefined||entry.node===nodeId)
         .map(entry=>({entry,score:this.evictionScore(entry.key),keep:this.retention(entry,now)}))
@@ -1916,7 +1946,7 @@ export class ConversationRuntimes {
         .map(item=>item.entry);
       for(const entry of candidates){
         if(batch.length>=Math.min(remainingExcess,TRIM_CONCURRENCY))break;
-        if(attempted.has(entry)||this.trimmingEntries.has(entry)||this.isEvictionBackedOff(entry,now)||
+        if(kept.has(entry.key)||attempted.has(entry)||this.trimmingEntries.has(entry)||this.isEvictionBackedOff(entry,now)||
             this.freshPreparations.get(entry.key)?.claimed ||
             entry.active||entry.preparing||entry.closing||entry.mcpMaintenance||
             entry.idleRetirement||this.admissions.has(entry.key)||this.capacityReservations.has(entry.key))continue;
@@ -2602,7 +2632,7 @@ export class ConversationRuntimes {
     };
     const cancel = () => finish(null);
     const timer = setTimeout(cancel, 5000);
-    (entry.metadataRequests ??= new Map()).set(id, { sessionId, nativeId, finish });
+    (entry.metadataRequests ??= new Map()).set(id, { sessionId, nativeId, finish, done: result });
     signal.addEventListener('abort', cancel, { once: true });
     if (signal.aborted) cancel();
     const sequence = entry.controlSequence = (entry.controlSequence ?? 0) + 1;
@@ -3571,7 +3601,6 @@ export class ConversationRuntimes {
         transport.remove(args.id + '.mcp.json'),
         transport.remove('runtime-command-' + current.lease + '.json'),
       ]);
-      await this.trimIdleResidents(args.node_id);
     }
   }
 
@@ -5040,6 +5069,11 @@ export class ConversationRuntimes {
     this.bundleCleanupAborts.clear();
     this.bundleInventoryCache.clear();
     for (const item of this.freshPreparations.values()) { clearTimeout(item.timer); item.abort.abort(); }
+    // An after-turn trim no longer waits for titles, but a retirement it already asked of
+    // a remote owner must finish before that node's control client goes away.
+    for (const entry of this.entries.values())
+      for (const request of entry.metadataRequests?.values() ?? []) request.finish(null);
+    await Promise.allSettled([...this.idleTrims.values()].map(trim => trim.running));
     await Promise.allSettled([...this.freshPreparations.keys()].map(key => {
       const entry = this.entries.get(key);
       return entry ? this.drop(entry) : Promise.resolve();

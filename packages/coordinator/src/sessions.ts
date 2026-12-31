@@ -497,6 +497,7 @@ export class Sessions {
     this.db = db;
     this.nodes = nodes;
     this.conversationRuntimes = new ConversationRuntimes(nodes);
+    this.conversationRuntimes.isSessionLive = (id) => this.live.has(id);
     this.conversationRuntimes.collectOutput = (id, bytes, consume) => this.collectOutput(id, bytes, consume);
     this.conversationRuntimes.onDashboard = (id, value) => {
       if (this.localOutput) this.commitOutput(this.localOutput);
@@ -3329,6 +3330,7 @@ export class Sessions {
         }
       } finally {
         resolve();
+        this.conversationRuntimes.requestIdleTrim?.(args.node_id);
       }
     });
     return this.get(args.id);

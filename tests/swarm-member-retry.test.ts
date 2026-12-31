@@ -38,6 +38,7 @@ function createSwarmRetryHarness() {
     string,
     {
       id: string;
+      node_id: string;
       status: string;
       native_session_id?: string | null;
       result?: Record<string, unknown> | null;
@@ -100,7 +101,7 @@ function createSwarmRetryHarness() {
         });
         liveSessions.set(id, { done });
         doneResolvers.set(id, resolveDone);
-        sessionRecords.set(id, { id, status: 'running', native_session_id: null, result: null });
+        sessionRecords.set(id, { id, node_id: 'local', status: 'running', native_session_id: null, result: null });
         return { id } as never;
       },
       cancel: () => ({ id: 'cancelled', status: 'cancelled' }) as never,
@@ -169,7 +170,7 @@ function createSwarmRetryHarness() {
       result?: Record<string, unknown> | null;
     },
   ) => {
-    sessionRecords.set(sessionId, { id: sessionId, ...finalState });
+    sessionRecords.set(sessionId, { id: sessionId, node_id: 'local', ...finalState });
     const resolve = doneResolvers.get(sessionId);
     assert.ok(resolve, `Expected live session resolver for ${sessionId}`);
     liveSessions.delete(sessionId);
@@ -635,6 +636,58 @@ test('async NATIVE_SESSION_MISMATCH triggers ONE self_handoff cold-start fallbac
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(h.store.getMember(swarmId, 'worker-evidenced').member_state, 'failed');
   assert.equal(h.sessionsForMember('worker-evidenced').length, 2);
+});
+
+test('idle processes are reclaimed only after the member turn is settled, on success and on a settlement error', async (t) => {
+  const h = createSwarmRetryHarness();
+  t.after(async () => {
+    await h.service.close();
+    h.db.close();
+  });
+  const snap = (await h.service.ownerInvoke('swarm.start', {
+    project_id: 'proj_retry',
+    host_conversation_id: 'conv_idle_trim',
+    title: 'Idle Trim',
+    goal: 'Reclaim idle members after settlement',
+    prompt: 'Coordinate',
+    permission_ceiling: 'workspace_full',
+    write_ceiling_confirmed: true,
+    idempotency_key: 'start_idle_trim_1',
+  })) as { swarm: { id: string } };
+  const swarmId = snap.swarm.id;
+  await h.waitFor(() => h.sessionsForMember(SWARM_COORDINATOR_NAME).length === 1, 'coordinator turn 1');
+  const coordGrant = h.grants[0]!;
+  for (const name of ['worker-ok', 'worker-error'])
+    await h.service.invoke(coordGrant, 'swarm_spawn', {
+      idempotency_key: 'spawn_' + name,
+      name,
+      brief: 'Do the work',
+      permission: 'workspace_full',
+      workspace: 'inherit',
+    });
+  await h.waitFor(
+    () => ['worker-ok', 'worker-error'].every((name) => h.sessionsForMember(name).length === 1),
+    'both workers dispatched',
+  );
+
+  let watched = 'worker-ok';
+  const requests: Array<{ node: string; member: string; active: string | null }> = [];
+  h.service.ports.sessions.conversationRuntimes = {
+    interjectionCapabilityForSession: () => ({ supported: false, reason: 'none' }),
+    interjectForSession: async () => ({ status: 'rejected', delivery: 'none', reason: 'none' }),
+    requestIdleTrim: (node: string) => {
+      requests.push({ node, member: watched, active: h.store.getMember(swarmId, watched).active_session_id });
+    },
+  } as never;
+  await h.finishRealSession(String(h.sessionsForMember('worker-ok')[0]!.id), { status: 'succeeded', native_session_id: 'native_ok' });
+  assert.deepEqual(requests, [{ node: 'local', member: 'worker-ok', active: null }]);
+
+  watched = 'worker-error';
+  t.mock.method(h.service as never, 'getWorkspaceSnapshot' as never, (async () => {
+    throw new Error('Synthetic snapshot failure');
+  }) as never);
+  await h.finishRealSession(String(h.sessionsForMember('worker-error')[0]!.id), { status: 'succeeded', native_session_id: 'native_error' });
+  assert.deepEqual(requests.slice(1), [{ node: 'local', member: 'worker-error', active: null }]);
 });
 
 test('transient BUSY error re-queues coordinator with backoff instead of immediately failing', async (t) => {

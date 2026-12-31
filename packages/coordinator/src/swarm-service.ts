@@ -253,7 +253,10 @@ export interface SwarmServicePorts {
       'interjectionCapabilityForSession' | 'interjectForSession'
     > &
       Partial<
-        Pick<Sessions['conversationRuntimes'], 'localProcessAliveForSession' | 'closeConversation'>
+        Pick<
+          Sessions['conversationRuntimes'],
+          'localProcessAliveForSession' | 'closeConversation' | 'requestIdleTrim'
+        >
       >;
   };
   issueGrant: (input: {
@@ -6693,8 +6696,22 @@ export class SwarmService {
           outcome: 'unknown',
           error: publicError(error),
         });
+      } finally {
+        this.trimIdleRuntimesAfter(sessionId);
       }
     });
+  }
+
+  /** A member's process is only reclaimable once its turn is settled here, which is
+   * later than the session's own end-of-turn trim. */
+  private trimIdleRuntimesAfter(sessionId: string): void {
+    if (this.closed) return;
+    try {
+      const nodeId = this.ports.sessions.get(sessionId).node_id;
+      if (nodeId) this.ports.sessions.conversationRuntimes?.requestIdleTrim?.(nodeId);
+    } catch {
+      /* Reclaiming idle processes must not affect the settled turn. */
+    }
   }
 
   private readSessionAssistantOutput(
