@@ -189,9 +189,8 @@ const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'target', 
   '__pycache__', 'venv', 'bower_components']);
 const INDEX_LIMIT = 50_000;
 const INDEX_MAX_ROOTS = 32;
-// Keep four full-sized projects, or more smaller ones, without reducing the
-// number of files searchable in any individual project.
-const INDEX_MAX_CACHED_PATHS = 4 * INDEX_LIMIT;
+// Idle target. Fresh indexes can exceed it up to the existing 32-root cap.
+const INDEX_TARGET_PATHS = 4 * INDEX_LIMIT;
 const DEFAULT_LOCATE_LIMIT = 10;
 
 export const PROJECT_INDEX_TTL_MS = 30_000;
@@ -210,6 +209,7 @@ export type LocateProjectFilesResult = {
 };
 
 const indexes = new Map<string, CachedProjectIndex>();
+let trimTimer: ReturnType<typeof setTimeout> | undefined;
 
 function clearIndexEntry(entry: CachedProjectIndex | undefined) {
   if (!entry) return;
@@ -230,23 +230,38 @@ function touchIndexEntry(root: string, entry: CachedProjectIndex) {
   }
 }
 
-// Recount the small root map only when publishing a scan. This also accounts
-// for invalidations and replaced snapshots without tracking a second counter.
-function trimIndexPaths() {
+// Recount the small root map on publication or deferred trim. Keep the same
+// inclusive freshness window as getProjectIndex to avoid evicting a hot set.
+function trimIndexPaths(now: number) {
   let paths = 0;
+  let delay = PROJECT_INDEX_TTL_MS + 1;
   for (const entry of indexes.values()) paths += entry.settled?.index.pathCount ?? 0;
   for (const [root, entry] of indexes) {
-    if (paths <= INDEX_MAX_CACHED_PATHS) break;
+    if (paths <= INDEX_TARGET_PATHS) break;
     // Keep stale hits available while a shared refresh is in progress.
     if (entry.inFlight || !entry.settled?.index.pathCount) continue;
+    const age = now - entry.settled.completedAt;
+    if (age <= PROJECT_INDEX_TTL_MS) {
+      delay = Math.min(delay, PROJECT_INDEX_TTL_MS + 1 - age);
+      continue;
+    }
     paths -= entry.settled.index.pathCount;
     clearIndexEntry(entry);
     indexes.delete(root);
+  }
+  if (paths > INDEX_TARGET_PATHS && !trimTimer) {
+    trimTimer = setTimeout(() => {
+      trimTimer = undefined;
+      trimIndexPaths(Date.now());
+    }, delay);
+    trimTimer.unref();
   }
 }
 
 export function invalidateProjectIndex(root?: string) {
   if (root === undefined) {
+    clearTimeout(trimTimer);
+    trimTimer = undefined;
     for (const entry of indexes.values()) {
       clearIndexEntry(entry);
     }
@@ -311,7 +326,7 @@ function startIndexScan(
       if (entry.inFlight === scan && indexes.get(root) === entry) {
         entry.settled = { index, completedAt: now() };
         entry.inFlight = null;
-        trimIndexPaths();
+        trimIndexPaths(entry.settled.completedAt);
       }
       return index;
     },
