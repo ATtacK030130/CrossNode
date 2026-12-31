@@ -13,6 +13,7 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
 let activeSessionId = 'grok-sess-live-1';
 let currentModelId = 'grok-4.7';
 let currentEffort = 'medium';
+let currentFast = process.argv.includes('--fixture-fast-on') ? 'true' : 'false';
 const buildConfigOptions = () => [
   {
     id: 'model',
@@ -32,6 +33,14 @@ const buildConfigOptions = () => [
       { value: 'high', name: 'High' },
     ],
   },
+  // As on grok 2.0.25: only models with Fast carry the option.
+  ...(process.argv.includes('--fixture-fast') && currentModelId !== 'composer-2.5' ? [{
+    id: 'fast',
+    name: 'Speed',
+    type: 'select',
+    currentValue: currentFast,
+    options: [{ value: 'false', name: 'Standard' }, { value: 'true', name: 'Fast' }],
+  }] : []),
 ].map(option => process.argv.includes('--fixture-groups')
   ? { ...option, options: [{ group: 'family', name: 'Family', options: option.options }] }
   : option);
@@ -158,7 +167,14 @@ rl.on('line', async (line) => {
       send({jsonrpc:'2.0',id,error:{code:-32602,message:'model not available'}});
       return;
     }
-    if (params.configId === 'model') currentModelId = params.value;
+    if (params.configId === 'fast') {
+      if (process.argv.includes('--fixture-fast-denied')) {
+        send({jsonrpc:'2.0',id,error:{code:-32602,message:'speed not available'}});
+        return;
+      }
+      currentFast = params.value;
+    }
+    if (params.configId === 'model') { currentModelId = params.value; currentFast = 'false'; }
     if (params.configId === 'reasoning_effort') currentEffort = params.value;
     send({
       jsonrpc: '2.0',
@@ -409,6 +425,64 @@ for (const allowCustom of [true, false]) test('Grok grouped choices and custom m
       assert.equal(runtime.sessionId, 'grok-sess-live-1');
     } finally {
       await runtime.close();
+    }
+  });
+});
+
+test('Grok Fast is stated on every turn, survives model changes, and never blocks a model without it', async () => {
+  await withFakeGrokScript(async (scriptPath, cwd) => {
+    const start = (...flags: string[]) => createGrokRuntime({
+      executable: process.execPath, cwd, executableArgs: [scriptPath, '--fixture-fast', ...flags],
+      nativeConfig: { kind: 'grok', grok_home: path.join(cwd, 'grok-home') },
+    });
+    type Runtime = Awaited<ReturnType<typeof start>>;
+    const signal = new AbortController().signal;
+    const speed = (runtime: Runtime) => (runtime.nativeSession.configOptions as Array<{ id: string; currentValue: string }>)
+      .find(row => row.id === 'fast')?.currentValue;
+    const turn = (runtime: Runtime, fast_mode?: boolean) => runtime.prompt({
+      prompt: 'hello', signal, emit: () => {},
+      nativeControls: { provider: 'grok', permission_mode: 'default', ...(fast_mode === undefined ? {} : { fast_mode }) },
+    });
+
+    const runtime = await start();
+    try {
+      assert.equal((await turn(runtime, true)).status, 'completed');
+      assert.equal(speed(runtime), 'true');
+      await runtime.control({ action: 'compact', instructions: 'WITH_NATIVE_COMPACT', signal, emit: () => {} });
+      assert.equal(speed(runtime), 'true', 'compaction leaves the speed alone');
+
+      assert.equal(await runtime.configureTurn({ model: 'composer-2.5' }, signal), true);
+      assert.equal((await turn(runtime, true)).status, 'completed', 'a model without Fast still answers');
+      assert.equal(speed(runtime), undefined);
+
+      assert.equal(await runtime.configureTurn({ model: 'grok-4.7' }, signal), true);
+      assert.equal(speed(runtime), 'false', 'Grok itself drops Fast on a model change');
+      await turn(runtime, true);
+      assert.equal(speed(runtime), 'true');
+      await turn(runtime);
+      assert.equal(speed(runtime), 'false', 'an unset choice is Standard, as the switch shows');
+    } finally {
+      await runtime.close();
+    }
+
+    const refusedUpgrade = await start('--fixture-fast-denied');
+    try {
+      assert.equal((await turn(refusedUpgrade, true)).status, 'completed', 'a refused upgrade answers at Standard');
+      assert.equal(speed(refusedUpgrade), 'false');
+    } finally {
+      await refusedUpgrade.close();
+    }
+
+    const refusedDowngrade = await start('--fixture-fast-denied', '--fixture-fast-on');
+    try {
+      let submitted = false;
+      await assert.rejects(refusedDowngrade.prompt({
+        prompt: 'hello', signal, emit: () => {}, onSubmissionStarted: () => { submitted = true; },
+        nativeControls: { provider: 'grok', permission_mode: 'default', fast_mode: false },
+      }));
+      assert.equal(submitted, false, 'the costlier tier is never used against the choice');
+    } finally {
+      await refusedDowngrade.close();
     }
   });
 });

@@ -160,7 +160,7 @@ export function ModelMenu({
   webSearch?: 'disabled' | 'cached' | 'live' | null;
   onChangeWebSearch?: (mode: 'disabled' | 'cached' | 'live' | null) => void;
   claudeModes?: ClaudeModeCapabilities;
-  /** The conversation's saved native controls (Claude modes, or Codex Fast mode). */
+  /** The conversation's saved native controls (Claude modes, or Codex and Grok Fast mode). */
   claudeNativeControls?: NativeControls;
   onChangeClaudeModes?: (patch: {
     fast_mode?: boolean | null;
@@ -168,7 +168,7 @@ export function ModelMenu({
     output_style?: string | null;
     advisor_model?: string | null;
   }) => void;
-  /** Codex session modes; Fast shows in the effort control only when the Host supports it. */
+  /** Codex or Grok session modes; Fast shows in the effort control only when the Host supports it. */
   codexModes?: CodexModeCapabilities;
   onChangeCodexModes?: (patch: { fast_mode?: boolean | null }) => void;
   disabled?: boolean;
@@ -231,8 +231,12 @@ export function ModelMenu({
   const isClaude = profile.provider === 'claude';
   const isCodex = profile.provider === 'codex';
   const isAntigravity = profile.provider === 'antigravity';
+  // Grok offers Fast per model and plan, so its switch appears only where the catalog lists it
+  // (or while a saved choice still needs a way to be turned off).
   const codexFast =
-    profile.provider === 'codex' && codexModes?.fast_mode.supported === true && !!onChangeCodexModes;
+    (isCodex || (profile.provider === 'grok' &&
+      (current?.supports_fast_mode === true || nativeControls?.fast_mode === true))) &&
+    codexModes?.fast_mode.supported === true && !!onChangeCodexModes;
   // The member's own choice: its provider's effort panel, or the plain slider.
   const advancedEffort = useAdvancedEffort(profile.id);
   const profileSubagentPolicy: 'off' | 'balanced' | 'aggressive' =

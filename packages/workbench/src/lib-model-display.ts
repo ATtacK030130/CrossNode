@@ -15,8 +15,10 @@ export function selectedCatalogModel(
   );
 }
 
+/** Fast mode for the providers whose catalog says which models have it: Codex and Grok. */
 export function codexFastChoice(model: CatalogModel | undefined, controls: NativeControls | undefined, configured?: boolean) {
-  const saved = !controls?.provider || controls.provider === 'codex' ? controls?.fast_mode : undefined;
+  const saved = !controls?.provider || controls.provider === 'codex' || controls.provider === 'grok'
+    ? controls?.fast_mode : undefined;
   const supported = model?.supports_fast_mode;
   return {
     selected: saved ?? (supported === true && configured === true),

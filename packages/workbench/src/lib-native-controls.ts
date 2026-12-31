@@ -24,7 +24,7 @@ export type ClaudeModeCapabilities = {
   output_styles: string[];
   advisor_models: string[];
 };
-/** Codex session modes; the runtime resolves Fast to the selected CLI's native service tier. */
+/** Codex and Grok session modes; the runtime resolves Fast to the CLI's own speed setting. */
 export type CodexModeCapabilities = {
   fast_mode: { supported: boolean };
 };
@@ -46,6 +46,7 @@ export type NativeControlCapabilities = {
   permissions: NativePermissionOption[];
   claude_modes?: ClaudeModeCapabilities;
   codex_modes?: CodexModeCapabilities;
+  grok_modes?: CodexModeCapabilities;
   slash_commands?: NativeSlashCommandCapability[];
   functions: {
     plan: { supported: boolean; implementation: 'native' | 'crossnode' };
@@ -64,15 +65,15 @@ function claudeModeFields(controls: NativeControls | undefined): Pick<NativeCont
   };
 }
 
-function codexModeFields(controls: NativeControls | undefined): Pick<NativeControls, 'fast_mode'> {
-  if (!controls || (controls.provider && controls.provider !== 'codex')) return {};
+function fastModeField(provider: 'codex' | 'grok', controls: NativeControls | undefined): Pick<NativeControls, 'fast_mode'> {
+  if (!controls || (controls.provider && controls.provider !== provider)) return {};
   return controls.fast_mode !== undefined ? { fast_mode: controls.fast_mode } : {};
 }
 
 /** Session modes that survive a permission change, scoped to the option's own provider. */
 function preservedModeFields(provider: NativeControls['provider'], previous: NativeControls | undefined): Partial<NativeControls> {
   if (provider === 'claude') return claudeModeFields(previous);
-  if (provider === 'codex') return codexModeFields(previous);
+  if (provider === 'codex' || provider === 'grok') return fastModeField(provider, previous);
   return {};
 }
 
@@ -114,7 +115,7 @@ export function nativePermissionPatch(option:NativePermissionOption, previous:{
   authorization?:{permission_mode?:NativePermissionOption['legacy_mode'];full_access_confirmed?:boolean};
 }={}) {
   if(option.controls.provider==='codex'&&option.controls.codex_permissions)return {
-    native_controls:{...option.controls,...codexModeFields(previous.native_controls)} as NativeControls,work_mode:previous.work_mode??'default' as const,
+    native_controls:{...option.controls,...fastModeField('codex',previous.native_controls)} as NativeControls,work_mode:previous.work_mode??'default' as const,
     authorization:{} as {permission_mode?:NativePermissionOption['legacy_mode'];full_access_confirmed?:boolean},
   };
   const planning=option.controls.permission_mode==='plan';
@@ -199,6 +200,20 @@ export function codexFastModePatch(
   }
   if (fastMode !== null) next.fast_mode = fastMode;
   return next;
+}
+
+/** Toggles Grok Fast mode (`null` clears it) and keeps the conversation's permission mode. */
+export function grokFastModePatch(
+  previous: NativeControls | undefined,
+  fastMode: boolean | null,
+  legacyMode: NativePermissionOption['legacy_mode'] = 'ask',
+): NativeControls {
+  const own = previous && (!previous.provider || previous.provider === 'grok') ? previous : undefined;
+  return {
+    provider: 'grok',
+    permission_mode: own?.permission_mode ?? (legacyMode === 'ask' ? 'default' : legacyMode),
+    ...(fastMode !== null ? { fast_mode: fastMode } : {}),
+  };
 }
 
 export type AntigravityCatalogChoice = {

@@ -3,6 +3,7 @@ import type { PermissionMode } from '../ui-permissions.tsx';
 import {
   claudeModesPatch,
   codexFastModePatch,
+  grokFastModePatch,
   nativePermissionPatch,
   type NativePermissionOption,
 } from '../lib-native-controls.ts';
@@ -18,7 +19,7 @@ export type ClaudeModesPatch = {
   advisor_model?: string | null;
 };
 
-/** Codex session modes; only Fast (App Server `serviceTier`) today. `null` clears the choice. */
+/** Codex and Grok session modes; only Fast (Codex `serviceTier`, Grok `fast`) today. `null` clears the choice. */
 export type CodexModesPatch = {
   fast_mode?: boolean | null;
 };
@@ -89,7 +90,7 @@ export function enqueueQuickEntry(queue: QuickEntry[], next: QuickEntry): QuickE
 function codexFastOverride(c: Conversation, patch: QuickPatch) {
   const requested = patch.codexModes?.fast_mode;
   const profile = c.agent_profile;
-  if (profile?.provider !== 'codex' || (!patch.runtime && requested !== true)) return requested;
+  if ((profile?.provider !== 'codex' && profile?.provider !== 'grok') || (!patch.runtime && requested !== true)) return requested;
   const key = modelCatalogKey(modelCatalogLookupProfile(profile));
   const catalog = sharedModelCatalogCache.peek(key)?.value as Data<'agent_profiles.models'> | undefined;
   const previousId = c.runtime_options.model ?? profile.model ?? catalog?.current_model;
@@ -190,7 +191,7 @@ export function buildConversationUpdateParams(
   } else if (fastMode !== undefined) {
     settings = {
       ...c.settings,
-      native_controls: codexFastModePatch(
+      native_controls: (c.agent_profile?.provider === 'grok' ? grokFastModePatch : codexFastModePatch)(
         c.settings.native_controls,
         fastMode,
         c.settings.authorization.permission_mode,

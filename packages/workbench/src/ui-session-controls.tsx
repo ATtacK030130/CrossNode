@@ -192,7 +192,9 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
     return !!result;
   };
   const isAntigravity = c.agent_profile?.provider === 'antigravity';
-  const codexFast = c.agent_profile?.provider === 'codex' && nativeCapabilities?.codex_modes?.fast_mode.supported === true;
+  const isGrok = c.agent_profile?.provider === 'grok';
+  const codexFast = (c.agent_profile?.provider === 'codex' && nativeCapabilities?.codex_modes?.fast_mode.supported === true) ||
+    (isGrok && nativeCapabilities?.grok_modes?.fast_mode.supported === true);
   const catalogKey = (isAntigravity || codexFast) && c.agent_profile
     ? modelCatalogKey(modelCatalogLookupProfile(c.agent_profile))
     : null;
@@ -284,7 +286,7 @@ export function ConversationControls({ conversation: c, nativeCapabilities, acti
 
   const codexModeCommands: SlashCommand[] = codexFast ? [{
     name: 'fast',
-    description: codexChoice.unavailableReason ?? (codexChoice.selected ? tr("切换快速模式（当前已开启）", "Toggle fast mode (currently on)") : tr("开启或关闭 Codex 快速模式", "Toggle Codex fast mode")),
+    description: codexChoice.unavailableReason ?? (codexChoice.selected ? tr("切换快速模式（当前已开启）", "Toggle fast mode (currently on)") : isGrok ? tr("开启或关闭 Grok 快速模式", "Toggle Grok fast mode") : tr("开启或关闭 Codex 快速模式", "Toggle Codex fast mode")),
     argumentHint: '[on|off|default]',
     disabled: busy || blocked || active || continuing,
     acceptsArgument: true,

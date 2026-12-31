@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { agentProfileSchema } from '../packages/agent-host/src/profile.ts';
-import { nativeControlsSchema } from '../packages/agent-host/src/native-controls.ts';
+import { agentControlCapabilities, nativeControlsSchema, resolveNativeControls } from '../packages/agent-host/src/native-controls.ts';
 import {
   classifyGrokRpcError,
   classifyGrokText,
@@ -86,6 +86,33 @@ test('Grok profile, native controls, swarm, extensions, and capabilities contrac
     resolveRemoteProviderExecutable('grok', { remote_grok: '/opt/grok/bin/grok' }),
     '/opt/grok/bin/grok',
   );
+});
+
+test('Grok accepts Fast mode while providers without it still refuse it', () => {
+  const controls = { provider: 'grok' as const, permission_mode: 'auto', fast_mode: true };
+  assert.deepEqual(resolveNativeControls('grok', controls), controls);
+  const caps = agentControlCapabilities('grok');
+  assert.equal('grok_modes' in caps && caps.grok_modes?.fast_mode.supported, true);
+  for (const provider of ['minimax', 'zcode', 'pi', 'antigravity'] as const) {
+    assert.equal(nativeControlsSchema.safeParse({ provider, permission_mode: 'default', fast_mode: true }).success, false);
+    assert.throws(() => resolveNativeControls(provider, { permission_mode: 'default', fast_mode: true }), /Fast mode belongs to/);
+    assert.equal('grok_modes' in agentControlCapabilities(provider), false);
+  }
+});
+
+test('Grok catalog reads Fast support per model and leaves it unknown when the CLI lists no settings', () => {
+  const fast = { id: 'fast', name: 'Speed', kind: 'boolean', values: [{ value: 'false' }, { value: 'true' }], currentValue: 'false' };
+  const listing = {
+    currentModelId: 'grok-4.7',
+    availableModels: [
+      { modelId: 'grok-4.7', _meta: { modelOptions: [fast] } },
+      { modelId: 'claude-opus-5-6', _meta: { totalContextTokens: 300000 } },
+      { modelId: 'other', _meta: { modelOptions: [{ id: 'verbosity', values: [{ value: 'true' }] }] } },
+    ],
+  };
+  assert.deepEqual(grokModels([], listing).models.map(m => m.supports_fast_mode), [true, false, false]);
+  const older = grokModels([], { availableModels: [{ modelId: 'grok-4.7' }, { modelId: 'composer-2.5', _meta: {} }] });
+  assert.deepEqual(older.models.map(m => m.supports_fast_mode), [undefined, undefined]);
 });
 
 test('Grok diagnostics classify rate limits, auth, network, and config errors', () => {

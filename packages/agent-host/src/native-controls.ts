@@ -36,6 +36,9 @@ const claudeWorkflowSlashCommands: NativeSlashCommandCapability[] = [
   { name: 'loop', aliases: ['proactive'], description: 'Run a prompt or slash command on a recurring interval', argument_hint: '[interval] [prompt]', accepts_argument: true, requires_argument: true },
 ];
 
+const supportsFastMode = (provider: string) => provider === 'claude' || provider === 'codex' || provider === 'grok';
+const FAST_MODE_PROVIDER_ERROR = 'Fast mode belongs to Claude Code, Codex or Grok.';
+
 export const nativeControlsSchema = z.object({
   provider: z.enum(['claude', 'codex', 'dsh', 'antigravity', 'minimax', 'zcode', 'grok', 'pi']).optional(),
   permission_mode: z.string().min(1).max(80).optional(),
@@ -47,8 +50,8 @@ export const nativeControlsSchema = z.object({
   output_style: claudeOutputStyleSchema.optional(),
   advisor_model: claudeAdvisorModelSchema.optional(),
 }).strict().superRefine((value,ctx)=>{
-  if(value.fast_mode!==undefined&&value.provider&&value.provider!=='claude'&&value.provider!=='codex'){
-    ctx.addIssue({code:'custom',path:['provider'],message:'Fast mode belongs to Claude Code or Codex.'});
+  if(value.fast_mode!==undefined&&value.provider&&!supportsFastMode(value.provider)){
+    ctx.addIssue({code:'custom',path:['provider'],message:FAST_MODE_PROVIDER_ERROR});
   }
   if(value.ultracode!==undefined&&value.provider&&value.provider!=='claude'){
     ctx.addIssue({code:'custom',path:['provider'],message:'Ultracode belongs to Claude Code.'});
@@ -91,8 +94,8 @@ export function defaultNativeControls(provider: NativeProvider, mode: Permission
 export function resolveNativeControls(provider: NativeProvider, value: NativeControls | undefined, legacy: PermissionMode = 'ask'): NativeControls {
   const controls = nativeControlsSchema.parse(value ?? defaultNativeControls(provider, legacy));
   if (controls.provider && controls.provider !== provider) fail('INVALID_CONFIG', 'Native settings belong to a different Agent.');
-  if (provider !== 'claude' && provider !== 'codex' && controls.fast_mode !== undefined)
-    fail('INVALID_CONFIG', 'Fast mode belongs to Claude Code or Codex.');
+  if (!supportsFastMode(provider) && controls.fast_mode !== undefined)
+    fail('INVALID_CONFIG', FAST_MODE_PROVIDER_ERROR);
   if (provider !== 'claude' && controls.ultracode !== undefined)
     fail('INVALID_CONFIG', 'Ultracode belongs to Claude Code.');
   if (provider !== 'claude' && (controls.output_style !== undefined || controls.advisor_model !== undefined))
@@ -304,6 +307,8 @@ export function agentControlCapabilities(
       availability: 'validated_when_applied',
       claude_modes: undefined as { fast_mode: { supported: boolean }; output_styles: string[]; advisor_models: string[] } | undefined,
       codex_modes: undefined as { fast_mode: { supported: boolean } } | undefined,
+      // This Host can carry the choice; each model's own support comes from the model catalog.
+      ...(provider === 'grok' ? { grok_modes: { fast_mode: { supported: true } } } : {}),
       slash_commands: undefined as NativeSlashCommandCapability[] | undefined,
       functions: {
         plan: { supported: true, implementation: 'native' as const },

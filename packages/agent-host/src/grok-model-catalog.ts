@@ -125,6 +125,19 @@ function parseEffortOptions(configOptions: unknown): {
   return { efforts: [], current: null };
 }
 
+/** Each listed model names its own settings in `_meta.modelOptions` (verified on grok 2.0.25). */
+function listedFastSupport(item: unknown): boolean | undefined {
+  const options = record(item) && record(item._meta) ? item._meta.modelOptions : undefined;
+  if (!Array.isArray(options)) return undefined;
+  return options.some(
+    (option) =>
+      record(option) &&
+      option.id === 'fast' &&
+      Array.isArray(option.values) &&
+      option.values.some((choice) => record(choice) && choice.value === 'true'),
+  );
+}
+
 export function grokModels(
   configOptions: unknown,
   availableModelsInput?: unknown,
@@ -136,7 +149,7 @@ export function grokModels(
   const models: CatalogModel[] = [];
   const seen = new Set<string>();
   let invalidId = false;
-  const addModel = (value: unknown, item: ObjectValue) => {
+  const addModel = (value: unknown, item: ObjectValue, supportsFast?: boolean) => {
     const id = modelId(value);
     if (!id) {
       invalidId = true;
@@ -153,6 +166,7 @@ export function grokModels(
       is_default: false,
       provider: 'grok',
       ...(description ? { description } : {}),
+      ...(supportsFast !== undefined ? { supports_fast_mode: supportsFast } : {}),
     });
   };
 
@@ -165,8 +179,11 @@ export function grokModels(
   if (modelSource) {
     currentModel = modelId(modelSource.currentModelId) ?? null;
     const list = Array.isArray(modelSource.availableModels) ? modelSource.availableModels : [];
+    // Models without settings omit the field, so its absence means "no" only when a sibling has it.
+    const listsOptions = list.some((item) => listedFastSupport(item) !== undefined);
     for (const item of list) {
-      if (record(item)) addModel(item.modelId ?? item.id, item);
+      if (record(item))
+        addModel(item.modelId ?? item.id, item, listedFastSupport(item) ?? (listsOptions ? false : undefined));
     }
   }
 

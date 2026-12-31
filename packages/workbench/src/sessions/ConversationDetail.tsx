@@ -6009,7 +6009,7 @@ export function ConversationDetail({
                         claudeModes={nativeControls.data?.claude_modes}
                         claudeNativeControls={c.settings.native_controls}
                         onChangeClaudeModes={(claudeModes) => saveQuick('claude_modes', { claudeModes })}
-                        codexModes={nativeControls.data?.codex_modes}
+                        codexModes={nativeControls.data?.codex_modes ?? nativeControls.data?.grok_modes}
                         onChangeCodexModes={(codexModes) => saveQuick('codex_modes', { codexModes })}
                         disabled={unavailable || active}
                         busy={quick.busy === 'model' || quick.busy === 'claude_modes' || quick.busy === 'codex_modes'}

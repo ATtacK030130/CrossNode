@@ -69,7 +69,7 @@ async function fixture(t: TestContext, initial = directory(), { provider = 'clau
           model={selected.model} effort={selected.effort} modelProvider={selected.provider}
           disabled={running} running={running}
           claudeNativeControls={{provider:profile.provider,fast_mode:fast}}
-          {...(modeCapability ? (profile.provider==='codex'
+          {...(modeCapability ? (profile.provider!=='claude'
             ? {codexModes:{fast_mode:{supported:true}},onChangeCodexModes:codexModes=>{
                 saveFast(buildConversationUpdateParams(chat,{codexModes}).settings.native_controls)}}
             : {claudeModes:{output_styles:['default'],advisor_models:[]},onChangeClaudeModes:saveFast}) : {})}
@@ -327,6 +327,30 @@ test('Codex keeps an unverified model off the fast tier and lets an old Fast set
   await chip.click();
   assert.equal(await fast.isDisabled(), true);
   assert.match(await fast.textContent() ?? '', /support is unknown/);
+});
+
+test('Grok shows Fast only on models that list it and turns it off when switching to one that does not', { timeout: 30000 }, async t => {
+  const catalog = directory(['Alpha', 'Beta']);
+  catalog.provider = 'grok';
+  catalog.models.forEach((model, i) => { model.supports_fast_mode = i === 0; });
+  const f = await fixture(t, catalog, { provider: 'grok', styled: true, fastMode: true }); if (!f) return;
+  await f.page.goto(f.url);
+  const modelButton = f.page.getByRole('button', { name: 'Model: Alpha' });
+  const chip = f.page.getByRole('button', { name: /^Effort: / });
+  const fast = f.page.getByRole('switch', { name: /Fast mode/ });
+  await modelButton.waitFor();
+  await chip.click();
+  assert.equal(await fast.getAttribute('aria-checked'), 'false', 'Fast starts off');
+  await fast.click();
+  assert.equal(await fast.getAttribute('aria-checked'), 'true');
+  await f.page.keyboard.press('Escape');
+  await modelButton.click();
+  await f.page.getByRole('menuitemradio', { name: /^Beta/ }).click();
+  await f.page.getByTestId('selection').filter({ hasText: '"model":"beta"' }).waitFor();
+  assert.deepEqual(await f.page.evaluate(() => (window as any).modelFastChanges), [{ model: 'beta', fast_mode: false }]);
+  await chip.click();
+  await f.page.getByRole('button', { name: 'High', exact: true }).waitFor();
+  assert.equal(await fast.count(), 0, 'a model without Fast has no switch');
 });
 
 test('Codex /fast collects a missing catalog once and honors on, off and default without a model picker', { timeout: 30000 }, async t => {

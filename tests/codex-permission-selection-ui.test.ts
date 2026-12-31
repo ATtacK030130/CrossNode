@@ -5,7 +5,7 @@ import {build} from 'esbuild';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {testBrowser} from './helpers/browser.ts';
-import {codexFastModePatch,codexPermissionOption,nativePermissionPatch,selectedNativePermission,type NativeControlCapabilities} from '../packages/workbench/src/lib-native-controls.ts';
+import {codexFastModePatch,codexPermissionOption,grokFastModePatch,nativePermissionPatch,selectedNativePermission,type NativeControlCapabilities} from '../packages/workbench/src/lib-native-controls.ts';
 
 const capabilities:NativeControlCapabilities={provider:'codex',permissions:[
   {id:'read-only',label:'Read-only',description:'Read-only sandbox; escalation requests are denied',controls:{provider:'codex',permission_mode:'read-only',sandbox_mode:'read-only',approval_policy:'never'},legacy_mode:'read_only',available:true},
@@ -36,6 +36,18 @@ test('Codex Fast mode keeps the conversation permission controls and survives pe
   assert.equal(nativePermissionPatch(capabilities.permissions[1],previous).native_controls.fast_mode,true);
   assert.equal(nativePermissionPatch(codexPermissionOption({mode:'default'}),previous).native_controls.fast_mode,true);
   assert.equal(nativePermissionPatch(capabilities.permissions[1],{...previous,native_controls:legacy}).native_controls.fast_mode,undefined);
+});
+
+test('Grok Fast mode keeps the permission mode and survives permission changes',()=>{
+  const saved={provider:'grok' as const,permission_mode:'auto'};
+  assert.deepEqual(grokFastModePatch(saved,true),{...saved,fast_mode:true});
+  assert.deepEqual(grokFastModePatch({...saved,fast_mode:true},null),saved);
+  assert.deepEqual(grokFastModePatch(undefined,true),{provider:'grok',permission_mode:'default',fast_mode:true});
+  assert.equal(grokFastModePatch({provider:'codex',permission_mode:'danger-full-access'},true,'read_only').permission_mode,'read_only','Codex controls never leak into Grok');
+  const option=(permission_mode:string)=>({id:permission_mode,label:permission_mode,description:'',controls:{provider:'grok' as const,permission_mode},legacy_mode:'ask' as const,available:true});
+  assert.equal(nativePermissionPatch(option('full_access'),{native_controls:{...saved,fast_mode:true}}).native_controls.fast_mode,true);
+  assert.deepEqual(nativePermissionPatch(option('plan'),{native_controls:{...saved,fast_mode:true}}).native_controls,{...saved,fast_mode:true});
+  assert.equal(nativePermissionPatch(option('auto'),{native_controls:{provider:'claude',permission_mode:'default',fast_mode:true}}).native_controls.fast_mode,undefined);
 });
 
 test('profile defaults offer Codex native configuration and named profiles beside the fixed presets',{timeout:30000},async t=>{

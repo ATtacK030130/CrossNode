@@ -122,7 +122,7 @@ export interface GrokRuntimePrompt {
   prompt: string;
   mode?: 'default' | 'plan';
   subagentPolicy?: 'off' | 'balanced' | 'aggressive';
-  nativeControls?: { permission_mode?: string; provider?: string };
+  nativeControls?: { permission_mode?: string; provider?: string; fast_mode?: boolean };
   nativeGoal?: string;
   nativeApproval?: NativeApprovalHandler;
   nativeUserInput?: NativeUserInputHandler;
@@ -983,6 +983,21 @@ async function startGrokProcess(
     }
   };
 
+  // Grok drops Speed back to Standard whenever the model changes, so every turn states its choice.
+  // Models and plans without Fast do not advertise the option and simply run at Standard.
+  const applyFastMode = async (wanted: boolean, signal?: AbortSignal) => {
+    const option = findConfigOption('fast');
+    const value = wanted ? 'true' : 'false';
+    if (!option || option.currentValue === value || !acpSelectIncludes(option, value)) return;
+    try {
+      await applyConfigOption(option, value, signal);
+    } catch (cause) {
+      // A refused upgrade still answers at Standard. A refused downgrade must stop: Fast costs more.
+      if (wanted && record(cause) && jsonRpcErrors.has(cause)) return;
+      throw mapDiagnosticError(cause);
+    }
+  };
+
   const applyMode = async (wantedMode: 'default' | 'plan', signal?: AbortSignal) => {
     if (!sessionId || !record(session.modes) || !Array.isArray(session.modes.availableModes)) {
       return;
@@ -1331,6 +1346,8 @@ async function startGrokProcess(
     };
     try {
       if (promptOpts.mode) await applyMode(promptOpts.mode);
+      if (!meta?.isCompact)
+        await applyFastMode(promptOpts.nativeControls?.fast_mode === true, promptOpts.signal);
       promptOpts.signal.throwIfAborted();
       const blocks = buildPromptBlocks(promptOpts.prompt, promptOpts.images);
       const turn: ActiveTurn = {

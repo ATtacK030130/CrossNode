@@ -100,3 +100,20 @@ Crossnode 接入 `grok` 采用**常驻 ACP v1 进程**路径（与 `minimax-runt
 - **关闭**：`subagent_policy` 为 `off` 时，以环境变量 `GROK_SUBAGENTS=0` 启动。该变量只在启动时读取，因此 `off` 与其他档位互换会更换进程（`runtime-config-stamp.ts`）。
 - **子会话通知**：Grok 会把 subagent 自己会话的正文和标题也发到同一条连接，`params.sessionId` 是子会话 ID。运行时只处理本会话的通知；子会话的权限请求仍走权限检查。
 - **真实 CLI 2.0.15**：完全访问的 worker 权限下派发一次，结果在本轮内返回；`GROK_SUBAGENTS=0` 时没有派发。显示与单独停止未接入。
+
+## 7. 快速模式 Fast（2026-12-31，真实 CLI 2.0.25）
+
+第 3.2 节“Plus 只通告 `model`”是 2.0.15 上的结果。以下在 2.0.25 上用已登录账号实测。另用 `grok-runtime.ts` 对 Composer 2.5 各跑了一轮开启和关闭，都正常回答；开启后的实际速度和计费未验收。
+
+- **会话配置项**：`configOptions` 里有独立的 `{ id: "fast", name: "Speed", type: "select" }`，取值是字符串 `"false"`（Standard）和 `"true"`（Fast）。用 `session/set_config_option` 切换，会话中途可改，不用重启进程。
+- **按模型通告**：模型列表每一行的 `_meta.modelOptions` 写明该模型有没有 `fast`。实测 Grok 4.7、4.6 和 Composer 2.5 有；Auto、Claude Opus 5.6 没有，切到这类模型后 `configOptions` 里也没有这一项。
+- **换模型会重置**：从开着 Fast 的 Grok 4.7 切走再切回，`fast` 变回 `"false"`。
+- **其他写法**：`model` 的值也接受 `grok-4.7[fast=true]` 和 `grok-4.7-high-fast`，结果同样体现在 `fast` 项上。Crossnode 不用这两种写法，模型 ID 校验也不接受方括号。
+- **费用和套餐（官方文档 `agents-window/models-and-pricing.md`）**：Grok 4.7、4.6 的 Fast 单价是标准价的 2 倍，Composer 2.5 的输入、输出是 6 倍。Plus 固定关闭 Fast，Premium 及以上可选。
+
+Crossnode 的接法：
+
+- 选择保存在 `native_controls.fast_mode`，界面和 `/fast` 与 Codex 共用。Host 用 `grok_modes.fast_mode` 表示能保存这个选择；开关只在目录写明当前模型支持时出现。
+- `grok-runtime.ts` 在每轮发送前把 `fast` 设成所选值，换模型后因此会自动补设；没选过就是 Standard。`/compact` 不改动它。
+- 当前会话没有通告 `fast` 时按 Standard 正常回答。Grok 拒绝开启时也按 Standard 继续；拒绝关闭时本轮不发送，避免按更高的价格计费。
+- 旧版 CLI 不通告 `modelOptions`，支持情况记为未知，开关不出现。

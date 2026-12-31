@@ -86,7 +86,7 @@ test('native-controls validates Claude session modes and rejects them for other 
         sandbox_mode: 'workspace-write',
         fast_mode: true,
       }),
-    /Fast mode belongs to Claude Code or Codex/,
+    /Fast mode belongs to Claude Code, Codex or Grok/,
   );
 
   const caps = agentControlCapabilities('claude');
