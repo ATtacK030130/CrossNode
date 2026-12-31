@@ -235,7 +235,7 @@ export interface SwarmServicePorts {
       'interjectionCapabilityForSession' | 'interjectForSession'
     > &
       Partial<
-        Pick<Sessions['conversationRuntimes'], 'localProcessAliveForSession' | 'closeConversation'>
+        Pick<Sessions['conversationRuntimes'], 'localProcessAliveForSession' | 'closeConversation' | 'noteTurnSettled'>
       >;
   };
   issueGrant: (input: {
@@ -6350,9 +6350,10 @@ export class SwarmService {
     wakeOrigin: string | null,
     checkoutId: string,
   ): void {
-    const donePromise = this.ports.sessions.live?.get(sessionId)?.done;
-    if (!donePromise) return;
-    void donePromise.then(async () => {
+    const live = this.ports.sessions.live?.get(sessionId);
+    if (!live?.done) return;
+    const nodeId = live.node_id;
+    void live.done.then(async () => {
       if (this.closed) return;
       try {
         const session = this.ports.sessions.get(sessionId);
@@ -6419,6 +6420,8 @@ export class SwarmService {
           outcome: 'unknown',
           error: publicError(error),
         });
+      } finally {
+        this.ports.sessions.conversationRuntimes?.noteTurnSettled?.(nodeId);
       }
     });
   }

@@ -862,6 +862,8 @@ export class ConversationRuntimes {
   /** Shared capacity reservations between concurrent runtime launches and idle trimming. */
   private capacityReservations = new Set<string>();
   private trimmingEntries = new Map<Entry, Promise<void>>();
+  // A null value waits for a settlement event. Only over-budget nodes are tracked.
+  private deferredIdleTrims = new Map<string, ReturnType<typeof setImmediate> | null>();
   private failedEvictionBackoff = new WeakMap<Entry, { until: number; failures: number }>();
   private failedEvictionBaseCooldownMs = 60_000;
   private failedEvictionMaxCooldownMs = 5 * 60_000;
@@ -1874,11 +1876,27 @@ export class ConversationRuntimes {
     );
     this.failedEvictionBackoff.set(entry, { until: now + cooldownMs, failures });
   }
-  private async trimIdleResidents(nodeId:string){
-    const capacity=this.nodeResidentCapacity(nodeId);
-    if(this.memoryBound(nodeId))return this.trimResidentCapacity(capacity,nodeId);
+  private async trimIdleResidents(nodeId: string) {
+    const capacity = this.nodeResidentCapacity(nodeId);
+    const bounded = this.memoryBound(nodeId);
     // Hosts too small for the core allowance keep their own lower limit.
-    await this.trimResidentCapacity(capacity<CORE_RESIDENTS?capacity:CORE_RESIDENTS+EXTRA_IDLE_RESIDENTS,nodeId,true);
+    const target = bounded || capacity < CORE_RESIDENTS ? capacity : CORE_RESIDENTS + EXTRA_IDLE_RESIDENTS;
+    const satisfied = await this.trimResidentCapacity(target, nodeId, !bounded);
+    if (satisfied || this.closed) this.deferredIdleTrims.delete(nodeId);
+    else if (!this.deferredIdleTrims.has(nodeId)) this.deferredIdleTrims.set(nodeId, null);
+  }
+  /** Concurrent turns can all be idle while their admissions, live sessions or
+   * Swarm settlements still protect them. Coalesce these releases per node and
+   * retry only on a release, never in a loop while a business guard says no. */
+  noteTurnSettled(nodeId: string) {
+    if (this.closed || this.deferredIdleTrims.get(nodeId) !== null) return;
+    const check = setImmediate(() => {
+      if (this.deferredIdleTrims.get(nodeId) !== check) return;
+      this.deferredIdleTrims.set(nodeId, null);
+      void this.trimIdleResidents(nodeId).catch(() => {});
+    });
+    check.unref();
+    this.deferredIdleTrims.set(nodeId, check);
   }
   /** Retire idle runtimes with bounded parallelism (up to 3) while respecting
    * active capacity reservations so concurrent starts neither over-trim nor
@@ -1928,7 +1946,7 @@ export class ConversationRuntimes {
           await Promise.race(inFlightPromises).catch(()=>{});
           continue;
         }
-        break;
+        return false;
       }
       const tasks=batch.map(entry=>{
         let settled=false;
@@ -1976,6 +1994,7 @@ export class ConversationRuntimes {
       });
       await Promise.allSettled(tasks);
     }
+    return true;
   }
   private async expireFreshPreparation(conversationId:string,candidate:FreshPreparation){
     if(this.closed||this.freshPreparations.get(conversationId)!==candidate||candidate.claimed||this.admissions.has(conversationId))return;
@@ -3163,6 +3182,7 @@ export class ConversationRuntimes {
       return await this.runOwned(options);
     } finally {
       this.admissions.delete(options.conversationId);
+      this.noteTurnSettled(options.args.node_id);
       const remaining = this.entries.get(options.conversationId);
       if (remaining && !remaining.idleTimer) this.scheduleLocalIdleRetirement(remaining);
     }
@@ -4927,6 +4947,7 @@ export class ConversationRuntimes {
   }
 
   async closeNode(nodeId: string,options:{preserveDurableCompacts?:boolean;preserveDurableRuntimes?:boolean}={}) {
+    this.deferredIdleTrims.delete(nodeId);
     for (const check of this.historyChecks.values()) if (check.record.node_id === nodeId) check.controller.abort();
     await Promise.allSettled([...this.freshPreparations].filter(([, item]) => item.node === nodeId && !item.claimed)
       .map(([key]) => this.discardFreshPreparation(key)));
@@ -5024,6 +5045,7 @@ export class ConversationRuntimes {
   }
   async close() {
     this.closed = true;
+    this.deferredIdleTrims.clear();
     clearInterval(this.coreTimer);
     for (const check of this.historyChecks.values()) check.controller.abort();
     await Promise.allSettled([...this.historyChecks.values()].map(c=>c.done));

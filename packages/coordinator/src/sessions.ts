@@ -3321,6 +3321,7 @@ export class Sessions {
       stopHostActivity();
       host.shutdownHooks.delete(stopWithHost);
       this.live.delete(args.id);
+      this.conversationRuntimes.noteTurnSettled(args.node_id);
       try {
         this.event(args.id, 'session.cleaned_up', {});
         if(this.durableCancellationPending(args.id)){
