@@ -4,6 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createGrokRuntime } from '../packages/agent-host/src/grok-runtime.ts';
+import {
+  extractGrokUsage,
+  grokToolOutput,
+  grokTurnContextTokens,
+  parseGrokSessionContext,
+} from '../packages/agent-host/src/dashboard-grok.ts';
+import { dashboardUpdateSchema, type DashboardUpdate } from '../packages/contracts/src/dashboard.ts';
 
 const FAKE_ACP_SCRIPT = `
 import readline from 'node:readline';
@@ -13,6 +20,7 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\\n');
 let activeSessionId = 'grok-sess-live-1';
 let currentModelId = 'grok-4.7';
 let currentEffort = 'medium';
+let contextCompacted = false;
 let currentFast = process.argv.includes('--fixture-fast-on') ? 'true' : 'false';
 const buildConfigOptions = () => [
   {
@@ -206,8 +214,33 @@ rl.on('line', async (line) => {
     return;
   }
 
+  if (method === '_x.ai/session/info' && process.argv.includes('--fixture-context')) {
+    const compacted = contextCompacted;
+    send({ jsonrpc: '2.0', id, result: { result: { sessionId: params.sessionId, context: {
+      used: compacted ? 18108 : 28635, total: 500000, systemPromptTokens: 576, toolDefinitionsTokens: 5299,
+      messageTokens: compacted ? 956 : 11483,
+      usageCategories: [{ label: 'Skills', tokens: 3736, detail: '28 skills' }, { label: 'MCP servers', tokens: 2162 }],
+    } } } });
+    return;
+  }
+
   if (method === 'session/prompt') {
     const promptText = params?.prompt?.[0]?.text ?? '';
+
+    if (process.argv.includes('--fixture-context')) {
+      const notify = (update) => send({ jsonrpc: '2.0', method: '_x.ai/session_notification', params: { sessionId: activeSessionId, update } });
+      if (promptText.startsWith('/compact')) {
+        contextCompacted = true;
+        notify({ sessionUpdate: 'auto_compact_completed', tokens_before: 28635, tokens_after: 28635 });
+        send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', _meta: { totalTokens: 0, modelId: 'composer-2.5' } } });
+        return;
+      }
+      send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: activeSessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'PINEAPPLE' } } } });
+      const usage = { inputTokens: 120134, outputTokens: 317, totalTokens: 120451, cachedReadTokens: 91648, modelCalls: 5 };
+      notify({ sessionUpdate: 'turn_completed', stop_reason: 'end_turn', usage });
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn', _meta: { totalTokens: 28635, modelId: 'composer-2.5', usage } } });
+      return;
+    }
 
     if (promptText.includes('TEST_ALLOW_ALWAYS_ONLY')) {
       const reqId = 9003;
@@ -748,6 +781,88 @@ test('Grok runtime enforces strict allow_once, truthful cancel-vs-end_turn race,
       await runtime.close();
     }
   });
+});
+
+test('Grok context usage follows the CLI window count, not the turn-wide usage, and refreshes after /compact', async () => {
+  await withFakeGrokScript(async (scriptPath, cwd) => {
+    const updates: DashboardUpdate[] = [];
+    const contexts = () => updates.flatMap((update) => (update.context ? [update.context] : []));
+    const until = async (used: number) => {
+      for (let i = 0; i < 200; i++) {
+        const found = contexts().find((row) => row.used_tokens === used && row.breakdown?.basis === 'native');
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error(`No native context reading of ${used}`);
+    };
+    const sum = (row: NonNullable<DashboardUpdate['context']>) =>
+      row.breakdown!.categories.reduce((total, item) => total + item.tokens, 0);
+    const base = {
+      executable: process.execPath,
+      cwd,
+      executableArgs: [scriptPath, '--fixture-context'],
+      nativeConfig: { kind: 'grok' as const, grok_home: path.join(cwd, 'grok-home') },
+      dashboard: (update: DashboardUpdate) => void updates.push(dashboardUpdateSchema.parse(update)),
+    };
+    const signal = new AbortController().signal;
+    const runtime = await createGrokRuntime(base);
+    try {
+      await runtime.prompt({ prompt: 'Read four files', signal, emit: () => {} });
+      const first = await until(28_635);
+      assert.equal(contexts()[0]?.used_tokens, 28_635, 'the turn-end reading is already the window, not 120134');
+      assert.equal(first.window_tokens, 500_000);
+      assert.equal(first.used_percent, 5.7);
+      assert.equal(sum(first), 28_635);
+      const tokens = Object.fromEntries(first.breakdown!.categories.map((item) => [item.id, item.tokens]));
+      assert.deepEqual(tokens, {
+        messages: 11_483, system_prompt: 576, system_tools: 5_299, skills: 3_736, mcp_instructions: 2_162, other: 5_379,
+      });
+      const parts = first.breakdown!.details!.message_breakdown!;
+      assert.ok(Math.abs(Object.values(parts).reduce((a, b) => a + b, 0) - 11_483) <= 2);
+      // Billing still counts every call of the turn.
+      const entry = updates.flatMap((update) => update.usage?.entries ?? [])[0];
+      assert.equal(entry?.calls, 5);
+      assert.equal(entry!.input_tokens + entry!.cache_read_tokens, 120_134);
+
+      updates.length = 0;
+      await runtime.control({ action: 'compact', signal, emit: () => {} });
+      const after = await until(18_108);
+      assert.equal(contexts()[0]?.reason, 'compacted');
+      assert.equal(contexts()[0]?.used_tokens, null, 'the unchanged tokens_after is not a reading');
+      assert.equal(sum(after), 18_108);
+      assert.equal(after.breakdown!.details?.message_breakdown, undefined);
+    } finally {
+      await runtime.close();
+    }
+
+    updates.length = 0;
+    const resumed = await createGrokRuntime({ ...base, resume: 'grok-sess-1' });
+    try {
+      await resumed.prompt({ prompt: 'Again', signal, emit: () => {} });
+      const reading = await until(28_635);
+      assert.equal(reading.breakdown!.details?.message_breakdown, undefined, 'earlier messages were not seen');
+    } finally {
+      await resumed.close();
+    }
+  });
+});
+
+test('Grok context reading rejects empty and overlapping counts', () => {
+  assert.equal(parseGrokSessionContext({}), undefined);
+  assert.equal(parseGrokSessionContext({ result: { context: { used: 0, total: 200_000 } } }), undefined);
+  const overlapping = parseGrokSessionContext({ context: { used: 100, total: 1000, messageTokens: 90, toolDefinitionsTokens: 50 } });
+  assert.equal(overlapping?.used_tokens, 100);
+  assert.equal(overlapping?.breakdown, undefined);
+  // Without Grok's own count, only a single-call turn says how full the window is.
+  const usage = { inputTokens: 500, cachedReadTokens: 200, outputTokens: 10 };
+  const single = { usage: { ...usage, modelCalls: 1 } };
+  const many = { usage: { ...usage, modelCalls: 3 } };
+  assert.equal(grokTurnContextTokens(single, extractGrokUsage(single)), 500);
+  assert.equal(grokTurnContextTokens(many, extractGrokUsage(many)), undefined);
+  // A file read carries its text once in content and repeatedly in rawOutput.
+  const content = [{ type: 'content', content: { type: 'text', text: 'body' } }];
+  assert.equal(grokToolOutput({ content, rawOutput: { a: 'body', b: 'body' } }), content);
+  assert.equal(grokToolOutput({ content: [{ type: 'terminal', terminalId: 't' }], rawOutput: 'out' }), 'out');
 });
 
 test('Grok runtime aborts startup handshake promptly on signal and formats raw JSON-RPC errors cleanly', async () => {

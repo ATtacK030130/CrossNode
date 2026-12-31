@@ -1,5 +1,7 @@
 import type {
   DashboardContext,
+  DashboardContextBreakdown,
+  DashboardContextCategory,
   DashboardSpeed,
   DashboardUpdate,
   DashboardUsageEntry,
@@ -132,6 +134,80 @@ export function grokContextSnapshot(
   };
 }
 
+/**
+ * Tokens in the window after a turn. `usage` is billed over every model call of the turn, so it
+ * only equals the window when there was a single call; `_meta.totalTokens` is the window itself.
+ */
+export function grokTurnContextTokens(
+  payload: unknown,
+  usage: GrokNormalizedUsage | undefined,
+): number | undefined {
+  const meta = record(payload) && record(payload._meta) ? payload._meta : undefined;
+  const reported = positive(meta?.totalTokens);
+  if (reported !== undefined) return reported;
+  if (!usage || usage.calls > 1) return undefined;
+  return usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens;
+}
+
+export interface GrokSessionContext {
+  used_tokens: number;
+  window_tokens?: number;
+  message_tokens: number;
+  breakdown?: DashboardContextBreakdown;
+}
+
+/** Reads `_x.ai/session/info`: Grok's own window count, split the way its `/context` shows it. */
+export function parseGrokSessionContext(payload: unknown): GrokSessionContext | undefined {
+  const info = record(payload) && record(payload.result) ? payload.result : payload;
+  const context = record(info) && record(info.context) ? info.context : undefined;
+  // A session reports 0 until its first model call finishes; that is no reading yet.
+  const used = positive(context?.used);
+  if (!context || used === undefined) return undefined;
+  const window = positive(context.total);
+  const messageTokens = count(context.messageTokens) ?? 0;
+
+  const categories: DashboardContextCategory[] = [];
+  const add = (id: DashboardContextCategory['id'], tokens: number | undefined) => {
+    if (tokens) categories.push({ id, tokens, kind: 'used', quality: 'reported' });
+  };
+  add('messages', messageTokens);
+  add('system_prompt', count(context.systemPromptTokens));
+  add('system_tools', count(context.toolDefinitionsTokens));
+  let skills: NonNullable<DashboardContextBreakdown['details']>['skills'];
+  for (const row of Array.isArray(context.usageCategories) ? context.usageCategories : []) {
+    if (!record(row) || typeof row.label !== 'string') continue;
+    const label = row.label.trim().toLowerCase();
+    const tokens = count(row.tokens);
+    if (label === 'skills' && !skills) {
+      add('skills', tokens);
+      const total = typeof row.detail === 'string' ? Number(/^(\d+) skills?$/.exec(row.detail)?.[1]) : NaN;
+      if (tokens && total) skills = { total, included: total, tokens };
+    } else if (label === 'mcp servers' && !categories.some((item) => item.id === 'mcp_instructions')) {
+      // The server notes only: Grok looks MCP tool definitions up on demand.
+      add('mcp_instructions', tokens);
+    }
+  }
+  const known = categories.reduce((sum, item) => sum + item.tokens, 0);
+  if (used > known) add('other', used - known);
+  return {
+    used_tokens: used,
+    ...(window !== undefined ? { window_tokens: window } : {}),
+    message_tokens: messageTokens,
+    // Parts above the total would mean they overlap; the total is still good on its own.
+    ...(known > 0 && known <= used
+      ? { breakdown: { basis: 'native', categories, ...(skills ? { details: { skills } } : {}) } }
+      : {}),
+  };
+}
+
+/** The text a tool returned. `rawOutput` repeats a file's text several times, so `content` wins. */
+export function grokToolOutput(update: ObjectValue): unknown {
+  const hasText =
+    Array.isArray(update.content) &&
+    update.content.some((row) => record(row) && row.type === 'content');
+  return hasText ? update.content : (update.rawOutput ?? update.output ?? update.content);
+}
+
 export class GrokDashboardCollector {
   private readonly emit: (update: DashboardUpdate) => void;
   private readonly sessionId: () => string | undefined;
@@ -140,6 +216,9 @@ export class GrokDashboardCollector {
   private readonly messageAcc = new TurnMessageAccumulator();
   private readonly seenToolCallIds = new Set<string>();
   private readonly seenToolResultIds = new Set<string>();
+  /** The observed messages are the whole conversation: neither resumed nor compacted. */
+  private wholeHistory = true;
+  private nativeBreakdownSeen = false;
   private lastSessionId?: string;
   private turnCount = 0;
   private turnStartedAt = 0;
@@ -251,18 +330,28 @@ export class GrokDashboardCollector {
     });
   }
 
+  /** Earlier messages of a resumed or forked session were never observed here. */
+  onHistoryRestored(): void {
+    this.wholeHistory = false;
+  }
+
   onCompacting(): void {
     this.resetAccumulators();
+    this.wholeHistory = false;
     this.publish({
       context: grokContextSnapshot(undefined, this.resolveWindow(), 'compacting'),
     });
   }
 
-  onCompacted(tokensAfter?: number, contextWindow?: number): void {
+  onCompacted(tokensAfter?: number, tokensBefore?: number): void {
     this.resetAccumulators();
+    this.wholeHistory = false;
+    // Grok 2.0.25 repeats the old count as `tokens_after`; the real one follows at turn end.
+    const after = count(tokensAfter);
+    const before = count(tokensBefore);
     const context = grokContextSnapshot(
-      count(tokensAfter),
-      positive(contextWindow) ?? this.resolveWindow(),
+      after !== undefined && before !== undefined && after >= before ? undefined : after,
+      this.resolveWindow(),
       'compacted',
     );
     if (context) this.publish({ context });
@@ -290,12 +379,14 @@ export class GrokDashboardCollector {
       basis: this.firstOutputAt ? 'generation' : 'turn',
       ...(this.samples.length ? { samples: this.samples.slice(-24) } : {}),
     };
-    const contextUsed = usage
-      ? usage.input_tokens + usage.cache_read_tokens + usage.cache_write_tokens
-      : undefined;
+    const contextUsed = grokTurnContextTokens(result, usage);
     const baseContext = grokContextSnapshot(contextUsed, this.resolveWindow(modelId));
+    // Once Grok's own categories are on screen, keep them until the next reading a moment later
+    // instead of flashing the local estimate after every turn.
     const breakdown =
-      contextUsed !== undefined && contextUsed > 0 ? this.messageAcc.toBreakdown() : undefined;
+      contextUsed !== undefined && contextUsed > 0 && !this.nativeBreakdownSeen
+        ? this.messageAcc.toBreakdown()
+        : undefined;
     const context = baseContext && breakdown ? { ...baseContext, breakdown } : baseContext;
     const entry = grokUsageEntry(usage, `grok:turn:${this.turnCount}:${now}`, modelId);
     this.publish({
@@ -305,6 +396,41 @@ export class GrokDashboardCollector {
       ...(entry ? { usage: { entries: [entry] } } : {}),
     });
     return usage;
+  }
+
+  /** Replaces the turn-end estimate with Grok's own count and categories. */
+  publishSessionContext(payload: unknown): void {
+    const reading = parseGrokSessionContext(payload);
+    if (!reading) return;
+    const base = grokContextSnapshot(
+      reading.used_tokens,
+      reading.window_tokens ?? this.resolveWindow(),
+    );
+    if (!base) return;
+    let breakdown = reading.breakdown;
+    this.nativeBreakdownSeen = breakdown !== undefined;
+    if (!breakdown) {
+      breakdown = this.messageAcc.toBreakdown();
+    } else if (this.wholeHistory && reading.message_tokens > 0 && this.messageAcc.hasContent()) {
+      // Grok gives one number for messages; split it by what this runtime saw.
+      const seen = this.messageAcc.snapshot();
+      const scale = reading.message_tokens / this.messageAcc.totalTokens();
+      const part = (tokens: number) => Math.round(tokens * scale);
+      breakdown = {
+        ...breakdown,
+        details: {
+          ...breakdown.details,
+          message_breakdown: {
+            user_tokens: part(seen.user_tokens),
+            assistant_tokens: part(seen.assistant_tokens),
+            tool_call_tokens: part(seen.tool_call_tokens),
+            tool_result_tokens: part(seen.tool_result_tokens),
+            attachment_tokens: part(seen.attachment_tokens),
+          },
+        },
+      };
+    }
+    this.publish({ context: breakdown ? { ...base, breakdown } : base });
   }
 
   publishQuota(quota: DashboardUpdate['quota']): void {

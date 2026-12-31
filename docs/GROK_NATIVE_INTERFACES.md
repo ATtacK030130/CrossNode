@@ -117,3 +117,20 @@ Crossnode 的接法：
 - `grok-runtime.ts` 在每轮发送前把 `fast` 设成所选值，换模型后因此会自动补设；没选过就是 Standard。`/compact` 不改动它。
 - 当前会话没有通告 `fast` 时按 Standard 正常回答。Grok 拒绝开启时也按 Standard 继续；拒绝关闭时本轮不发送，避免按更高的价格计费。
 - 旧版 CLI 不通告 `modelOptions`，支持情况记为未知，开关不出现。
+
+## 8. 上下文占用（2026-12-31，真实 CLI 2.0.25，Composer 2.5）
+
+三个来源的含义不同，不能混用：
+
+| 来源 | 含义 | 实测 |
+|---|---|---|
+| `turn_completed.usage`、`session/prompt` 的 `_meta.usage` | 本轮所有模型调用的累计用量，用于计量 | 连续读四个文件，5 次调用，`inputTokens` 为 120134；恢复会话后的首轮只有 1 次调用也报了 36364 |
+| `session/prompt` 的 `_meta.totalTokens` | 本轮结束时的窗口占用 | 同两轮分别为 28635、18200；`/compact` 和 `/context` 返回 0 |
+| `_x.ai/session/info` 的 `context` | 窗口占用、窗口大小和分类 | `used` 与上一行一致，压缩、恢复后也正确；耗时约 60–150 ms |
+
+- **`context` 的字段**：`used`、`total`、`systemPromptTokens`、`toolDefinitionsTokens`、`messageTokens`、`freeTokens`，以及 `usageCategories`（`Skills`、`MCP servers`）。各项之和小于 `used`，差额约 5.4k，Grok 没有说明。会话的首次模型调用结束前 `used` 为 0。
+- **`MCP servers`**：只含服务说明。接入一个工具描述约 4,500 token 的测试服务，这一项只增加 22。
+- **压缩通知不可靠**：`auto_compact_completed.tokens_after` 仍等于 `tokens_before`（28635），实际已降到 18108。
+- **`/context-window`**：经 `session/prompt` 发送时被当成普通消息交给模型，不会改窗口。
+
+Crossnode 的接法：本轮结束先用 `_meta.totalTokens` 更新占用，再后台读取 `_x.ai/session/info`，换成 Grok 的窗口大小和分类，差额记为“其他”。读取失败时保留占用，分类按本地消息估算。消息内部的构成（用户、回复、工具）由 Crossnode 按看到的内容折算；恢复或压缩过的会话看不到全部消息，不显示这一层。计量仍用整轮累计的 `usage`。

@@ -15,7 +15,7 @@ import {
   type GrokNativeConfig,
 } from './grok-account.ts';
 import { classifyGrokRpcError, classifyGrokText } from './grok-diagnostics.ts';
-import { GrokDashboardCollector } from './dashboard-grok.ts';
+import { GrokDashboardCollector, grokToolOutput } from './dashboard-grok.ts';
 import type { AgentImageInput } from './image-input.ts';
 import type { NativeApprovalHandler } from './native-controls.ts';
 import type { NativeForkSpec } from './native-fork.ts';
@@ -862,7 +862,7 @@ async function startGrokProcess(
             : { name: update.title ?? update.name, ...(update.content !== undefined ? { content: update.content } : {}) },
         );
         const terminal = update.status === 'completed' || update.status === 'failed';
-        const outputPayload = update.rawOutput ?? update.output ?? (terminal ? update.content : undefined);
+        const outputPayload = terminal ? grokToolOutput(update) : (update.rawOutput ?? update.output);
         if (outputPayload !== undefined) {
           dashboard.observeToolResult(toolCallId, outputPayload);
         }
@@ -876,10 +876,10 @@ async function startGrokProcess(
             input: inputPayload,
           });
         }
-        const status = typeof update.status === 'string' ? update.status : '';
-        const isInProgress = status === 'in_progress' || status === 'pending';
-        const outputPayload = update.rawOutput ?? update.output ?? (!isInProgress ? update.content : undefined);
-        if (outputPayload !== undefined && !isInProgress) {
+        // Updates without a status describe the call (a shell command's text), not its result.
+        const terminal = update.status === 'completed' || update.status === 'failed';
+        const outputPayload = terminal ? grokToolOutput(update) : undefined;
+        if (outputPayload !== undefined) {
           dashboard.observeToolResult(toolCallId, outputPayload);
         }
       }
@@ -898,6 +898,7 @@ async function startGrokProcess(
         }
         dashboard.onCompacted(
           typeof update.tokens_after === 'number' ? update.tokens_after : undefined,
+          typeof update.tokens_before === 'number' ? update.tokens_before : undefined,
         );
       } else if (kind === 'session_summary_generated') {
         const title = safeLabel(update.session_summary);
@@ -1078,6 +1079,17 @@ async function startGrokProcess(
           quotaAppliedSeq = seq;
           dashboard.publishQuota(quota);
         }
+      })
+      .catch(() => {});
+  };
+
+  /** Reads the window from the CLI itself; older versions answer "method not found". */
+  const refreshContextBackground = () => {
+    if (closed || poisoned || !sessionId) return;
+    const sid = sessionId;
+    void request('_x.ai/session/info', { sessionId: sid }, 10_000)
+      .then((res) => {
+        if (!closed && !poisoned && sid === sessionId) dashboard.publishSessionContext(res);
       })
       .catch(() => {});
   };
@@ -1428,7 +1440,10 @@ async function startGrokProcess(
           ...(normalizedUsage ? { usage: normalizedUsage } : {}),
         });
         settle({ status, stopReason: stopReason || undefined, reusable });
-        if (reusable) refreshQuotaBackground();
+        if (reusable) {
+          refreshContextBackground();
+          refreshQuotaBackground();
+        }
         return {
           status,
           sessionId,
@@ -1671,6 +1686,7 @@ async function startGrokProcess(
       }
 
       if (session.models) dashboard.recordModelWindows(session.models);
+      if (options.resume || options.fork?.source_native_session_id) dashboard.onHistoryRestored();
 
       if (options.model) {
         const modelOption = findConfigOption('model');
