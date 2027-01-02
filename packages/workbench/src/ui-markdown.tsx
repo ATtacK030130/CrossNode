@@ -247,12 +247,12 @@ function renderProse(text: string, ascii = false): ReactNode {
   return splitProseFileNames(text, ascii).map((part, index) =>
     typeof part === "string" ? (
       <Fragment key={index}>{part}</Fragment>
+    ) : /\.(?:png|jpe?g|gif|webp)$/i.test(part.text) ? (
+      <span key={index} data-image-path={part.text}>
+        <BareFileChip bare={part.bare} fallback={ascii ? part.text : renderProse(part.text, true)} />
+      </span>
     ) : (
-      <BareFileChip
-        key={index}
-        bare={part.bare}
-        fallback={ascii ? part.text : renderProse(part.text, true)}
-      />
+      <BareFileChip key={index} bare={part.bare} fallback={ascii ? part.text : renderProse(part.text, true)} />
     ),
   );
 }
@@ -298,13 +298,13 @@ function renderInline(nodes: Inline[], linked = false): ReactNode {
           </span>
         );
         const ref = fileRefFromHref(node.href);
-        return ref ? (
-          <FileChip key={index} fileRef={ref} fallback={plain}>
-            {renderInline(node.c, true)}
-          </FileChip>
-        ) : (
-          plain
-        );
+        if (!ref) return plain;
+        const chip = <FileChip key={index} fileRef={ref} fallback={plain}>
+          {renderInline(node.c, true)}
+        </FileChip>;
+        return /\.(?:png|jpe?g|gif|webp)$/i.test(node.href)
+          ? <span key={index} data-image-path={node.href}>{chip}</span>
+          : chip;
       }
       case "img":
         return <ReplyImage key={index} src={node.src} alt={node.alt} />;

@@ -1438,6 +1438,10 @@ export class Backend {
     };
     this.skillInstalls = new SkillInstalls(this.db, this.extensionRegistry);
     this.plugins = new Plugins(this, host.config.state_dir);
+    this.sessions.pluginProvidesReplyImages = () => this.plugins.providesReplyImages();
+    this.sessions.pluginTurnGuidance = (conversationId) =>
+      this.preferences.get().memory_enabled && !this.isSidecarConversationId(conversationId)
+        ? this.plugins.turnGuidance() : '';
     this.extensions.installedSkills = (sessionId) => {
       const snapshot = this.extensions.sessionSnapshot(sessionId);
       const context = snapshot ? {...snapshot.context, provider: snapshot.context.provider} : undefined;

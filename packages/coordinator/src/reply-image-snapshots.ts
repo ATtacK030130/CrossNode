@@ -167,6 +167,7 @@ export async function snapshotReplyImages(options: {
   root: string;
   artifacts: Artifacts;
   texts: readonly string[];
+  delegateBitmaps?: boolean;
   maxImages?: number;
   maxTotalBytes?: number;
 }): Promise<ReplyImageSnapshot[]> {
@@ -195,6 +196,9 @@ export async function snapshotReplyImages(options: {
     try {
       const targetPath = localFilePathFromMarkdownSrc(src);
       if (!targetPath) continue;
+      // A local provider validates and downsamples the file on demand. Avoid
+      // reading the original here before its path and byte budget are checked.
+      if (options.delegateBitmaps && /\.(?:png|jpe?g|gif|webp)$/i.test(targetPath)) continue;
       const resolved = await resolveOwnerFilePath(options.root, targetPath);
       const stat = await fs.stat(resolved.filename);
       if (!stat.isFile() || stat.size <= 0 || stat.size > PREVIEW_IMAGE_MAX_BYTES) continue;

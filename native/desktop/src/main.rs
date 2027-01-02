@@ -26,6 +26,8 @@ mod updater;
 mod win_frame;
 #[cfg(windows)]
 mod folder_drop;
+#[cfg(windows)]
+mod image_download;
 mod closing_handoff;
 mod single_instance;
 #[cfg(windows)]
@@ -722,7 +724,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
             })
             .on_new_window(external_links::new_window_shared(allowed_origin.clone()))
             .on_navigation(move |url| match nav_origin.get() {
-                Some(origin) => url.origin().ascii_serialization() == *origin,
+                Some(origin) => external_links::owner_navigation(url, origin),
                 None => url.as_str() == "about:blank",
             })
             .on_page_load(move |webview, payload| {
@@ -991,6 +993,7 @@ fn run(log_path: &mut Option<PathBuf>) -> Result<(), Box<dyn std::error::Error>>
                 }
                 // Dropped folders in the composer become path references; WebView2 knows their paths.
                 folder_drop::install(&window, origin.clone());
+                image_download::install(&window);
                 let _ = allowed_origin.set(origin);
                 browser_dock::watch_main(&window);
                 if !smoke {

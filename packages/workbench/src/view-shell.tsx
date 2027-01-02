@@ -293,6 +293,18 @@ export function App() {
   const [storedTheme, setTheme] = useLocal<ThemeMode>('crossnode.theme', 'auto');
   const theme = themeMode(storedTheme);
   useEffect(() => applyTheme(theme), [theme]);
+  // Stay subscribed after the viewer closes. Only native download completion
+  // can confirm a save, not the click on the download link.
+  useEffect(() => {
+    const saved = () => toast(t('图片已下载', 'Image downloaded'), 'ok');
+    const interrupted = () => toast(t('图片下载失败或已取消', 'Image download failed or was canceled'), 'bad');
+    window.addEventListener('crossnode:image-saved', saved);
+    window.addEventListener('crossnode:image-interrupted', interrupted);
+    return () => {
+      window.removeEventListener('crossnode:image-saved', saved);
+      window.removeEventListener('crossnode:image-interrupted', interrupted);
+    };
+  }, []);
   useEffect(() => {
     const syncTheme = (event: StorageEvent) => {
       if (event.key !== 'crossnode.theme' && event.key !== null) return;

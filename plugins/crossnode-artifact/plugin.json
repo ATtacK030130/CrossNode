@@ -1,0 +1,26 @@
+{
+  "id": "crossnode-artifact",
+  "name": "CrossNode Artifact",
+  "version": "0.1.0",
+  "description": "把对话中的文档、流程图和交互测算器保存为项目文件，在对应段落就地预览，或打开侧栏对照查看。",
+  "author": "CrossNode Artifact Team",
+  "client": "client.js",
+  "style": "client.css",
+  "host": "host.mjs",
+  "icon": "eye",
+  "cover": "preview/cover.png",
+  "screenshots": [
+    "preview/inline-dark.png",
+    "preview/inline-light.png",
+    "preview/panel.png"
+  ],
+  "tags": [
+    "产物",
+    "文档",
+    "流程图",
+    "交互预览",
+    "测算器"
+  ],
+  "preview": "PREVIEW.md",
+  "min_crossnode": "0.6.3"
+}

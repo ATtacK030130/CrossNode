@@ -402,19 +402,21 @@ test('image and SVG preview container uses definite flex sizing, scoped hit area
   assert.match(css, /\.file-pane-image\s*\{[^}]*display:\s*flex;[^}]*min-height:\s*0;/s);
   assert.match(
     css,
-    /\.file-pane-image button\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*pointer-events:\s*none;[^}]*cursor:\s*default;/s,
+    /\.file-pane-image > button\s*\{[^}]*display:\s*flex;[^}]*width:\s*100%;[^}]*height:\s*100%;[^}]*pointer-events:\s*none;[^}]*cursor:\s*default;/s,
   );
-  assert.match(css, /\.file-pane-image button:focus-visible\s*\{[^}]*outline:\s*none;/s);
+  assert.match(css, /\.file-pane-image > button:focus-visible\s*\{[^}]*outline:\s*none;/s);
   assert.match(
     css,
-    /\.file-pane-image button:focus-visible img\s*\{[^}]*outline:\s*2px solid var\(--persimmon\);/s,
+    /\.file-pane-image > button:focus-visible > img\s*\{[^}]*outline:\s*2px solid var\(--persimmon\);/s,
   );
   assert.match(
     css,
-    /\.file-pane-image img\s*\{[^}]*width:\s*auto;[^}]*height:\s*auto;[^}]*pointer-events:\s*auto;[^}]*cursor:\s*zoom-in;/s,
+    /\.file-pane-image > button > img\s*\{[^}]*width:\s*auto;[^}]*height:\s*auto;[^}]*pointer-events:\s*auto;[^}]*cursor:\s*zoom-in;/s,
   );
-  assert.match(css, /\.file-pane-image img\.file-pane-svg-fluid\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
+  assert.match(css, /\.file-pane-image > button > img\.file-pane-svg-fluid\s*\{[^}]*width:\s*100%;[^}]*height:\s*100%;/s);
   assert.doesNotMatch(css, /\.file-pane-svg-img\b/);
+  // A descendant selector also disables controls inside the nested StepImageViewer.
+  assert.doesNotMatch(css, /\.file-pane-image\s+(?:button|img)\b/);
 
   const viewerSource = await fs.readFile(
     new URL('../packages/workbench/src/ui-file-viewer.tsx', import.meta.url),

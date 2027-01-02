@@ -72,8 +72,9 @@ export const copyImageItem = (onSelect: () => void): ContextMenuItem => ({
   id: 'copy-image', label: t('复制图片', 'Copy image'), icon: menuIcon('image'), onSelect,
 });
 
-export const saveImageItem = (url: string, name: string): ContextMenuItem => ({
-  id: 'save-image', label: t('保存图片', 'Save image'), icon: menuIcon('download'), onSelect: () => downloadUrl(url, name),
+export const saveImageItem = (url: string, name: string, saveAs?: () => void): ContextMenuItem => ({
+  id: 'save-image', label: saveAs ? t('图片另存为', 'Save image as') : t('保存图片', 'Save image'),
+  icon: menuIcon('download'), onSelect: saveAs ?? (() => downloadUrl(url, name)),
 });
 
 export const quoteItem = (onSelect: () => void, keys?: string): ContextMenuItem => ({

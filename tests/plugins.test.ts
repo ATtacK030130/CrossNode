@@ -57,6 +57,37 @@ test('plugin sources: folders, owner/repo, Git addresses with a branch, and ever
     assert.throws(() => parsePluginSource(bad), { code: 'PLUGIN_SOURCE_INVALID' }, bad);
 });
 
+test('per-turn plugin guidance replaces old settings and is withdrawn immediately', async t => {
+  const f = await setup(t);
+  const id = 'guidance';
+  const dir = await plugin(path.join(f.directory, id), {
+    'plugin.json': manifest(id),
+    'client.js': 'export default () => {}',
+    'host.mjs': `export default cn => {
+      cn.provideReplyImages();
+      cn.setTurnGuidance('standard');
+      cn.handle('select', value => cn.setTurnGuidance(value));
+    }`,
+  });
+  await f.call('plugins.install', { source: dir });
+  assert.equal(f.backend.sessions.pluginProvidesReplyImages!(), true);
+  const read = () => f.backend.sessions.pluginTurnGuidance!('fixture');
+  const select = (params: string | null) => f.call('plugins.call', { id, method: 'select', params });
+  assert.match(read(), /standard/);
+  for (let n = 0; n < 14; n++) assert.match(read(), /standard/);
+  await select('minimal');
+  assert.match(read(), /minimal/);
+  assert.doesNotMatch(read(), /standard/);
+  await assert.rejects(select('x'.repeat(601)));
+  await select(null);
+  assert.equal(read(), '');
+  await select('active');
+  assert.match(read(), /active/);
+  await f.call('plugins.set_enabled', { id, enabled: false });
+  assert.equal(read(), '');
+  assert.equal(f.backend.sessions.pluginProvidesReplyImages!(), false);
+});
+
 test('a folder plugin runs in place: calls, Crossnode RPC, events, reload, switch off and removal', async (t) => {
   const f = await setup(t);
   const dir = await plugin(path.join(f.directory, 'hello'), {

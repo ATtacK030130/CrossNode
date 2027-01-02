@@ -126,6 +126,12 @@ test('snapshotReplyImages snapshots project + external images, isolates overwrit
   await fs.writeFile(extPath, webpBytes);
   const extFileUrl = pathToFileURL(extPath).href;
 
+  // While a plugin is handling local bitmaps the host must not read a second copy.
+  assert.deepEqual(await snapshotReplyImages({
+    host: f.host, root: f.projectRoot, artifacts: f.artifacts, delegateBitmaps: true,
+    texts: [`![Plot](docs/plot.png)\n![Ext](${extFileUrl})`],
+  }), []);
+
   // Turn 1: snapshot both relative project image and external absolute image.
   const turn1 = await snapshotReplyImages({
     host: f.host,

@@ -454,6 +454,8 @@ export class Sessions {
   profiles?: AgentProfiles;
   extensions?: ManagedExtensions;
   private attachmentReader?: Artifacts;
+  pluginProvidesReplyImages?: () => boolean;
+  pluginTurnGuidance?: (conversationId: string) => string;
   memoryPromptContext?: (input: {
     conversation_id?: string | null;
     project_id: string;
@@ -1371,6 +1373,7 @@ export class Sessions {
       const texts = output.messages.map((m) => m.text).filter(Boolean);
       if (!texts.length) return;
       const snapshots = await snapshotReplyImages({
+        delegateBitmaps: this.pluginProvidesReplyImages?.() ?? false,
         host,
         root,
         artifacts: new Artifacts(this.db),
@@ -4257,7 +4260,10 @@ export class Sessions {
               .then((context) => projectRulesContext(context.files))
               .catch(() => undefined)
           : undefined;
-      const openingContext = (projectRules?.text ?? '') + memoryContext;
+      // Unlike opening memory, enabled plugins may change their settings between turns.
+      const pluginGuidance = conversationId && !args.control && turnGrant.permission_mode !== 'read_only'
+        && turnGrant.swarm?.role !== 'worker' ? this.pluginTurnGuidance?.(conversationId) ?? '' : '';
+      const openingContext = (projectRules?.text ?? '') + memoryContext + pluginGuidance;
       if (agentProfile && (conversationId || args.native_controls || args.provider === 'antigravity' || args.provider === 'minimax' || args.provider === 'zcode' || args.provider === 'grok' || args.provider === 'pi')) {
         // Native team jobs need the same owned control channel as ordinary chats.
         // A job-only runtime is closed after this run; it never becomes another conversation.
@@ -4284,7 +4290,7 @@ export class Sessions {
           memory_tokens: memoryContext ? estimateTokensForText(memoryContext) : 0,
           project_rules: projectRules?.files ?? [],
           extensions_prompt_tokens: extensionPrompt ? estimateTokensForText(extensionPrompt) : 0,
-          preamble_tokens: estimateTokensForText(permissionContext + subagentPolicyContext),
+          preamble_tokens: estimateTokensForText(permissionContext + subagentPolicyContext + pluginGuidance),
           attachment_tokens:
             (attachmentPrompt ? estimateTokensForText(attachmentPrompt) : 0) +
             (images?.length ? images.length * 1000 : 0),

@@ -18,6 +18,7 @@ test('message and pending attachment images preview in-app without opening popup
           import { MessageAttachments, PendingAttachments } from ${JSON.stringify(source + '/ui-chat-attachments.tsx')};
           import ${JSON.stringify(source + '/styles.css')};
           import ${JSON.stringify(source + '/styles-theme.css')};
+          import ${JSON.stringify(source + '/styles-file-viewer.css')};
           const attachments = [
             { artifact_id: 'artifact_small', name: 'small-shot.png', bytes: 1200, mime_type: 'image/png', kind: 'image' },
             { artifact_id: 'artifact_large', name: 'large-shot.png', bytes: 48000, mime_type: 'image/png', kind: 'image' },
@@ -192,6 +193,72 @@ test('message and pending attachment images preview in-app without opening popup
 
     const compactBox = (await page.locator('#compact .attachment-image').first().boundingBox())!;
     assert.ok(compactBox.height <= 30, `compact thumbnails stay one text line tall (got ${compactBox.height})`);
+    // Reproduce the Files pane ancestry. Its thumbnail's pointer-events rule must
+    // not apply to buttons in the top-layer dialog, which remains a DOM descendant.
+    await firstTrigger.click();
+    await viewer.locator('img').waitFor({ state: 'visible' });
+    await viewer.evaluate(dialog => {
+      dialog.parentElement!.classList.add('file-pane-image');
+      Object.defineProperty(navigator, 'clipboard', { value: { write: async () => {} } });
+    });
+    await viewer.getByRole('button', { name: '复制图片', exact: true }).click();
+    await viewer.getByText('已复制图片', { exact: true }).waitFor();
+    const download = page.waitForEvent('download');
+    await viewer.locator('a[download]').click();
+    assert.equal((await download).suggestedFilename(), 'small-shot.png');
+    await viewer.getByText('已请求下载图片', { exact: true }).waitFor();
+    await viewer.getByRole('button', { name: '放大图片' }).click();
+    assert.equal(await viewer.locator('.step-image-viewer-viewport').getAttribute('data-zoom'), 'zoomed');
+    await viewer.getByRole('button', { name: '缩小图片' }).click();
+    await viewer.getByRole('button', { name: '适应窗口' }).click();
+    assert.equal(await viewer.locator('.step-image-viewer-viewport').getAttribute('data-zoom'), 'fit');
+    await viewer.locator('.step-image-viewer-close').click();
+    await viewer.waitFor({ state: 'detached' });
+    // In the Windows shell both entry points use a picker. Cancellation and
+    // write errors must never turn into a second, automatic download.
+    let automaticDownloads = 0;
+    page.on('download', () => automaticDownloads++);
+    await page.evaluate(() => {
+      Object.defineProperty(Reflect.get(window, 'chrome'), 'webview', { value: {} });
+      const calls: string[] = [];
+      Object.assign(window, {
+        pickerCalls: calls,
+        showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+          calls.push(suggestedName);
+          if (calls.length === 1) throw new DOMException('canceled', 'AbortError');
+          const fail = calls.length === 2;
+          return {
+            createWritable: async () => {
+              const chunks: BlobPart[] = [];
+              return new WritableStream({
+                write(chunk) { chunks.push(chunk); },
+                async close() {
+                  if (fail) throw new Error('disk full');
+                  Reflect.set(window, 'saved', await new Blob(chunks).text());
+                },
+              });
+            },
+          };
+        },
+      });
+    });
+    await firstTrigger.click();
+    const save = viewer.getByRole('button', { name: '图片另存为' });
+    await save.click();
+    await viewer.getByText('已取消保存', { exact: true }).waitFor();
+    assert.equal(await viewer.locator('a[download]').count(), 0);
+    await save.click();
+    await viewer.getByText('图片保存失败，请重试', { exact: true }).waitFor();
+    assert.equal(await viewer.getByText('图片已保存', { exact: true }).count(), 0);
+    await viewer.locator('img').click({ button: 'right' });
+    await viewer.locator('[data-item-id="save-image"]').click();
+    await viewer.getByText('图片已保存', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'pickerCalls')), Array(3).fill('small-shot.png'));
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'saved')), smallSvg);
+    await page.evaluate(() => { Reflect.set(window, 'showSaveFilePicker', undefined); });
+    await save.click();
+    await viewer.getByText('当前版本不支持另存为，请更新 WebView2', { exact: true }).waitFor();
+    assert.equal(automaticDownloads, 0);
     assert.equal(popups, 0);
     assert.deepEqual(errors, []);
   });
