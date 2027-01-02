@@ -307,6 +307,7 @@ export class Conversations {
   private stopping = false;
   private readonly liveProjections = new Map<string, LiveProjectionEntry>();
   private selectTurnStmt?: StatementSync;
+  private selectTurnForReadStmt?: StatementSync;
   private selectProviderStmt?: StatementSync;
   private updateTurnOutputStmt?: StatementSync;
   private touchConversationStmt?: StatementSync;
@@ -655,14 +656,14 @@ export class Conversations {
     ).get(id, last) : undefined;
   }
   /** Query results are fresh objects. Overlay the uncheckpointed suffix without writing on reads. */
-  private withLiveOutput(row: Row): Row {
+  private withLiveOutput(row: Row): ConversationOutputProjection | null {
     const pending = this.liveProjections.get(String(row.id));
     if (pending?.dirty && pending.projection) {
       row.assistant_text = pending.projection.text;
       row.output_truncated = Number(pending.projection.truncated);
-      row.projection_json = JSON.stringify(pending.projection);
+      return pending.projection;
     }
-    return row;
+    return null;
   }
   private pathRows(id: string, summary = false): Row[] {
     const select = summary
@@ -3062,11 +3063,19 @@ export class Conversations {
     return row ? format(row) : undefined;
   }
   getTurn(id: string, options: { extensionView?: 'full' | 'changes' } = {}): ConversationTurn {
-    const row = (this.selectTurnStmt ??= this.db.prepare(
-      'SELECT * FROM conversation_turns WHERE id=?',
-    )).get(id);
+    const livePending = this.liveProjections.get(id);
+    const hasDirtyLiveProjection = Boolean(livePending?.dirty && livePending.projection);
+    const row = (this.selectTurnForReadStmt ??= this.db.prepare(
+      `SELECT id,conversation_id,kind,text,attachments_json,assistant_text,status,error_json,
+         context_reset,output_truncated,created_at,updated_at,context_json,
+         CASE WHEN ? AND projection_json IS NOT NULL AND projection_json <> ''
+           THEN json_extract(projection_json, '$.input_anchors')
+           ELSE NULL
+         END AS input_anchors_json
+       FROM conversation_turns WHERE id=?`,
+    )).get(hasDirtyLiveProjection ? 0 : 1, id);
     if (!row) fail('NOT_FOUND', 'Conversation turn not found.');
-    this.withLiveOutput(row);
+    const liveProjection = this.withLiveOutput(row);
     const savedError=parse<{code:string;message:string;usage_limit?:UsageLimitFailureMeta}|null>(row.error_json,null);
     const wantsChangesOnly =
       options.extensionView === 'changes' &&
@@ -3173,9 +3182,9 @@ export class Conversations {
       text: String(row.text),
       attachments: parse(row.attachments_json, []),
       assistant_text: String(row.assistant_text),
-      input_anchors: (parse<Record<string, unknown>>(row.projection_json, {}).input_anchors as
-        | Array<{ id: string; offset: number; text?: string }>
-        | undefined) ?? [],
+      input_anchors: liveProjection
+        ? (liveProjection.input_anchors ? liveProjection.input_anchors.map((anchor) => ({ ...anchor })) : [])
+        : (parse<Array<{ id: string; offset: number; text?: string }> | null>(row.input_anchors_json, null) ?? []),
       assistant_output: this.assistantOutputs.read(
         id,
         session?.status ?? String(row.status),

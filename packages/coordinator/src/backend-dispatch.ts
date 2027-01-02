@@ -1182,6 +1182,7 @@ export async function dispatchManagementProcedure(
         return prepared;
       } finally {
         backend.conversationPermissionChanges.delete(p.conversation_id);
+        backend.sessions?.conversationRuntimes?.requestConversationIdleTrim?.(p.conversation_id);
       }
     }
     const updated = backend.conversations.update(p);
@@ -1265,6 +1266,7 @@ export async function dispatchManagementProcedure(
       return created;
     } finally {
       backend.conversationForksInFlight.delete(p.conversation_id);
+      backend.sessions?.conversationRuntimes?.requestConversationIdleTrim?.(p.conversation_id);
     }
   }
   if (method === 'conversations.branches') return backend.conversations.branches(p);

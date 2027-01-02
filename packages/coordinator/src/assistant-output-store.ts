@@ -1,5 +1,6 @@
 import type { DatabaseSync, StatementSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import type { AssistantOutput } from '../../contracts/src/assistant-output.ts';
 import { hasPlanPayload, sanitizePlan, type Plan } from '../../contracts/src/plan.ts';
 import { assistantOutputView, projectAssistantOutput } from './assistant-output.ts';
@@ -57,6 +58,40 @@ export function legacyAssistantOutput(text: string, status: string, truncated = 
   };
 }
 
+export const PROJECTION_HEAD_CODE_POINTS = 256;
+
+/**
+ * Extract the first `maxCodePoints` Unicode code points to match SQLite `substr(col, 1, N)`,
+ * copying into a detached buffer so V8 never retains the full parent JSON string via SlicedString.
+ */
+export function projectionJsonHead(
+  text: string,
+  maxCodePoints = PROJECTION_HEAD_CODE_POINTS,
+): string {
+  const len = text.length;
+  if (len <= maxCodePoints) return text;
+  let units = 0;
+  let points = 0;
+  while (units < len && points < maxCodePoints) {
+    const code = text.charCodeAt(units);
+    if (code >= 0xd800 && code <= 0xdbff && units + 1 < len) {
+      const next = text.charCodeAt(units + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        units += 2;
+        points++;
+        continue;
+      }
+    }
+    units++;
+    points++;
+  }
+  return Buffer.from(text.slice(0, units), 'utf16le').toString('utf16le');
+}
+
+function hashEncoded(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
+}
+
 const MEM_CACHE_MAX = 64;
 const PLAN_MEM_CACHE_MAX = 2048;
 interface PlanMemCacheEntry {
@@ -70,21 +105,42 @@ interface MemCacheEntry {
   cacheVersion: number;
   cursor: number;
   incomplete: number;
-  // Keep the last persisted checkpoint separate from a newer, replayable
-  // in-memory suffix. A replaced or invalidated SQLite row wins on every read.
-  encoded: string;
+  // Keep lightweight checkpoint metadata (UTF-8 byte length, detached 256-code-point prefix,
+  // and SHA-256 digest) separate from a newer, replayable in-memory suffix without retaining
+  // a duplicate full JSON string alongside the parsed projection.
+  encodedLength: number;
+  encodedHead: string;
+  encodedHash: string;
+  reconciledKind?: string;
   checkpointCursor: number;
   checkpointAt: number;
   projection: AssistantOutputProjection;
 }
 
+const sharedMemCaches = new WeakMap<DatabaseSync, Map<string, MemCacheEntry>>();
+const sharedPlanCaches = new WeakMap<DatabaseSync, Map<string, PlanMemCacheEntry>>();
+
+function getSharedMap<V>(
+  registry: WeakMap<DatabaseSync, Map<string, V>>,
+  db: DatabaseSync,
+): Map<string, V> {
+  let map = registry.get(db);
+  if (!map) {
+    map = new Map<string, V>();
+    registry.set(db, map);
+  }
+  return map;
+}
+
 /** Rebuildable display cache. Source events and the legacy transcript are never overwritten. */
 export class AssistantOutputStore {
   private readonly db: DatabaseSync;
-  private readonly memCache = new Map<string, MemCacheEntry>();
-  private readonly planCache = new Map<string, PlanMemCacheEntry>();
+  private readonly memCache: Map<string, MemCacheEntry>;
+  private readonly planCache: Map<string, PlanMemCacheEntry>;
   private provider?: StatementSync;
-  private cachedView?: StatementSync;
+  private cachedViewMeta?: StatementSync;
+  private cachedViewJson?: StatementSync;
+  private cachedCursor?: StatementSync;
   private cachedPlanMeta?: StatementSync;
   private cachedPlanJson?: StatementSync;
   private hasNewerEvent?: StatementSync;
@@ -92,10 +148,17 @@ export class AssistantOutputStore {
   private saveView?: StatementSync;
   constructor(db: DatabaseSync) {
     this.db = db;
+    this.memCache = getSharedMap(sharedMemCaches, db);
+    this.planCache = getSharedMap(sharedPlanCaches, db);
     db.exec(`CREATE TABLE IF NOT EXISTS assistant_output_views(
       session_id TEXT PRIMARY KEY,provider TEXT NOT NULL,cache_version INTEGER NOT NULL,
       event_cursor INTEGER NOT NULL,projection_json TEXT NOT NULL,incomplete INTEGER NOT NULL DEFAULT 0
     );`);
+  }
+
+  private touchMemCache(sessionId: string, entry: MemCacheEntry) {
+    this.memCache.delete(sessionId);
+    this.memCache.set(sessionId, entry);
   }
 
   private cacheProjection(sessionId: string, entry: MemCacheEntry) {
@@ -217,34 +280,54 @@ export class AssistantOutputStore {
           : provider === 'minimax' || provider === 'zcode'
             ? EXTENDED_PLAN_CACHE_VERSION
             : PLAN_CACHE_VERSION;
-    const cached = (this.cachedView ??= this.db.prepare('SELECT * FROM assistant_output_views WHERE session_id=?')).get(sessionId);
+    // Query inline row metadata (octet_length uses SQLite header-only OPFLAG_TYPEOFARG|LENGTHARG)
+    // and prefix first; only materialize full projection_json on a cold or invalidated cache entry.
+    const viewMetaStmt = (this.cachedViewMeta ??= this.db.prepare(
+      `SELECT provider, cache_version, event_cursor, incomplete,
+              octet_length(projection_json) AS json_len,
+              substr(projection_json, 1, ${PROJECTION_HEAD_CODE_POINTS}) AS json_head
+       FROM assistant_output_views WHERE session_id=?`,
+    ));
+    const viewJsonStmt = (this.cachedViewJson ??= this.db.prepare(
+      'SELECT projection_json FROM assistant_output_views WHERE session_id=?',
+    ));
+    const cachedMeta = viewMetaStmt.get(sessionId);
     let cursor = 0;
     let projection: AssistantOutputProjection | undefined;
     let memHit = false;
+    let dbLoaded = false;
+    let dbEncoded: string | undefined;
     const mem = this.memCache.get(sessionId);
-    if (cached?.cache_version === cacheVersion && cached.provider === provider) {
-      const dbCursor = Number(cached.event_cursor);
-      const dbIncomplete = Number(cached.incomplete);
-      const dbEncoded = String(cached.projection_json);
+    if (cachedMeta?.cache_version === cacheVersion && cachedMeta.provider === provider) {
+      const dbCursor = Number(cachedMeta.event_cursor);
+      const dbIncomplete = Number(cachedMeta.incomplete);
+      const dbJsonLen = Number(cachedMeta.json_len);
+      const dbJsonHead = String(cachedMeta.json_head);
       if (
         mem &&
         mem.provider === provider &&
         mem.cacheVersion === cacheVersion &&
         mem.checkpointCursor === dbCursor &&
         mem.incomplete === dbIncomplete &&
-        mem.encoded === dbEncoded
+        mem.encodedLength === dbJsonLen &&
+        mem.encodedHead === dbJsonHead
       ) {
         projection = mem.projection;
         cursor = mem.cursor;
         memHit = true;
       } else {
-        try {
-          const parsed = JSON.parse(dbEncoded);
-          if (parsed?.version === 1 && Array.isArray(parsed.messages)) {
-            projection = projectAssistantOutput(provider, parsed, {});
-            cursor = dbCursor;
-          }
-        } catch { /* A corrupt display cache is rebuilt from authoritative events. */ }
+        const fullRow = viewJsonStmt.get(sessionId);
+        if (typeof fullRow?.projection_json === 'string') {
+          dbEncoded = fullRow.projection_json;
+          try {
+            const parsed = JSON.parse(dbEncoded);
+            if (parsed?.version === 1 && Array.isArray(parsed.messages)) {
+              projection = projectAssistantOutput(provider, parsed, {});
+              cursor = dbCursor;
+              dbLoaded = true;
+            }
+          } catch { /* A corrupt display cache is rebuilt from authoritative events. */ }
+        }
       }
     }
     const events = (this.eventsAfter ??= this.db.prepare(
@@ -253,7 +336,7 @@ export class AssistantOutputStore {
     let processed = 0;
     let rebuilding = false;
     let onlyDeltas = true;
-    let malformed = cursor > 0 && cached?.incomplete === 1;
+    let malformed = cursor > 0 && Number(cachedMeta?.incomplete) === 1;
     let pendingActivity: Record<string, unknown> | undefined;
     const flushActivity = () => {
       if (!pendingActivity) return;
@@ -295,34 +378,37 @@ export class AssistantOutputStore {
       cursor = Number(event.seq);
     }
     flushActivity();
-    let projectionChanged = !memHit || processed > 0;
+    let terminalReconciled = false;
+    let reconciledKind: string | undefined =
+      memHit && processed === 0 ? mem?.reconciledKind : undefined;
     // Runtime teardown is distinct from the protocol's final-answer signal. Never
     // manufacture a successful final answer from a process exit or a job status.
     if (!rebuilding && projection && !active.has(status) &&
       (projection.status === 'streaming' || ['failed', 'cancelled', 'unknown'].includes(status) ||
         projection.images?.some((image) => image.status === 'generating'))) {
-      projection = projectAssistantOutput(provider as Provider, projection, {
-        kind: status === 'failed' || status === 'cancelled' ? 'session.' + status :
-          status === 'succeeded' ? 'session.succeeded' : 'session.unknown',
-      });
-      projectionChanged = true;
+      const terminalKind = status === 'failed' || status === 'cancelled' ? 'session.' + status :
+        status === 'succeeded' ? 'session.succeeded' : 'session.unknown';
+      if (reconciledKind !== terminalKind) {
+        projection = projectAssistantOutput(provider as Provider, projection, {
+          kind: terminalKind,
+        });
+        terminalReconciled = true;
+        reconciledKind = terminalKind;
+      }
     }
     if (projection) {
-      const dirty = memHit && mem && mem.cursor !== mem.checkpointCursor;
+      const projectionChanged = processed > 0 || terminalReconciled;
+      const dirty = memHit && mem !== undefined && mem.cursor !== mem.checkpointCursor;
       const now = performance.now();
       // Keep first paint, cache migrations, rebuilds and all boundary events
       // durable. The source journal already contains every streaming delta.
       if (memHit && mem && !rebuilding && !malformed && active.has(status) &&
           now - mem.checkpointAt < 1000 && !this.db.isTransaction && onlyDeltas) {
-        if (projectionChanged) this.cacheProjection(sessionId, { ...mem, projection, cursor });
-      } else if (projectionChanged || dirty) {
-        const encoded = JSON.stringify(projection);
-        if (cached?.event_cursor !== cursor || cached?.projection_json !== encoded || cached?.cache_version !== cacheVersion || cached?.incomplete !== Number(malformed))
-          (this.saveView ??= this.db.prepare(`INSERT INTO assistant_output_views VALUES(?,?,?,?,?,?)
-            ON CONFLICT(session_id) DO UPDATE SET provider=excluded.provider,cache_version=excluded.cache_version,
-            event_cursor=excluded.event_cursor,projection_json=excluded.projection_json,incomplete=excluded.incomplete`)).run(
-            sessionId, provider, cacheVersion, cursor, encoded, Number(malformed),
-          );
+        if (projectionChanged) this.cacheProjection(sessionId, { ...mem, projection, cursor, reconciledKind });
+        else this.touchMemCache(sessionId, mem);
+      } else if (memHit && mem && !projectionChanged && !dirty) {
+        this.touchMemCache(sessionId, mem);
+      } else if (!memHit && dbLoaded && dbEncoded !== undefined && !projectionChanged) {
         this.cacheProjection(sessionId, {
           provider,
           cacheVersion,
@@ -330,7 +416,47 @@ export class AssistantOutputStore {
           incomplete: Number(malformed),
           checkpointCursor: cursor,
           checkpointAt: now,
-          encoded,
+          encodedLength: Number(cachedMeta!.json_len),
+          encodedHead: String(cachedMeta!.json_head),
+          encodedHash: hashEncoded(dbEncoded),
+          reconciledKind,
+          projection,
+        });
+      } else {
+        const encoded = JSON.stringify(projection);
+        const encodedLength = Buffer.byteLength(encoded, 'utf8');
+        const encodedHead = projectionJsonHead(encoded);
+        const encodedHash = hashEncoded(encoded);
+        const incompleteInt = Number(malformed);
+        const unchangedInDb = memHit && mem
+          ? mem.checkpointCursor === cursor &&
+            mem.cacheVersion === cacheVersion &&
+            mem.incomplete === incompleteInt &&
+            mem.encodedLength === encodedLength &&
+            mem.encodedHead === encodedHead &&
+            mem.encodedHash === encodedHash
+          : dbLoaded &&
+            Number(cachedMeta?.event_cursor) === cursor &&
+            cachedMeta?.cache_version === cacheVersion &&
+            Number(cachedMeta?.incomplete) === incompleteInt &&
+            dbEncoded === encoded;
+        if (!unchangedInDb)
+          (this.saveView ??= this.db.prepare(`INSERT INTO assistant_output_views VALUES(?,?,?,?,?,?)
+            ON CONFLICT(session_id) DO UPDATE SET provider=excluded.provider,cache_version=excluded.cache_version,
+            event_cursor=excluded.event_cursor,projection_json=excluded.projection_json,incomplete=excluded.incomplete`)).run(
+            sessionId, provider, cacheVersion, cursor, encoded, incompleteInt,
+          );
+        this.cacheProjection(sessionId, {
+          provider,
+          cacheVersion,
+          cursor,
+          incomplete: incompleteInt,
+          checkpointCursor: cursor,
+          checkpointAt: now,
+          encodedLength,
+          encodedHead,
+          encodedHash,
+          reconciledKind,
           projection,
         });
       }
@@ -361,7 +487,9 @@ export class AssistantOutputStore {
   cursor(sessionId: string): number {
     const mem = this.memCache.get(sessionId);
     if (mem) return mem.cursor;
-    const row = (this.cachedView ??= this.db.prepare('SELECT * FROM assistant_output_views WHERE session_id=?')).get(sessionId);
+    const row = (this.cachedCursor ??= this.db.prepare(
+      'SELECT event_cursor FROM assistant_output_views WHERE session_id=?',
+    )).get(sessionId);
     return typeof row?.event_cursor === 'number' ? row.event_cursor : 0;
   }
 }

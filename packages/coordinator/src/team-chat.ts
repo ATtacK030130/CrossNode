@@ -1,10 +1,16 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { Buffer } from 'node:buffer';
 import { hash } from '../../p0-host/src/hash.ts';
 import { CrossnodeError } from '../../contracts/src/index.ts';
 import type { Host } from '../../p0-host/src/host.ts';
 import type { TeamStore } from '../../teams/src/store.ts';
 import { teamChatNotice } from './team-chat-notice.ts';
-import { AssistantOutputStore, legacyAssistantOutput } from './assistant-output-store.ts';
+import {
+  AssistantOutputStore,
+  PROJECTION_HEAD_CODE_POINTS,
+  legacyAssistantOutput,
+  projectionJsonHead,
+} from './assistant-output-store.ts';
 import type {
   TeamChatItem,
   TeamChatPage,
@@ -17,6 +23,32 @@ import {
   type ConversationOutputProjection,
 } from './conversation-output.ts';
 
+const TEAM_PROJECTION_CACHE_MAX = 128;
+
+interface TeamProjectionCacheEntry {
+  sessionId: string;
+  cursor: number;
+  encodedLength: number;
+  encodedHead: string;
+  projection: ConversationOutputProjection | null;
+}
+
+const sharedTeamProjectionCaches = new WeakMap<
+  DatabaseSync,
+  Map<string, TeamProjectionCacheEntry>
+>();
+
+function getSharedTeamProjectionCache(
+  db: DatabaseSync,
+): Map<string, TeamProjectionCacheEntry> {
+  let map = sharedTeamProjectionCaches.get(db);
+  if (!map) {
+    map = new Map<string, TeamProjectionCacheEntry>();
+    sharedTeamProjectionCaches.set(db, map);
+  }
+  return map;
+}
+
 /** Owner-facing assistant text projection. Raw native events stay in execution details. */
 export class TeamChat {
   private db: DatabaseSync;
@@ -24,6 +56,12 @@ export class TeamChat {
   private host: (projectId: string) => Host;
   private activity?: (sessionId: string) => TeamChatItem['activity'];
   private assistantOutputs: AssistantOutputStore;
+  private readonly projectionCache: Map<string, TeamProjectionCacheEntry>;
+  private sessionProviderStmt?: StatementSync;
+  private projectionMetaStmt?: StatementSync;
+  private projectionJsonStmt?: StatementSync;
+  private eventsAfterStmt?: StatementSync;
+  private saveProjectionStmt?: StatementSync;
   constructor(
     db: DatabaseSync,
     store: TeamStore,
@@ -35,11 +73,24 @@ export class TeamChat {
     this.host = host;
     this.activity = activity;
     this.assistantOutputs = new AssistantOutputStore(db);
+    this.projectionCache = getSharedTeamProjectionCache(db);
     db.exec(`CREATE TABLE IF NOT EXISTS team_chat_items(
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,team_id TEXT NOT NULL,
       payload_json TEXT NOT NULL
     ); CREATE INDEX IF NOT EXISTS team_chat_team ON team_chat_items(team_id,sequence);
     CREATE TABLE IF NOT EXISTS team_chat_projection(job_id TEXT PRIMARY KEY,session_id TEXT NOT NULL,event_cursor INTEGER NOT NULL,projection_json TEXT NOT NULL);`);
+  }
+  private touchProjectionCache(jobId: string, entry: TeamProjectionCacheEntry) {
+    this.projectionCache.delete(jobId);
+    this.projectionCache.set(jobId, entry);
+  }
+  private setProjectionCache(jobId: string, entry: TeamProjectionCacheEntry) {
+    if (this.projectionCache.has(jobId)) this.projectionCache.delete(jobId);
+    else if (this.projectionCache.size >= TEAM_PROJECTION_CACHE_MAX) {
+      const oldest = this.projectionCache.keys().next().value;
+      if (oldest !== undefined) this.projectionCache.delete(oldest);
+    }
+    this.projectionCache.set(jobId, entry);
   }
   page(teamId: string, before: number | undefined, limit: number): TeamChatPage {
     const team = this.store.get(teamId),
@@ -185,9 +236,13 @@ export class TeamChat {
     ) {
       const result = projectReply(latestTerminal);
       const encoded = JSON.stringify(result);
-      this.db
-        .prepare('UPDATE team_chat_items SET payload_json=? WHERE id=? AND payload_json<>?')
-        .run(encoded, result.id, encoded);
+      const existing = this.db
+        .prepare('SELECT payload_json FROM team_chat_items WHERE id=?')
+        .get(result.id);
+      if (existing && existing.payload_json !== encoded)
+        this.db
+          .prepare('UPDATE team_chat_items SET payload_json=? WHERE id=? AND payload_json<>?')
+          .run(encoded, result.id, encoded);
     }
     const latest = this.db
       .prepare(
@@ -251,23 +306,68 @@ export class TeamChat {
   ): Omit<TeamChatItem, 'sequence'> {
     let projection: ConversationOutputProjection | null = null;
     if (job.session_id && project) {
-      const session = this.db
-        .prepare('SELECT provider FROM agent_sessions WHERE id=?')
-        .get(job.session_id);
-      const cached = this.db
-        .prepare('SELECT * FROM team_chat_projection WHERE job_id=?')
-        .get(job.id);
-      let cursor = cached?.session_id === job.session_id ? Number(cached.event_cursor) : 0;
-      projection =
-        cached?.session_id === job.session_id ? JSON.parse(String(cached.projection_json)) : null;
+      const session = (this.sessionProviderStmt ??= this.db.prepare(
+        'SELECT provider FROM agent_sessions WHERE id=?',
+      )).get(job.session_id);
+      const metaStmt = (this.projectionMetaStmt ??= this.db.prepare(
+        `SELECT session_id, event_cursor,
+                octet_length(projection_json) AS json_len,
+                substr(projection_json, 1, ${PROJECTION_HEAD_CODE_POINTS}) AS json_head
+         FROM team_chat_projection WHERE job_id=?`,
+      ));
+      const jsonStmt = (this.projectionJsonStmt ??= this.db.prepare(
+        'SELECT projection_json FROM team_chat_projection WHERE job_id=?',
+      ));
+      const cachedMeta = metaStmt.get(job.id);
+      let cursor = 0;
+      let memHit = false;
+      let dbLoaded = false;
+      let dbEncoded: string | undefined;
+      const mem = this.projectionCache.get(job.id);
+      if (cachedMeta?.session_id === job.session_id) {
+        const dbCursor = Number(cachedMeta.event_cursor);
+        const dbJsonLen = Number(cachedMeta.json_len);
+        const dbJsonHead = String(cachedMeta.json_head);
+        if (
+          mem &&
+          mem.sessionId === job.session_id &&
+          mem.cursor === dbCursor &&
+          mem.encodedLength === dbJsonLen &&
+          mem.encodedHead === dbJsonHead
+        ) {
+          projection = mem.projection;
+          cursor = mem.cursor;
+          memHit = true;
+        } else {
+          const fullRow = jsonStmt.get(job.id);
+          if (typeof fullRow?.projection_json === 'string') {
+            dbEncoded = fullRow.projection_json;
+            try {
+              const parsed = JSON.parse(dbEncoded);
+              if (
+                parsed === null ||
+                (typeof parsed === 'object' &&
+                  !Array.isArray(parsed) &&
+                  typeof parsed.text === 'string')
+              ) {
+                projection = parsed;
+                cursor = dbCursor;
+                dbLoaded = true;
+              }
+            } catch {
+              /* A corrupt team_chat_projection row is rebuilt from session_events. */
+            }
+          }
+        }
+      }
       if (session && ['claude', 'codex', 'dsh'].includes(String(session.provider))) {
-        // At most 4096 sanitized events per job per refresh; later polls continue from the cursor.
-        const events = this.db
-          .prepare(
-            'SELECT seq,kind,payload_json FROM session_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT 4096',
-          )
-          .all(job.session_id, cursor);
+        // Stream at most 4096 sanitized events per job per refresh; later polls continue from the cursor.
+        const events = (this.eventsAfterStmt ??= this.db.prepare(
+          'SELECT seq,kind,payload_json FROM session_events WHERE session_id=? AND seq>? ORDER BY seq LIMIT 4096',
+        )).iterate(job.session_id, cursor);
+        let processed = 0;
         for (const event of events) {
+          processed++;
           projection = projectConversationOutput(
             session.provider as 'claude' | 'codex' | 'dsh',
             projection,
@@ -275,13 +375,45 @@ export class TeamChat {
           );
           cursor = Number(event.seq);
         }
-        const encoded = JSON.stringify(projection);
-        if (cached?.session_id !== job.session_id || cached.event_cursor !== cursor || cached.projection_json !== encoded)
-          this.db
-            .prepare(
+        if (memHit && processed === 0) {
+          this.touchProjectionCache(job.id, mem!);
+        } else if (dbLoaded && processed === 0) {
+          this.setProjectionCache(job.id, {
+            sessionId: job.session_id,
+            cursor,
+            encodedLength: Number(cachedMeta!.json_len),
+            encodedHead: String(cachedMeta!.json_head),
+            projection,
+          });
+        } else {
+          const encoded = JSON.stringify(projection);
+          if (
+            !dbLoaded ||
+            Number(cachedMeta!.event_cursor) !== cursor ||
+            dbEncoded !== encoded
+          ) {
+            (this.saveProjectionStmt ??= this.db.prepare(
               'INSERT INTO team_chat_projection VALUES(?,?,?,?) ON CONFLICT(job_id) DO UPDATE SET session_id=excluded.session_id,event_cursor=excluded.event_cursor,projection_json=excluded.projection_json',
-            )
-            .run(job.id, job.session_id, cursor, encoded);
+            )).run(job.id, job.session_id, cursor, encoded);
+          }
+          this.setProjectionCache(job.id, {
+            sessionId: job.session_id,
+            cursor,
+            encodedLength: Buffer.byteLength(encoded, 'utf8'),
+            encodedHead: projectionJsonHead(encoded),
+            projection,
+          });
+        }
+      } else if (memHit) {
+        this.touchProjectionCache(job.id, mem!);
+      } else if (dbLoaded) {
+        this.setProjectionCache(job.id, {
+          sessionId: job.session_id,
+          cursor,
+          encodedLength: Number(cachedMeta!.json_len),
+          encodedHead: String(cachedMeta!.json_head),
+          projection,
+        });
       }
     }
     const own = reports.filter((report) => report.job_id === job.id),

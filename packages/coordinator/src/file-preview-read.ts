@@ -187,10 +187,13 @@ export async function resolveOwnerFilePath(
 // Generated, vendored and tool folders: a bare name in a reply means a source file.
 const SKIPPED_DIRECTORIES = new Set(['node_modules', 'dist', 'build', 'target', 'out', 'coverage', 'vendor',
   '__pycache__', 'venv', 'bower_components']);
+const NAME_COLLATOR = new Intl.Collator();
 const INDEX_LIMIT = 50_000;
 const INDEX_MAX_ROOTS = 32;
 // Idle target. Fresh indexes can exceed it up to the existing 32-root cap.
 const INDEX_TARGET_PATHS = 4 * INDEX_LIMIT;
+const READDIR_CONCURRENCY = 16;
+const LOCATE_RESOLVE_CONCURRENCY = 8;
 const DEFAULT_LOCATE_LIMIT = 10;
 
 export const PROJECT_INDEX_TTL_MS = 30_000;
@@ -210,6 +213,23 @@ export type LocateProjectFilesResult = {
 
 const indexes = new Map<string, CachedProjectIndex>();
 let trimTimer: ReturnType<typeof setTimeout> | undefined;
+let trimDeadline: number | undefined;
+
+function clearTrimTimer() {
+  if (trimTimer !== undefined) {
+    clearTimeout(trimTimer);
+    trimTimer = undefined;
+  }
+  trimDeadline = undefined;
+}
+
+function settledIndexPaths(): number {
+  let paths = 0;
+  for (const entry of indexes.values()) {
+    paths += entry.settled?.index.pathCount ?? 0;
+  }
+  return paths;
+}
 
 function clearIndexEntry(entry: CachedProjectIndex | undefined) {
   if (!entry) return;
@@ -227,32 +247,45 @@ function touchIndexEntry(root: string, entry: CachedProjectIndex) {
       indexes.delete(oldestKey);
       if (indexes.size <= INDEX_MAX_ROOTS) break;
     }
+    if (trimTimer !== undefined && settledIndexPaths() <= INDEX_TARGET_PATHS) {
+      clearTrimTimer();
+    }
   }
 }
 
 // Recount the small root map on publication or deferred trim. Keep the same
 // inclusive freshness window as getProjectIndex to avoid evicting a hot set.
-function trimIndexPaths(now: number) {
-  let paths = 0;
-  let delay = PROJECT_INDEX_TTL_MS + 1;
-  for (const entry of indexes.values()) paths += entry.settled?.index.pathCount ?? 0;
+function trimIndexPaths(now: number, clock: () => number = Date.now) {
+  let paths = settledIndexPaths();
+  let nextDeadline = Infinity;
   for (const [root, entry] of indexes) {
     if (paths <= INDEX_TARGET_PATHS) break;
     // Keep stale hits available while a shared refresh is in progress.
     if (entry.inFlight || !entry.settled?.index.pathCount) continue;
     const age = now - entry.settled.completedAt;
     if (age <= PROJECT_INDEX_TTL_MS) {
-      delay = Math.min(delay, PROJECT_INDEX_TTL_MS + 1 - age);
+      nextDeadline = Math.min(nextDeadline, entry.settled.completedAt + PROJECT_INDEX_TTL_MS + 1);
       continue;
     }
     paths -= entry.settled.index.pathCount;
     clearIndexEntry(entry);
     indexes.delete(root);
   }
-  if (paths > INDEX_TARGET_PATHS && !trimTimer) {
+  if (paths <= INDEX_TARGET_PATHS) {
+    clearTrimTimer();
+    return;
+  }
+  const deadline = Number.isFinite(nextDeadline) ? nextDeadline : now + PROJECT_INDEX_TTL_MS + 1;
+  if (trimTimer === undefined || trimDeadline === undefined || deadline < trimDeadline) {
+    clearTrimTimer();
+    const currentNow = Date.now();
+    const baseNow = currentNow >= now && currentNow <= deadline ? currentNow : now;
+    const delay = Math.max(0, deadline - baseNow);
+    trimDeadline = deadline;
     trimTimer = setTimeout(() => {
       trimTimer = undefined;
-      trimIndexPaths(Date.now());
+      trimDeadline = undefined;
+      trimIndexPaths(Math.max(clock(), deadline), clock);
     }, delay);
     trimTimer.unref();
   }
@@ -260,8 +293,7 @@ function trimIndexPaths(now: number) {
 
 export function invalidateProjectIndex(root?: string) {
   if (root === undefined) {
-    clearTimeout(trimTimer);
-    trimTimer = undefined;
+    clearTrimTimer();
     for (const entry of indexes.values()) {
       clearIndexEntry(entry);
     }
@@ -280,35 +312,72 @@ export function invalidateProjectIndex(root?: string) {
       indexes.delete(key);
     }
   }
+  if (trimTimer !== undefined && settledIndexPaths() <= INDEX_TARGET_PATHS) {
+    clearTrimTimer();
+  }
 }
 
 export function projectIndexCacheStats(): { size: number } {
   return { size: indexes.size };
 }
 
+async function readSortedDirectoryEntries(root: string, directory: string): Promise<Dirent[] | null> {
+  let entries: Dirent[];
+  try {
+    entries = await fs.readdir(path.join(root, directory), { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const kept: Dirent[] = [];
+  for (const entry of entries) {
+    if (entry.name.startsWith('.')) continue;
+    if (entry.isDirectory()) {
+      if (!SKIPPED_DIRECTORIES.has(entry.name)) kept.push(entry);
+      continue;
+    }
+    if (entry.isFile()) kept.push(entry);
+  }
+  if (kept.length > 1) {
+    kept.sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
+  }
+  return kept;
+}
+
 async function projectIndex(root: string): Promise<ProjectIndex> {
   const names = new Map<string, string[]>();
-  let count = 0, truncated = false;
+  let count = 0;
+  let truncated = false;
   // Breadth first, so shallow files are listed first and survive the size limit.
   let level = [''];
   while (level.length && !truncated) {
     const next: string[] = [];
-    for (const directory of level) {
-      let entries: Dirent[];
-      try { entries = await fs.readdir(path.join(root, directory), { withFileTypes: true }); } catch { continue; }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
-      for (const entry of entries) {
-        if (entry.name.startsWith('.')) continue;
-        const relative = directory ? directory + '/' + entry.name : entry.name;
-        if (entry.isDirectory()) { if (!SKIPPED_DIRECTORIES.has(entry.name)) next.push(relative); continue; }
-        if (!entry.isFile()) continue;
-        if (count === INDEX_LIMIT) { truncated = true; break; }
-        count++;
-        const key = entry.name.toLowerCase();
-        const list = names.get(key);
-        if (list) list.push(relative); else names.set(key, [relative]);
+    for (let offset = 0; offset < level.length && !truncated; offset += READDIR_CONCURRENCY) {
+      const batch = level.slice(offset, offset + READDIR_CONCURRENCY);
+      const batchEntries = await Promise.all(
+        batch.map((directory) => readSortedDirectoryEntries(root, directory)),
+      );
+      for (let i = 0; i < batch.length; i++) {
+        const entries = batchEntries[i];
+        if (!entries) continue;
+        const directory = batch[i]!;
+        for (const entry of entries) {
+          const relative = directory ? directory + '/' + entry.name : entry.name;
+          if (entry.isDirectory()) {
+            next.push(relative);
+            continue;
+          }
+          if (count === INDEX_LIMIT) {
+            truncated = true;
+            break;
+          }
+          count++;
+          const key = entry.name.toLowerCase();
+          const list = names.get(key);
+          if (list) list.push(relative);
+          else names.set(key, [relative]);
+        }
+        if (truncated) break;
       }
-      if (truncated) break;
     }
     level = next;
   }
@@ -326,7 +395,7 @@ function startIndexScan(
       if (entry.inFlight === scan && indexes.get(root) === entry) {
         entry.settled = { index, completedAt: now() };
         entry.inFlight = null;
-        trimIndexPaths(entry.settled.completedAt);
+        trimIndexPaths(entry.settled.completedAt, now);
       }
       return index;
     },
@@ -335,6 +404,8 @@ function startIndexScan(
         entry.inFlight = null;
         if (!entry.settled && indexes.get(root) === entry) {
           indexes.delete(root);
+        } else if (entry.settled && indexes.get(root) === entry) {
+          trimIndexPaths(now(), now);
         }
       }
       throw error;
@@ -455,12 +526,28 @@ export async function locateProjectFiles(
   let usedStale = stale;
 
   const resolveBatch = async (targetIndex: ProjectIndex) => {
-    const byTrimmed = new Map<string, string[]>();
+    const resolvedMatches = new Array<string[]>(uniqueValidTrimmed.length);
+    let cursor = 0;
     let anyHit = false;
-    for (const trimmed of uniqueValidTrimmed) {
-      const matches = await resolveLocateCandidates(files, targetIndex, trimmed, limit);
-      byTrimmed.set(trimmed, matches);
-      if (matches.length > 0) anyHit = true;
+    const workerCount = Math.min(LOCATE_RESOLVE_CONCURRENCY, uniqueValidTrimmed.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < uniqueValidTrimmed.length) {
+          const slot = cursor++;
+          const matches = await resolveLocateCandidates(
+            files,
+            targetIndex,
+            uniqueValidTrimmed[slot]!,
+            limit,
+          );
+          resolvedMatches[slot] = matches;
+          if (matches.length > 0) anyHit = true;
+        }
+      }),
+    );
+    const byTrimmed = new Map<string, string[]>();
+    for (let i = 0; i < uniqueValidTrimmed.length; i++) {
+      byTrimmed.set(uniqueValidTrimmed[i]!, resolvedMatches[i]!);
     }
     return { byTrimmed, anyHit };
   };

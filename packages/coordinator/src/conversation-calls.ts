@@ -1,4 +1,4 @@
-import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import type { DatabaseSync, SQLOutputValue, StatementSync } from 'node:sqlite';
 import type { z } from 'zod';
 import { fail, publicError, type Grant } from '../../contracts/src/index.ts';
 import { canonical, hash } from '../../p0-host/src/hash.ts';
@@ -157,6 +157,7 @@ export class ConversationCalls {
   private readonly profiles: AgentProfiles;
   private readonly ports: ConversationCallPorts;
   private readonly waitingSessions = new Set<string>();
+  private selectSeatRunsStmt?: StatementSync;
 
   constructor(
     db: DatabaseSync,
@@ -352,15 +353,28 @@ export class ConversationCalls {
         interjectionCapability = undefined;
       }
     }
-    const runs = this.db
-      .prepare('SELECT id,sidecar_turn_id FROM conversation_call_runs WHERE seat_id=? ORDER BY created_at ASC, order_index ASC, id ASC')
-      .all(String(row.id));
+    const runs = (this.selectSeatRunsStmt ??= this.db.prepare(
+      `SELECT r.id, r.sidecar_turn_id, t.id AS turn_exists, COALESCE(s.status, t.status) AS effective_status
+       FROM conversation_call_runs r
+       LEFT JOIN conversation_turns t ON t.id = r.sidecar_turn_id
+       LEFT JOIN agent_sessions s ON s.id = t.id
+       WHERE r.seat_id = ?
+       ORDER BY r.created_at ASC, r.order_index ASC, r.id ASC`,
+    )).all(String(row.id));
     let succeededCalls = 0;
     for (const run of runs) {
-      try {
-        if (this.conversations.getTurn(String(run.sidecar_turn_id)).status === 'succeeded') succeededCalls++;
-      } catch {
-        /* Turn not yet recorded. */
+      if (!run.turn_exists) continue;
+      const effectiveStatus = String(run.effective_status ?? '');
+      if (effectiveStatus === 'succeeded') {
+        succeededCalls++;
+      } else if (effectiveStatus === 'unknown') {
+        try {
+          if (this.conversations.getTurn(String(run.sidecar_turn_id)).status === 'succeeded') {
+            succeededCalls++;
+          }
+        } catch {
+          /* Turn not yet recorded. */
+        }
       }
     }
     const dismissed = !!row.dismissed_at;

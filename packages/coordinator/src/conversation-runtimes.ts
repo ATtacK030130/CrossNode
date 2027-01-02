@@ -1830,7 +1830,8 @@ export class ConversationRuntimes {
       // A turn still being settled, or having its title read, asks for its own trim.
       // Counting it now would reclaim another chat in its place.
       for(const entry of this.entries.values())
-        if((nodeId===undefined||entry.node===nodeId)&&!entry.active&&!entry.preparing&&!entry.metadataRequests?.size&&
+        if((nodeId===undefined||entry.node===nodeId)&&!entry.active&&!entry.preparing&&!entry.mcpMaintenance&&
+            !entry.metadataRequests?.size&&
             !(entry.lastSessionId&&this.isSessionLive?.(entry.lastSessionId)))idle++;
       return idle;
     }
@@ -1900,6 +1901,13 @@ export class ConversationRuntimes {
       }while(state.again&&!this.closed);
       this.idleTrims.delete(nodeId);
     })();
+  }
+  requestConversationIdleTrim(conversationId:string):void{
+    if(this.closed)return;
+    const entry=this.entries.get(conversationId);
+    if(entry&&!entry.active&&!entry.preparing){
+      this.requestIdleTrim(entry.node);
+    }
   }
   private async trimIdleResidents(nodeId:string){
     const capacity=this.nodeResidentCapacity(nodeId);
@@ -2810,7 +2818,7 @@ export class ConversationRuntimes {
       const result=parsed.success?parsed.data:{status:'unknown' as const,native_session_id:nativeId,server_name:serverName,reason:'INVALID_MCP_RECEIPT'};
       entry.mcpUncertain=result.status==='unknown';
       return result;
-    } finally {if(entry.mcpMaintenance===maintenance)entry.mcpMaintenance=undefined;release();}
+    } finally {this.finishMcpMaintenance(entry,maintenance,release);}
   }
   async readNativeMcpReconnect(conversationId:string,sessionId:string,nativeId:string,id:string,serverName:string,signal:AbortSignal):Promise<NativeMcpReconnectResult> {
     const entry=this.nativeMcpEntry(conversationId,sessionId,nativeId);
@@ -2834,7 +2842,7 @@ export class ConversationRuntimes {
       const result=parsed.success?parsed.data:{status:'unknown' as const,native_session_id:nativeId,reason:'INVALID_MCP_RECEIPT'};
       if(result.status==='unknown')entry.mcpUncertain=true;
       return result;
-    } finally {if(entry.mcpMaintenance===maintenance)entry.mcpMaintenance=undefined;release();}
+    } finally {this.finishMcpMaintenance(entry,maintenance,release);}
   }
   async readNativeMcpReload(conversationId:string,sessionId:string,nativeId:string,id:string,signal:AbortSignal):Promise<NativeMcpReloadResult> {
     const entry=this.nativeMcpEntry(conversationId,sessionId,nativeId);
@@ -2868,7 +2876,14 @@ export class ConversationRuntimes {
     (entry.mcpOAuthPending??=new Map()).set(id,work);
     try {
       return await work;
-    }finally{entry.mcpOAuthPending?.delete(id);if(entry.mcpMaintenance===maintenance)entry.mcpMaintenance=undefined;release();}
+    }finally{entry.mcpOAuthPending?.delete(id);this.finishMcpMaintenance(entry,maintenance,release);}
+  }
+  private finishMcpMaintenance(entry:Entry,maintenance:Promise<void>,release:()=>void):void {
+    if(entry.mcpMaintenance===maintenance)entry.mcpMaintenance=undefined;
+    release();
+    if(!this.closed&&this.entries.get(entry.key)===entry&&!entry.active&&!entry.preparing){
+      this.requestIdleTrim(entry.node);
+    }
   }
   async readNativeMcpOAuth(conversationId:string,sessionId:string,nativeId:string,id:string,serverName:string,signal:AbortSignal):Promise<NativeMcpOAuthResult> {
     const entry=this.nativeMcpOAuthEntry(conversationId,nativeId);
