@@ -1514,7 +1514,22 @@
   outline: 2px solid var(--ink-2, currentColor);
   outline-offset: 1px;
 }
+.cn-art-gallery-tile:disabled { cursor: default; }
+.cn-art-gallery-error,
+.cn-art-gallery-pending:not([hidden]) {
+  display: grid;
+  place-items: center;
+  min-height: 90px;
+  box-sizing: border-box;
+  padding: 28px 12px 12px;
+  font: 13px/1.5 var(--sans, system-ui);
+  color: var(--ink-2, inherit);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cn-art-gallery-error { background: color-mix(in srgb, currentColor 5%, transparent); }
 .cn-art-gallery-tile > .cn-art-gallery-thumbnail {
+  order: -1;
   display: block;
   margin: 0;
   width: 100%;

@@ -2,7 +2,6 @@ import { HOST_METHODS } from '../shared/contracts.mjs';
 
 // Never set a file path, a page-provided URL or original bytes as img.src.
 // The host checks paths, formats and budgets again on every request.
-const LIMIT = 12;
 const GRID = 'cn-art-gallery';
 const TAKEN = 'data-cn-art-gallery-covered';
 const ROOT = [
@@ -74,9 +73,9 @@ function parseText(text, add, boundary) {
 export function parseImageReferences(text) {
   const refs = [];
   if (typeof text === 'string' && text.length <= 2 * 1024 * 1024) {
-    parseText(text, (item) => { if (refs.length <= LIMIT) refs.push(item); }, () => {});
+    parseText(text, item => refs.push(item), () => {});
   }
-  return refs.length > LIMIT ? [] : refs;
+  return refs;
 }
 
 function collect(turn) {
@@ -86,9 +85,8 @@ function collect(turn) {
   let group = 0;
   const boundary = () => { group++; };
   function walk(node, anchor) {
-    if (items.length > LIMIT) return;
     const add = (item, native = null) => {
-      if (item && items.length <= LIMIT) items.push({ ...item, anchor, native, group });
+      if (item) items.push({ ...item, anchor, native, group });
       else boundary();
     };
     if (node.nodeType === 3) {
@@ -128,25 +126,37 @@ function collect(turn) {
     boundary();
     walk(root, root);
   }
-  return items.length > LIMIT ? [] : items;
+  return items;
 }
 
 export function collectImageReferences(turnEl) {
   return collect(turnEl).map(({ path, caption }) => ({ path, caption }));
 }
 
-async function request(cn, { projectId, workspaceId, paths }, fullIndex) {
-  if (!projectId || !Array.isArray(paths) || !paths.length || paths.length > LIMIT ||
-      paths.some((path) => typeof path !== 'string' || !localPath(path))) return [];
+const reasons = new Map([
+  ['too_large', '图片超过 32 MiB，请压缩后再试'],
+  ['pixels', '图片超过 2400 万像素，请缩小尺寸'],
+  ['not_found', '未找到图片，请检查路径'],
+  ['denied', '无法访问此图片，请检查项目路径'],
+  ['format', '图片格式不支持或内容与扩展名不符'],
+  ['decode', '图片损坏或解码失败'],
+  ['unavailable', '预览服务不可用，请稍后重试'],
+]);
+const failure = code => reasons.get(code) || '无法预览图片，请检查文件和路径';
+
+// One path per call keeps both the RPC payload and a failure local to one tile.
+async function request(cn, projectId, workspaceId, path, full = false) {
+  if (!projectId) return { error: failure('unavailable') };
+  if (!path) return { error: failure('denied') };
   try {
-    const { images } = await cn.host(HOST_METHODS.PREVIEW_IMAGES, {
-      projectId, workspaceId: workspaceId || null, paths,
-      ...(fullIndex === undefined ? {} : { fullIndex }),
+    const { images, errors } = await cn.host(HOST_METHODS.PREVIEW_IMAGES, {
+      projectId, workspaceId: workspaceId || null, paths: [path],
+      ...(full ? { fullIndex: 0 } : {}),
     });
-    if (!Array.isArray(images) || images.length !== paths.length) return [];
-    return images.map((item) => /^data:image\/(?:webp|png|jpeg|gif);base64,[a-z0-9+/]+=*$/i.test(item?.dataUrl)
-      ? item.dataUrl : null);
-  } catch { return []; }
+    const src = images?.[0]?.dataUrl;
+    return typeof src === 'string' && /^data:image\/(?:webp|png|jpeg|gif);base64,[a-z0-9+/]+=*$/i.test(src)
+      ? { src } : { error: failure(errors?.[0]) };
+  } catch { return { error: failure('unavailable') }; }
 }
 
 function element(doc, tag, cls, label) {
@@ -156,63 +166,111 @@ function element(doc, tag, cls, label) {
   return el;
 }
 
-function paint({ doc, items, urls, projectId, workspaceId, onOpen, place }) {
+function paint({ cn, doc, items, projectId, workspaceId, onOpen, place, current = () => true }) {
   const groups = new Map();
-  const available = [];
-  const covered = new Set();
-  for (const [i, item] of items.entries()) {
-    if (!urls[i]) continue;
-    if (!groups.has(item.group)) groups.set(item.group, element(doc, 'div', GRID));
-    const grid = groups.get(item.group);
-    const tile = element(doc, 'button', GRID + '-tile');
+  const entries = [];
+  const pending = new Map();
+  const ready = new Set();
+  let stopped = false, inFlight = 0;
+  const live = () => !stopped && current();
+  const Observer = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
+  const observer = Observer && new Observer(changes => {
+    for (const { target, isIntersecting } of changes) {
+      if (isIntersecting && pending.has(target)) ready.add(target);
+      else ready.delete(target);
+    }
+    pump();
+  }, { rootMargin: '600px' });
+
+  function pump() {
+    // Bound concurrent work, never the number of images a report can contain.
+    while (live() && inFlight < 2 && ready.size) {
+      const tile = ready.values().next().value;
+      ready.delete(tile);
+      observer?.unobserve(tile);
+      const entry = pending.get(tile);
+      pending.delete(tile);
+      inFlight++;
+      request(cn, projectId, workspaceId, entry.path).then(result => {
+        if (live()) display(entry, result);
+      }).finally(() => { inFlight--; pump(); });
+    }
+  }
+  function display(entry, { src, error }) {
+    const { tile, message, label } = entry;
+    const fail = reason => {
+      if (!live()) return;
+      entry.failed = true;
+      tile.disabled = true;
+      tile.removeAttribute('aria-busy');
+      tile.setAttribute('aria-label', label + ' · ' + reason);
+      message.textContent = reason;
+      message.hidden = false;
+      message.className = GRID + '-error';
+    };
+    if (!src) return fail(error);
     const image = element(doc, 'img', GRID + '-thumbnail');
-    const entry = { ...item, tile };
-    available.push(entry);
-    const label = item.caption || item.path.split(/[\\/]/).pop();
-    tile.type = 'button';
-    tile.title = label;
-    tile.setAttribute('aria-label', '查看大图 · ' + label);
     image.alt = label;
     image.loading = 'lazy';
     image.decoding = 'async';
-    tile.appendChild(image);
-    if (items.length > 1) {
-      tile.appendChild(element(doc, 'span', GRID + '-number', String(i + 1)));
-    }
-    if (item.caption) tile.appendChild(element(doc, 'span', GRID + '-caption', item.caption));
-    tile.addEventListener('click', (event) => {
-      event.stopPropagation();
-      const active = available.filter((it) => it.tile.parentNode?.parentNode);
-      const index = active.indexOf(entry);
-      if (index >= 0) onOpen?.({
-        projectId, workspaceId, index,
-        paths: active.map((it) => it.path), captions: active.map((it) => it.caption),
-      });
-    });
     image.addEventListener('error', () => {
-      tile.remove();
-      item.native?.removeAttribute(TAKEN);
-      covered.delete(item.native);
+      image.remove();
+      fail(failure('decode'));
     }, { once: true });
-    grid.appendChild(tile);
-    image.src = urls[i];
+    message.hidden = true;
+    tile.appendChild(image);
+    tile.removeAttribute('aria-busy');
+    tile.disabled = false;
+    tile.setAttribute('aria-label', '查看大图 · ' + label);
+    image.src = src;
   }
-  const cleanup = () => {
-    for (const node of covered) node.removeAttribute(TAKEN);
-    for (const grid of groups.values()) grid.remove();
-  };
+  function cleanup() {
+    stopped = true;
+    observer?.disconnect();
+    pending.clear();
+    ready.clear();
+    for (const { native } of entries) native?.removeAttribute(TAKEN);
+    for (const { grid } of groups.values()) grid.remove();
+  }
   try {
-    for (const [key, grid] of groups) {
-      const batch = available.filter((it) => it.group === key);
-      place(grid, batch.at(-1).anchor);
-      for (const { native } of batch) {
-        if (!native) continue;
-        native.setAttribute(TAKEN, '1');
-        covered.add(native);
-      }
+    for (const [i, item] of items.entries()) {
+      if (!groups.has(item.group)) groups.set(item.group, { grid: element(doc, 'div', GRID) });
+      const group = groups.get(item.group);
+      group.anchor = item.anchor;
+      const tile = element(doc, 'button', GRID + '-tile');
+      const label = item.caption || item.path.split(/[\\/]/).pop() || '图片 ' + (i + 1);
+      const message = element(doc, 'span', GRID + '-pending', '正在加载图片…');
+      const entry = { ...item, tile, message, label };
+      entries.push(entry);
+      tile.type = 'button';
+      tile.disabled = true;
+      tile.title = label;
+      tile.setAttribute('aria-busy', 'true');
+      tile.appendChild(message);
+      if (items.length > 1) tile.appendChild(element(doc, 'span', GRID + '-number', String(i + 1)));
+      if (item.caption) tile.appendChild(element(doc, 'span', GRID + '-caption', item.caption));
+      tile.addEventListener('click', event => {
+        event.stopPropagation();
+        if (!live() || tile.disabled) return;
+        const active = entries.filter(it => !it.failed && it.path && it.tile.parentNode?.parentNode);
+        const index = active.indexOf(entry);
+        if (index >= 0) onOpen?.({
+          projectId, workspaceId, index,
+          paths: active.map(it => it.path), captions: active.map(it => it.caption),
+        });
+      });
+      group.grid.appendChild(tile);
+      pending.set(tile, entry);
     }
+    for (const { grid, anchor } of groups.values()) place(grid, anchor);
+    for (const { tile, native } of entries) {
+      native?.setAttribute(TAKEN, '1');
+      if (observer) observer.observe(tile);
+      else ready.add(tile);
+    }
+    pump();
   } catch { cleanup(); }
-  return { cleanup, mounted: () => [...groups.values()].every((grid) => grid.parentNode) };
+  return { cleanup, mounted: () => !stopped && [...groups.values()].every(({ grid }) => grid.parentNode) };
 }
 
 function sameContent(a, b) {
@@ -288,17 +346,12 @@ export function createGallery({ cn, doc, getContext, onOpen }) {
     rec.view = null;
     rec.items = items;
     if (!items.length) return;
-    const paths = items.map(({ path }) => path);
     const current = () => records.get(turn) === rec && rec.items === items &&
       turn.isConnected !== false && key === scope(turn);
-    request(cn, { projectId, workspaceId, paths }).then((urls) => {
-      if (!current() || !sameContent(items, collect(turn))) return;
-      rec.view = paint({
-        doc, projectId, workspaceId, items, urls,
-        onOpen: (selection) => { if (current()) onOpen?.(selection); },
-        place: (grid, anchor) => anchor.insertAdjacentElement('afterend', grid),
-      });
-    }).catch(() => {});
+    rec.view = paint({
+      cn, doc, projectId, workspaceId, items, current, onOpen,
+      place: (grid, anchor) => anchor.insertAdjacentElement('afterend', grid),
+    });
   }
   return {
     scan, clear,
@@ -314,31 +367,11 @@ export function createGallery({ cn, doc, getContext, onOpen }) {
 }
 
 export function mountAttachmentGrid({ cn, doc, container, paths, captions, projectId, workspaceId, onOpen }) {
-  if (!container || !Array.isArray(paths) || paths.length > LIMIT) return () => {};
+  if (!container || !Array.isArray(paths) || !paths.length) return () => {};
   doc ||= container.ownerDocument;
-  const items = paths.map((path, i) => ref(path, captions?.[i])).filter(Boolean);
-  if (!items.length) return () => {};
-  let released = false, started = false, view;
-  const Observer = doc.defaultView?.IntersectionObserver || globalThis.IntersectionObserver;
-  function load() {
-    if (started || released) return;
-    started = true;
-    observer?.disconnect();
-    request(cn, { projectId, workspaceId, paths: items.map(({ path }) => path) }).then((urls) => {
-      if (!released) view = paint({ doc, projectId, workspaceId, items, urls, onOpen,
-        place: (grid) => container.appendChild(grid) });
-    }).catch(() => {});
-  }
-  const observer = Observer && new Observer((changes) => {
-    if (changes.some((entry) => entry.isIntersecting)) load();
-  }, { rootMargin: '240px' });
-  if (observer) observer.observe(container);
-  else load();
-  return () => {
-    released = true;
-    observer?.disconnect();
-    view?.cleanup();
-  };
+  const items = paths.map((path, i) => ref(path, captions?.[i]) || { path: '', caption: captions?.[i] || '' });
+  return paint({ cn, doc, projectId, workspaceId, items, onOpen,
+    place: grid => container.appendChild(grid) }).cleanup;
 }
 
 export function createAttachmentGrid(cn) {
@@ -366,8 +399,8 @@ export function createGalleryViewer(cn) {
     React.useEffect(() => {
       if (!total) return;
       let ignore = false;
-      request(cn, selection, index).then((urls) => {
-        if (!ignore) setResult({ selection, index, src: urls[index] });
+      request(cn, selection.projectId, selection.workspaceId, selection.paths[index], true).then(result => {
+        if (!ignore) setResult({ selection, index, ...result });
       });
       return () => { ignore = true; };
     }, [selection, index]);
@@ -397,8 +430,9 @@ export function createGalleryViewer(cn) {
     h('div', { className: GRID + '-stage', 'aria-busy': !active },
       active && result.src && h('img', {
         key: index, src: result.src, alt: caption, decoding: 'async',
-        onError: () => setResult((r) => r === result ? { selection, index } : r),
-      })),
+        onError: () => setResult((r) => r === result ? { selection, index, error: failure('decode') } : r),
+      }),
+      active && result.error && h('span', { className: GRID + '-error' }, result.error)),
     h('div', { className: GRID + '-label' }, caption));
   };
 }

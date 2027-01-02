@@ -239,7 +239,7 @@ function renderInlineMarkdown(text, stats) {
         !/^(?:[a-z]{2,}:|[\\/]{2})|(?:^|[\\/])\.\.(?:[\\/]|$)|[\0-\x1f]/i.test(ref)) {
       const decode = s => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
         .replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
-      if (stats.attachments.length < 13) stats.attachments.push({ path: decode(ref), caption: decode(alt).slice(0, 160) });
+      stats.attachments.push({ path: decode(ref), caption: decode(alt).slice(0, 160) });
       return alt || ref;
     }
     stats.blockedImages++;
@@ -660,7 +660,7 @@ export function buildStaticPreviewDocument({ type, text, fallbackReason = null,
     }
   } else if (type === 'markdown') {
     const res = renderSafeMarkdown(text);
-    if (res.stats.attachments.length <= 12) attachments = res.stats.attachments;
+    attachments = res.stats.attachments;
     warnings.push(...res.warnings);
     bodyHtml = res.html || '<p>（空文档）</p>';
   } else if (type === 'html') {

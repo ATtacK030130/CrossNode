@@ -619,11 +619,12 @@ export function validateDeclarativeSpec(rawInput) {
   }
 
   checkUnknownKeys(parsed, ALLOWED_TOP_KEYS, '顶层', errors);
-  if (parsed.images !== undefined && (!Array.isArray(parsed.images) || parsed.images.length > 12 ||
-      parsed.images.some(p => typeof p !== 'string' || p.length > 2048 || !/\.(?:jpe?g|png|webp|gif)$/i.test(p)
-        || /^(?:[a-z]{2,}:|[\\/]{2})|(?:^|[\\/])\.\.(?:[\\/]|$)|[\0-\x1f]/i.test(p)))) {
-    errors.push('images 仅支持最多 12 个本地位图路径');
+  if (parsed.images !== undefined && !Array.isArray(parsed.images)) {
+    errors.push('images 必须是本地位图路径数组');
   }
+  // Keep the slot but never forward a malformed reference to the image service.
+  const imagePath = p => typeof p === 'string' && p.length <= 2048 && /\.(?:jpe?g|png|webp|gif)$/i.test(p)
+    && !/^(?:[a-z]{2,}:|[\\/]{2})|(?:^|[\\/])\.\.(?:[\\/]|$)|[\0-\x1f]/i.test(p) ? p : '';
 
   if (parsed.schema !== DECLARATIVE_SCHEMA_ID) {
     errors.push(`schema 必须为 "${DECLARATIVE_SCHEMA_ID}"`);
@@ -1102,7 +1103,7 @@ export function validateDeclarativeSpec(rawInput) {
   }
 
   const spec = {
-    ...(parsed.images ? { images: parsed.images.slice() } : {}),
+    ...(parsed.images ? { images: parsed.images.map(imagePath) } : {}),
     schema: DECLARATIVE_SCHEMA_ID,
     kind: parsed.kind,
     title,

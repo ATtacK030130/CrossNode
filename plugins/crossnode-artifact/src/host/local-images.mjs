@@ -7,15 +7,25 @@ import path from 'node:path';
 import { verifyLocalPath, verifyProjectRoot } from './path-guard.mjs';
 import { createIsolatedBrowserSession, findLocalIsolatedBrowser } from './isolated-browser.mjs';
 
-const MAX_COUNT = 12;
-const MAX_BYTES = 8 * 1024 * 1024;
-const MAX_BATCH = 24 * 1024 * 1024;
+// Limit one compressed snapshot independently of the decoded pixel budget.
+// Transfer at most 1 MiB of base64 per CDP request, even for a 32 MiB input.
+const MAX_BYTES = 32 * 1024 * 1024;
+const CHUNK_BYTES = 768 * 1024;
 const MAX_PIXELS = 24_000_000;
 const WINDOWS = process.platform === 'win32';
 const fold = name => WINDOWS ? name.toLowerCase() : name;
 
-function check(condition) {
-  if (!condition) throw new Error('Image unavailable');
+class ImageFailure extends Error {}
+
+function check(condition, reason = 'denied') {
+  if (!condition) throw new ImageFailure(reason);
+}
+
+// Never return raw filesystem or decoder exception details to a caller.
+function reasonFor(error) {
+  if (error instanceof ImageFailure) return error.message;
+  if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return 'not_found';
+  return 'denied';
 }
 
 function localName(value) {
@@ -73,7 +83,8 @@ async function inspect(root, target) {
   // Reconstruct from the canonical root as well: Windows can enable
   // case-sensitive sibling directories even when path.relative folds case.
   check(inside(root, actual) && path.join(root, path.relative(root, actual)) === actual);
-  check(stat.size > 0n && stat.size <= BigInt(MAX_BYTES));
+  check(stat.size > 0n, 'format');
+  check(stat.size <= BigInt(MAX_BYTES), 'too_large');
   return { actual, stat };
 }
 
@@ -107,7 +118,8 @@ async function snapshot(root, { actual, stat }) {
 }
 
 function dimensions(width, height) {
-  check(width > 0 && height > 0 && width * height <= MAX_PIXELS);
+  check(width > 0 && height > 0);
+  check(width * height <= MAX_PIXELS, 'pixels');
   return [width, height];
 }
 
@@ -202,9 +214,9 @@ function header(b, ext) {
 // This function runs in a separate sandboxed Chromium process on about:blank.
 // No scripts, page content, metadata, URLs or filenames come from the project.
 // Decode only the first frame, strip metadata and bound the outgoing RPC too.
-async function renderBitmap(base64, [w, h], maxSide, maxLength) {
-  const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(base64)
-    : Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+async function renderBitmap([w, h], maxSide, maxLength) {
+  const bytes = globalThis.imageSnapshot;
+  delete globalThis.imageSnapshot;
   let bitmap;
   try {
     bitmap = await createImageBitmap(new Blob([bytes]));
@@ -227,6 +239,22 @@ async function renderBitmap(base64, [w, h], maxSide, maxLength) {
     bitmap?.close();
   }
   return null;
+}
+
+// The session is private to this service and serialized. Assemble exactly
+// one byte buffer in the isolated renderer, dropping it on decode or closing
+// the session on transfer failure. Never stringify the entire snapshot.
+async function decode(session, bytes, size, side, cap) {
+  await session.evaluateForDiagnostics(
+    'globalThis.imageSnapshot = new Uint8Array(' + bytes.length + '); true');
+  for (let offset = 0; offset < bytes.length; offset += CHUNK_BYTES) {
+    const part = bytes.subarray(offset, offset + CHUNK_BYTES).toString('base64');
+    await session.evaluateForDiagnostics(
+      '((s) => globalThis.imageSnapshot.set(Uint8Array.fromBase64 ? Uint8Array.fromBase64(s) :' +
+      ' Uint8Array.from(atob(s), c => c.charCodeAt(0)), ' + offset + '))("' + part + '")', 7000);
+  }
+  const args = JSON.stringify([size, side, cap]);
+  return session.evaluateForDiagnostics('(' + renderBitmap.toString() + ')(...' + args + ')', 7000);
 }
 
 export async function findImageDecoder(root) {
@@ -284,7 +312,12 @@ export function createImageService({ projectRoot, tempDir } = {}) {
 
   async function render(root, file, full) {
     const bytes = await snapshot(root, file);
-    const size = header(bytes, path.extname(file.actual).toLowerCase());
+    let size;
+    try {
+      size = header(bytes, path.extname(file.actual).toLowerCase());
+    } catch (err) {
+      throw new ImageFailure(reasonFor(err) === 'pixels' ? 'pixels' : 'format');
+    }
     const key = createHash('sha256').update(bytes).digest('hex');
     if (!full && cache.has(key)) {
       const hit = cache.get(key);
@@ -292,27 +325,25 @@ export function createImageService({ projectRoot, tempDir } = {}) {
       cache.set(key, hit);
       return hit;
     }
-    check(!disposed);
+    check(!disposed, 'unavailable');
     const side = full ? 2560 : 480;
     const cap = full ? 1_900_000 : 150_000;
-    const args = [bytes.toString('base64'), size, side, cap];
-    if (session?.getStatus().status !== 'ready') {
-      await close();
-      session = await launch(root, tempDir);
-    }
-    const expression = '(' + renderBitmap.toString() + ')(...' + JSON.stringify(args) + ')';
     let result;
     try {
-      result = await session.evaluateForDiagnostics(expression, 7000);
-    } catch (err) {
+      if (session?.getStatus().status !== 'ready') {
+        await close();
+        session = await launch(root, tempDir);
+      }
+      result = await decode(session, bytes, size, side, cap);
+    } catch {
       await close();
-      throw err;
+      throw new ImageFailure('unavailable');
     }
-    if (result === null) return null;
+    check(result, 'decode');
     const { dataUrl, width, height } = result;
     check(Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0 &&
       Math.max(width, height) <= side && typeof dataUrl === 'string' && dataUrl.length <= cap &&
-      /^data:image\/webp;base64,UklGR[A-Za-z0-9+/]+=*$/.test(dataUrl));
+      /^data:image\/webp;base64,UklGR[A-Za-z0-9+/]+=*$/.test(dataUrl), 'decode');
     const image = Object.freeze({ dataUrl, width, height });
     if (!full) {
       if (cache.size >= 64) cache.delete(cache.keys().next().value);
@@ -321,8 +352,8 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     return image;
   }
 
-  async function batch(paths, fullIndex, output) {
-    if (disposed) return output;
+  async function batch(paths, fullIndex, output, errors) {
+    check(!disposed, 'unavailable');
     const requestedRoot = await verifyProjectRoot(projectRoot);
     const root = await realpath(requestedRoot);
     check(path.relative(requestedRoot, root) === '');
@@ -337,19 +368,17 @@ export function createImageService({ projectRoot, tempDir } = {}) {
         retrySearchAt = performance.now() + 3000;
       }
     }
-    let total = 0;
-    const files = [];
-    for (const value of paths) {
-      const target = !value ? null : value.includes('/') ? path.resolve(root, value) : unique?.get(fold(value));
-      const file = target && await inspect(root, target).catch(() => null);
-      if (file) total += Number(file.stat.size);
-      if (total > MAX_BATCH) return output;
-      files.push(file);
-    }
-    for (const [i, file] of files.entries()) {
-      if (disposed) break;
-      if (file && (fullIndex === undefined || fullIndex === i)) {
-        output[i] = await render(root, file, fullIndex !== undefined).catch(() => null);
+    for (const [i, value] of paths.entries()) {
+      if (fullIndex !== undefined && fullIndex !== i) continue;
+      try {
+        check(!disposed, 'unavailable');
+        check(value);
+        const target = value.includes('/') ? path.resolve(root, value) : unique?.get(fold(value));
+        check(target, !unique ? 'unavailable' : target === null ? 'denied' : 'not_found');
+        const file = await inspect(root, target);
+        output[i] = await render(root, file, fullIndex !== undefined);
+      } catch (err) {
+        errors[i] = reasonFor(err);
       }
     }
     return output;
@@ -359,17 +388,22 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     const fullIndex = options?.fullIndex;
     if (!Array.isArray(paths)) return Promise.resolve([]);
     const output = Array(paths.length).fill(null);
-    if (disposed || !paths.length || paths.length > MAX_COUNT ||
-        (fullIndex !== undefined && (!Number.isInteger(fullIndex) || fullIndex < 0 || fullIndex >= paths.length))) {
+    const errors = Array.isArray(options?.errors) ? options.errors : [];
+    errors.length = paths.length;
+    errors.fill(null);
+    if (fullIndex !== undefined && (!Number.isInteger(fullIndex) || fullIndex < 0 || fullIndex >= paths.length)) {
+      errors.fill('denied');
       return Promise.resolve(output);
     }
-    const requested = paths.map(localName);
-    if (!requested.some(Boolean)) return Promise.resolve(output);
+    if (!paths.length) return Promise.resolve(output);
+    const requested = paths.map((p, i) => fullIndex === undefined || fullIndex === i ? localName(p) : null);
     const result = queue.then(async () => {
       clearTimeout(idleTimer);
       try {
-        return await batch(requested, fullIndex, output);
-      } catch {
+        return await batch(requested, fullIndex, output, errors);
+      } catch (err) {
+        if (fullIndex === undefined) errors.fill(reasonFor(err));
+        else errors[fullIndex] = reasonFor(err);
         return output;
       } finally {
         if (!disposed && session) {

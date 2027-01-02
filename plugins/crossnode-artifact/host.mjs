@@ -867,16 +867,19 @@ export default async function initArtifactHost(cn) {
   const imageServices = new Map();
   cn.handle(HOST_METHODS.PREVIEW_IMAGES, withArtifactAccess(async (params = {}) => {
     const { projectId, workspaceId = null, paths, fullIndex } = params ?? {};
+    if (!Array.isArray(paths) || !paths.length) return { images: [], errors: [] };
+    const failure = reason => ({
+      images: Array(paths.length).fill(null),
+      errors: Array(paths.length).fill(reason),
+    });
     if (typeof projectId !== 'string' || !projectId ||
         (workspaceId !== null && (typeof workspaceId !== 'string' || !workspaceId.trim())) ||
-        !Array.isArray(paths) || !paths.length || paths.length > 12 ||
-        paths.some(p => typeof p !== 'string' || p.length > 2048) ||
         (fullIndex !== undefined && (!Number.isInteger(fullIndex) || fullIndex < 0 || fullIndex >= paths.length))) {
-      return { images: [] };
+      return failure('denied');
     }
     try {
       const root = await ledger.resolveProjectRoot(projectId, workspaceId);
-      if (!root.ok) return { images: [] };
+      if (!root.ok) return failure('denied');
       const key = root.projectRoot;
       let service = imageServices.get(key);
       if (!service) {
@@ -888,9 +891,13 @@ export default async function initArtifactHost(cn) {
         service = createImageService({ projectRoot: key });
         imageServices.set(key, service);
       }
-      return { images: await service.preview(paths, { fullIndex }) };
+      // Validate each path in the image service. A bad item must not
+      // suppress the remaining previews, including in older batch clients.
+      const errors = [];
+      const images = await service.preview(paths, { fullIndex, errors });
+      return { images, errors };
     } catch {
-      return { images: [] };
+      return failure('unavailable');
     }
   }));
 

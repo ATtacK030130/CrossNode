@@ -63,17 +63,17 @@ export function getManagedGuidanceSpec(artifactIntensity = levels.STANDARD) {
   ];
   const turnGuidance = [
     ...policy,
-    '写项目内 .crossnode-artifacts/<id>.r<rev>.<ext>，mmd/md/json/html/svg 离线单文件≤2MiB，禁外链、父页和覆盖旧版。声明式 json ≤128KiB，详见 memory_read。图文报告用 md 嵌本地图片。',
+    '写项目内 .crossnode-artifacts/<id>.r<rev>.<ext>，mmd/md/json/html/svg 离线单文件≤2MiB，禁外链、父页和覆盖旧版。声明式 json ≤128KiB，详见 memory_read。图文报告用 md 嵌本地图片，无整批张数与总量上限，大图建议适当压缩保流畅。',
     '写成后在引用处放一次围栏，替换示例 id 和 rev，失败或格式错误不发。',
     example,
   ].join('\n');
   const content = [
     '已有对话每轮交付前请重读 memory_read(global, crossnode-artifact)，以最新有效规则为准。若已停用或归档，不再沿用旧规则。',
     ...policy,
-    '正文图片预览独立于档位。图文报告用 md 内嵌项目内本地图片，如 ![优化前](docs/before.png)，多图无需新标记。',
+    '正文图片预览独立于档位，本地位图逐张独立加载，不设整批张数与总大小上限。大图建议适当压缩以加快预览，也可直接用原图。图文报告用 md 内嵌项目内本地图片，如 ![优化前](docs/before.png)，多图无需新标记。',
     '看结构用 mmd（流程、时序、状态图），并排对比表或长文档用 md，测算器和参数图优先用声明式 json（气泡内可调，无脚本）。明确要求 HTML、网页或复杂排版时写 html（隔离子进程交互，默认断网禁外链），关键结果仍写进回复。纯静态示意图可用 svg。',
     '在本轮项目根目录写离线单文件 .crossnode-artifacts/<id>.r<rev>.<ext>，≤2MiB（声明式 json ≤128KiB），不联网、不引用外链或父页。id 用 2–64 位小写字母、数字、下划线或连字符，以字母或数字开头，避开设备名；rev 从 1 起递增，不覆盖旧文件。',
-    '声明式交互 json 仅支持 calculator（测算器）与 param-chart（参数图表），禁止看板筛选、禁止任意 Chart.js/ECharts 配置或 HTML 富文本。顶层严格白名单字段：schema="cn-artifact-interactive/v1"、kind("calculator"|"param-chart")、title(≤80字)、summary?(≤180字)、images?(最多12个项目内本地位图路径的字符串数组)、controls(1–16项)、presets?(0–8项)、formulas?(0–24项无环DAG)、metrics(0–12项，calculator必填)、notice?({when,text,tone?:"info"|"warn"})、breakdown?({title?,items:[{label,expr,tone?:"a"|"b"|"c"|"d"}]})、table?({title?,sweepControl,values:[2–12数],includeCurrent?,columns:[{label,expr,format?,unit?,decimals?}]})、chart?(param-chart必填：{type:"line"|"bar"|"area"|"scatter",title?,x:{param,label?,min,max,steps(2–60),unit?},yLabel?,yUnit?,yFormat?,markerControl?,series:[{name,expr,tone?}]})。',
+    '声明式交互 json 仅支持 calculator（测算器）与 param-chart（参数图表），禁止看板筛选、禁止任意 Chart.js/ECharts 配置或 HTML 富文本。顶层严格白名单字段：schema="cn-artifact-interactive/v1"、kind("calculator"|"param-chart")、title(≤80字)、summary?(≤180字)、images?(项目内本地位图路径的字符串数组，无整批张数上限，大图建议适当压缩保流畅)、controls(1–16项)、presets?(0–8项)、formulas?(0–24项无环DAG)、metrics(0–12项，calculator必填)、notice?({when,text,tone?:"info"|"warn"})、breakdown?({title?,items:[{label,expr,tone?:"a"|"b"|"c"|"d"}]})、table?({title?,sweepControl,values:[2–12数],includeCurrent?,columns:[{label,expr,format?,unit?,decimals?}]})、chart?(param-chart必填：{type:"line"|"bar"|"area"|"scatter",title?,x:{param,label?,min,max,steps(2–60),unit?},yLabel?,yUnit?,yFormat?,markerControl?,series:[{name,expr,tone?}]})。',
     'controls 项字段：slider/number 用 {id,label,type,min,max,step,default,unit?}（禁 options）；select 用 {id,label,type,options:[{label,value}],default,unit?}（2–12个有限数值选项，禁 min/max/step）。id 匹配 ^[a-zA-Z_][a-zA-Z0-9_]{0,31}$；format 限 number|integer|percent|currency|duration_ms|ratio，decimals 限 0–4，emphasis 限 primary|neutral|warn|good。',
     '所有 expr/when（≤240字符、AST深度≤12、≤64节点）仅用数值/布尔运算（+ - * / % > >= < <= == != && || ! ? :）及白名单函数（min/max/abs/round/floor/ceil/sqrt/log/log10/exp/pow/clamp/if），禁字符串、属性访问与脚本。',
     ...pointer,
