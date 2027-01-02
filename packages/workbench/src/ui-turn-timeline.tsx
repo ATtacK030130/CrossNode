@@ -15,6 +15,7 @@ import { CompactMark } from './ui-compact-mark.tsx';
 import { ErrorNote } from './ui-kit.tsx';
 import { PlanCard } from './ui-plan.tsx';
 import { OpenRowsContext, useStepEvents } from './ui-steps.tsx';
+import { getClaudeLiveStreamUsage, useClaudeLiveUsageTick } from './lib-claude-spinner.ts';
 import { AsyncQuestionCard, UserQuestionEntries } from './ui-user-questions.tsx';
 import { runningStep, turnTokens } from './lib-live-row.ts';
 import { TurnWork } from './ui-turn-work.tsx';
@@ -71,7 +72,11 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   memberName?: (memberId: string) => string | undefined;
 }) {
   const locale = useLocale();
-  const { events, truncated, error, root, liveUsage, liveUsageTick, retry, historyLoaded, lastSequence, opening, caughtUp, addArrivals } = useStepEvents(sessionId, live, provider, undefined, starting);
+  const { events, truncated, error, root, retry, historyLoaded, lastSequence, opening, caughtUp, addArrivals } = useStepEvents(sessionId, live, provider, undefined, starting);
+  const liveUsageTick = useClaudeLiveUsageTick(
+    sessionId,
+    live && (provider === 'claude' || provider === 'dsh' || provider === 'minimax' || provider === 'grok'),
+  );
   // New text never shows ahead of the operations that came before it, which would then push it down.
   useLayoutEffect(addArrivals, [parts, addArrivals]);
   // Text and operations come from separate reads. Until both are up to date the turn stays as the last
@@ -135,8 +140,8 @@ export const TurnTimeline = memo(function TurnTimeline({ element, parts, project
   const { assistantOutput, streaming, pending, text } = element.props;
   const tokens = useMemo(() => {
     void liveUsageTick;
-    return live ? turnTokens(provider, sessionId, events ?? [], liveUsage) : undefined;
-  }, [live, provider, sessionId, events, liveUsage, liveUsageTick]);
+    return live ? turnTokens(provider, sessionId, events ?? [], getClaudeLiveStreamUsage(sessionId)) : undefined;
+  }, [live, provider, sessionId, events, liveUsageTick]);
   const streamText = !!streaming && assistantOutput?.status === 'streaming' && !assistantOutput.rebuilding;
   const lastGroup = segments.findLastIndex(segment => segment.kind === 'steps' && segment.steps.length > 0);
   const current = useMemo(() => (live ? runningStep(steps) : undefined), [live, steps]);

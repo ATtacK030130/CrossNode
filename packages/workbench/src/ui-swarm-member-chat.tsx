@@ -8,6 +8,7 @@ import { ago, field } from './lib-format.ts';
 import { useCoalesced, useResource } from './lib-hooks.ts';
 import { t as tr, useLocale } from './lib-i18n.ts';
 import { providerLabel } from './lib-labels.ts';
+import { useLiveResource } from './lib-live-resource.ts';
 import { extractLiveTextDelta } from './lib-live-stream.ts';
 import { buildSteps, type StepEvent } from './lib-steps.ts';
 import { toast, useEventCallback } from './lib-store.ts';
@@ -265,10 +266,27 @@ function deliveryToastText(result: MemberMessageResult, memberName: string): str
   return tr(`已发送给 @${memberName}`, `Sent to @${memberName}`);
 }
 
-interface LiveDeltaChunk {
+export interface LiveDeltaChunk {
   seq: number;
   text: string;
   sep: boolean;
+}
+
+export function appendLiveDeltaChunk(
+  prev: readonly LiveDeltaChunk[],
+  next: LiveDeltaChunk,
+  baseSeq: number,
+): LiveDeltaChunk[] {
+  if (prev.length === 0) return [next];
+  if (prev[0]!.seq > baseSeq && next.seq > prev[prev.length - 1]!.seq) {
+    return prev.concat(next);
+  }
+  const filtered = prev.filter((chunk) => chunk.seq > baseSeq && chunk.seq !== next.seq);
+  filtered.push(next);
+  if (filtered.length > 1 && next.seq < filtered[filtered.length - 2]!.seq) {
+    filtered.sort((a, b) => a.seq - b.seq);
+  }
+  return filtered;
 }
 
 function SessionTurnBody({
@@ -336,10 +354,13 @@ function SessionTurnBody({
       const sep = pendingSepRef.current;
       pendingSepRef.current = false;
       hasStreamedTextRef.current = true;
-      setLiveDeltas((prev) => [
-        ...prev.filter((chunk) => chunk.seq > baseSeqRef.current),
-        { seq: event.sequence, text: classified.text, sep },
-      ]);
+      setLiveDeltas((prev) =>
+        appendLiveDeltaChunk(
+          prev,
+          { seq: event.sequence, text: classified.text, sep },
+          baseSeqRef.current,
+        ),
+      );
     } else if (classified.kind === 'structural') {
       if (hasStreamedTextRef.current) pendingSepRef.current = true;
       onRefreshSessions?.();
@@ -372,7 +393,10 @@ function SessionTurnBody({
 
   const replyText = useMemo(() => {
     if (!live || liveDeltas.length === 0) return baseReplyText;
-    const pending = liveDeltas.filter((chunk) => chunk.seq > baseSeq);
+    const pending =
+      liveDeltas[0]!.seq > baseSeq
+        ? liveDeltas
+        : liveDeltas.filter((chunk) => chunk.seq > baseSeq);
     if (pending.length === 0) return baseReplyText;
     const lastBaseMsg = entry.assistant_output?.messages.at(-1);
     const baseEndedMessage = Boolean(lastBaseMsg && lastBaseMsg.status !== 'streaming');
@@ -500,7 +524,7 @@ export function SwarmMemberChatDrawer({
   const calmStandby = isCoordinatorCalmStandby(member, swarm);
   const gate = memberChatComposerGate(swarm.swarm.status, member.member_state);
 
-  const sessionsRes = useResource(
+  const sessionsRes = useLiveResource(
     `swarm-member-sessions:${swarmId}:${member.name}`,
     (signal) => read('swarm.member_sessions', { swarm_id: swarmId, member_name: member.name, limit: 30 }, signal),
   );
@@ -685,12 +709,12 @@ export function SwarmMemberChatDrawer({
 
         <section className="swarm-tier" aria-label={tr('成员执行轮次', 'Member sessions')}>
           <SectionHead title={tr('执行轮次与步骤', 'Turns & live steps')} count={sessions.length || undefined}>
-            <button type="button" className="overview-icon-btn" title={tr('刷新轮次', 'Refresh turns')} aria-label={tr('刷新轮次', 'Refresh turns')} onClick={() => sessionsRes.reload()}>
+            <button type="button" className="overview-icon-btn" title={tr('刷新轮次', 'Refresh turns')} aria-label={tr('刷新轮次', 'Refresh turns')} onClick={() => sessionsRes.reload(true)}>
               <Icon name="refresh" size={13} />
             </button>
           </SectionHead>
           {sessionsRes.error ? (
-            <ErrorNote error={sessionsRes.error} onRetry={sessionsRes.reload} />
+            <ErrorNote error={sessionsRes.error} onRetry={() => sessionsRes.reload(true)} />
           ) : sessionsRes.loading && !sessionsRes.data ? (
             <Loading label={tr('读取成员轮次', 'Loading member turns')} />
           ) : sessions.length === 0 ? (

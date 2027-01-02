@@ -34,6 +34,7 @@ import {
   captureClaudeLiveStreamUsage,
   getClaudeLiveStreamUsage,
   isClaudeThinkingTokensEvent,
+  notifyClaudeLiveStreamUsage,
 } from './lib-claude-spinner.ts';
 import { captureDshUsage, captureGrokUsage, captureMinimaxUsage } from './lib-provider-spinner.ts';
 import { ambiguousNames, conciseStep, objectText, type StepObject } from './lib-step-presentation.ts';
@@ -206,11 +207,6 @@ export function useStepEvents(
   providerRef.current = provider;
   const onLiveEventRef = useRef(onLiveEvent);
   onLiveEventRef.current = onLiveEvent;
-  const [liveUsageTick, setLiveUsageTick] = useState(0);
-
-  useEffect(() => {
-    setLiveUsageTick(0);
-  }, [sessionId]);
 
   useEffect(() => {
     if (paused || visible) return;
@@ -264,8 +260,7 @@ export function useStepEvents(
         let added = 0;
         for (const event of batch) {
           if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
-            if (captureClaudeLiveStreamUsage(sessionId, event.payload))
-              setLiveUsageTick((value) => value + 1);
+            captureClaudeLiveStreamUsage(sessionId, event.payload);
             continue;
           }
           if (!isNoise(event)) {
@@ -312,17 +307,16 @@ export function useStepEvents(
     // Before the sequence guard: step pages skip message rows, so a catch-up read can move past
     // DSH usage the stream has yet to deliver. The capture ignores repeats itself.
     if (providerRef.current === 'dsh' && event.kind === 'message.delta' && captureDshUsage(sessionIdRef.current, event.payload))
-      setLiveUsageTick((value) => value + 1);
+      notifyClaudeLiveStreamUsage(sessionIdRef.current);
     if (providerRef.current === 'minimax' && (event.kind === 'message.delta' || event.kind === 'stream.event') && captureMinimaxUsage(sessionIdRef.current, event.payload))
-      setLiveUsageTick((value) => value + 1);
+      notifyClaudeLiveStreamUsage(sessionIdRef.current);
     // Grok reports usage on adapter receipts and `_x.ai` notifications, which are not message rows.
     if (providerRef.current === 'grok' && captureGrokUsage(sessionIdRef.current, event.payload))
-      setLiveUsageTick((value) => value + 1);
+      notifyClaudeLiveStreamUsage(sessionIdRef.current);
     if (event.sequence <= last.current) return;
     last.current = event.sequence;
     if (event.kind === 'stream.event' || isClaudeThinkingTokensEvent(event)) {
-      if (captureClaudeLiveStreamUsage(sessionIdRef.current, event.payload))
-        setLiveUsageTick((value) => value + 1);
+      captureClaudeLiveStreamUsage(sessionIdRef.current, event.payload);
       return;
     }
     if (isNoise(event)) return;
@@ -371,9 +365,7 @@ export function useStepEvents(
         complete = batch.length < PAGE;
       }
       missingFrom.current = complete ? null : after;
-      let counted = false;
-      for (const payload of usage) counted = captureClaudeLiveStreamUsage(sessionId, payload) || counted;
-      if (counted) setLiveUsageTick((value) => value + 1);
+      for (const payload of usage) captureClaudeLiveStreamUsage(sessionId, payload);
       last.current = Math.max(last.current, after);
       setLastSequence((prev) => Math.max(prev, after));
       if (fresh.length) setEvents((previous) => mergeStepEvents(previous, fresh));
@@ -534,7 +526,6 @@ export function useStepEvents(
     error,
     root,
     liveUsage: getClaudeLiveStreamUsage(sessionId),
-    liveUsageTick,
     historyLoaded,
     lastSequence,
     opening,
@@ -716,10 +707,13 @@ export function StepGroup({ ref, projectId, steps, live, open, onToggle, foot, p
   /** The agent doing the work; colours its running dot. Inside a turn timeline it is inherited. */
   provider?: string;
 }) {
-  useLocale();
+  const locale = useLocale();
   const ambiguous = useMemo(() => ambiguousNames(steps), [steps]);
   const context = useMemo(() => ({ mode: presentation, ambiguous }), [presentation, ambiguous]);
-  const summary = summarizeSteps(steps);
+  const summary = useMemo(() => {
+    void locale;
+    return summarizeSteps(steps);
+  }, [steps, locale]);
   const liveLabel = live && open && summary.running ? liveGroupLabel(steps) : null;
   const label = liveLabel || summary.text || tr('查看 {0} 项操作', steps.length === 1 ? 'View 1 action' : 'View {0} actions', { 0: steps.length });
   const summaryImages = useMemo(() => [...new Map(steps.filter(step => step.status === 'ok')

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useLocale } from './lib-i18n.ts';
 import { liveLine, type LiveInfo } from './lib-live-row.ts';
 import { useShownLiveWork } from './lib-live-work.ts';
 import { stepImageIdentity } from './lib-media-tools.ts';
@@ -22,8 +23,12 @@ function Rows({ items, projectId }: { items: Step[][]; projectId: string }) {
 
 /** What a finished block did, in one sentence, then its line counts. */
 function Summary({ steps }: { steps: Step[] }) {
-  const summary = summarizeSteps(steps, true);
-  const running = steps.filter((step) => step.status === 'running').length;
+  const locale = useLocale();
+  const summary = useMemo(() => {
+    void locale;
+    return summarizeSteps(steps, true);
+  }, [steps, locale]);
+  const running = useMemo(() => steps.filter((step) => step.status === 'running').length, [steps]);
   return <>
     <span className="steps-summary">{summary.text || (steps.length === 1 ? 'View 1 action' : `View ${steps.length} actions`)}</span>
     {running ? <span className="steps-badge" data-tone="rest">, {running} still running</span> : null}

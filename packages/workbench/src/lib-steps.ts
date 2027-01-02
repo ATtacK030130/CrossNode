@@ -153,6 +153,74 @@ function diffTextStats(diff: string, kindType = ''): { additions: number; deleti
   return null;
 }
 
+type DiffLineStats = { additions: number; deletions: number } | null;
+const nativeEditStatsCache = new WeakMap<object, DiffLineStats>();
+const fileChangeStatsCache = new WeakMap<object, DiffLineStats>();
+
+function cachedNativeEditStats(input: Rec): DiffLineStats {
+  if (nativeEditStatsCache.has(input)) return nativeEditStatsCache.get(input) ?? null;
+  const path = str(input.file_path) || str(input.path);
+  const before = typeof input.old_string === 'string' ? input.old_string : '';
+  const after = typeof input.new_string === 'string'
+    ? input.new_string
+    : typeof input.content === 'string'
+      ? input.content
+      : '';
+  const stats = path && (before || after)
+    ? diffTextStats(createTwoFilesPatch(path, path, before, after))
+    : null;
+  nativeEditStatsCache.set(input, stats);
+  return stats;
+}
+
+function cachedFileChangeStats(change: Rec): DiffLineStats {
+  if (fileChangeStatsCache.has(change)) return fileChangeStatsCache.get(change) ?? null;
+  const stats = diffTextStats(
+    str(change.diff),
+    isRec(change.kind) ? str(change.kind.type) : str(change.kind),
+  );
+  fileChangeStatsCache.set(change, stats);
+  return stats;
+}
+
+const receiptInputKeyCache = new WeakMap<object, string>();
+const receiptFilesPathKeyCache = new WeakMap<object, string>();
+
+function receiptInputKey(value: unknown): string {
+  if (Array.isArray(value)) {
+    const cached = receiptInputKeyCache.get(value);
+    if (cached !== undefined) return cached;
+    const key = '[' + value.map(receiptInputKey).join(',') + ']';
+    receiptInputKeyCache.set(value, key);
+    return key;
+  }
+  if (!isRec(value)) return JSON.stringify(value ?? null);
+  const cached = receiptInputKeyCache.get(value);
+  if (cached !== undefined) return cached;
+  const key =
+    '{' +
+    Object.keys(value)
+      .filter((k) => value[k] !== undefined)
+      .sort()
+      .map((k) => JSON.stringify(k) + ':' + receiptInputKey(value[k]))
+      .join(',') +
+    '}';
+  receiptInputKeyCache.set(value, key);
+  return key;
+}
+
+function receiptFilesPathKey(files: unknown[]): string {
+  const cached = receiptFilesPathKeyCache.get(files);
+  if (cached !== undefined) return cached;
+  const key = receiptInputKey(
+    files.map((file: unknown) => ({
+      path: isRec(file) ? file.path : undefined,
+    })),
+  );
+  receiptFilesPathKeyCache.set(files, key);
+  return key;
+}
+
 function formatCompact(value: number): string {
   if (value < 10000) return String(value);
   return (value / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
@@ -775,6 +843,112 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
   // Only a receipt matched to this particular call can repair its damaged native
   // rendering. A different read of the same operation may genuinely be denied.
   const confirmedReads = new Map<Step, unknown>();
+  type StepIndexEntry = {
+    operationId: string;
+    toolName: string | undefined;
+    inputOperationId: string;
+    idempotencyKey: string;
+    unresolved: boolean;
+  };
+  const stepOrder = new Map<Step, number>();
+  const stepIndexEntries = new Map<Step, StepIndexEntry>();
+  const byOperationId = new Map<string, Set<Step>>();
+  const byToolName = new Map<string, Set<Step>>();
+  const unresolvedByToolName = new Map<string, Set<Step>>();
+  const byInputOperationId = new Map<string, Map<string, Set<Step>>>();
+  const byIdempotencyKey = new Map<string, Map<string, Set<Step>>>();
+  const receiptIdentity = (value: unknown, key: string) => (isRec(value) ? str(value[key]) : '');
+  const addBucket = (map: Map<string, Set<Step>>, key: string, step: Step) => {
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = new Set();
+      map.set(key, bucket);
+    }
+    bucket.add(step);
+  };
+  const removeBucket = (map: Map<string, Set<Step>>, key: string, step: Step) => {
+    const bucket = map.get(key);
+    if (!bucket) return;
+    bucket.delete(step);
+    if (bucket.size === 0) map.delete(key);
+  };
+  const addNestedBucket = (map: Map<string, Map<string, Set<Step>>>, outer: string, inner: string, step: Step) => {
+    let sub = map.get(outer);
+    if (!sub) {
+      sub = new Map();
+      map.set(outer, sub);
+    }
+    addBucket(sub, inner, step);
+  };
+  const removeNestedBucket = (map: Map<string, Map<string, Set<Step>>>, outer: string, inner: string, step: Step) => {
+    const sub = map.get(outer);
+    if (!sub) return;
+    removeBucket(sub, inner, step);
+    if (sub.size === 0) map.delete(outer);
+  };
+  const syncStepIndex = (step: Step) => {
+    const nextOpId = step.operationId ?? '';
+    const nextTool = step.toolName;
+    const hasTool = nextTool !== undefined;
+    const nextInputOpId = hasTool ? receiptIdentity(step.input, 'operation_id') : '';
+    const nextIdemKey = hasTool ? receiptIdentity(step.input, 'idempotency_key') : '';
+    const nextUnresolved = hasTool && step.result === undefined;
+    const prev = stepIndexEntries.get(step);
+    if (!prev) {
+      if (!nextOpId && !hasTool) return;
+      if (nextOpId) addBucket(byOperationId, nextOpId, step);
+      if (hasTool) addBucket(byToolName, nextTool, step);
+      if (nextUnresolved && hasTool) addBucket(unresolvedByToolName, nextTool, step);
+      if (nextInputOpId && hasTool) addNestedBucket(byInputOperationId, nextTool, nextInputOpId, step);
+      if (nextIdemKey && hasTool) addNestedBucket(byIdempotencyKey, nextTool, nextIdemKey, step);
+      stepIndexEntries.set(step, {
+        operationId: nextOpId,
+        toolName: nextTool,
+        inputOperationId: nextInputOpId,
+        idempotencyKey: nextIdemKey,
+        unresolved: nextUnresolved,
+      });
+      return;
+    }
+    if (prev.operationId !== nextOpId) {
+      if (prev.operationId) removeBucket(byOperationId, prev.operationId, step);
+      if (nextOpId) addBucket(byOperationId, nextOpId, step);
+      prev.operationId = nextOpId;
+    }
+    if (prev.toolName !== nextTool) {
+      if (prev.toolName !== undefined) removeBucket(byToolName, prev.toolName, step);
+      if (hasTool) addBucket(byToolName, nextTool, step);
+    }
+    if (prev.unresolved !== nextUnresolved || (prev.unresolved && prev.toolName !== nextTool)) {
+      if (prev.unresolved && prev.toolName !== undefined) removeBucket(unresolvedByToolName, prev.toolName, step);
+      if (nextUnresolved && hasTool) addBucket(unresolvedByToolName, nextTool, step);
+      prev.unresolved = nextUnresolved;
+    }
+    if (prev.inputOperationId !== nextInputOpId || (prev.inputOperationId && prev.toolName !== nextTool)) {
+      if (prev.inputOperationId && prev.toolName !== undefined)
+        removeNestedBucket(byInputOperationId, prev.toolName, prev.inputOperationId, step);
+      if (nextInputOpId && hasTool) addNestedBucket(byInputOperationId, nextTool, nextInputOpId, step);
+      prev.inputOperationId = nextInputOpId;
+    }
+    if (prev.idempotencyKey !== nextIdemKey || (prev.idempotencyKey && prev.toolName !== nextTool)) {
+      if (prev.idempotencyKey && prev.toolName !== undefined)
+        removeNestedBucket(byIdempotencyKey, prev.toolName, prev.idempotencyKey, step);
+      if (nextIdemKey && hasTool) addNestedBucket(byIdempotencyKey, nextTool, nextIdemKey, step);
+      prev.idempotencyKey = nextIdemKey;
+    }
+    prev.toolName = nextTool;
+  };
+  const pushStep = (step: Step) => {
+    stepOrder.set(step, steps.length);
+    steps.push(step);
+    syncStepIndex(step);
+  };
+  const orderedSteps = (bucket: ReadonlySet<Step> | undefined): Step[] => {
+    if (!bucket || bucket.size === 0) return [];
+    const list = [...bucket];
+    if (list.length > 1) list.sort((a, b) => stepOrder.get(a)! - stepOrder.get(b)!);
+    return list;
+  };
   const codexId = (callId: unknown, requestId: unknown) =>
     str(callId) ||
     (typeof requestId === 'string' || typeof requestId === 'number' ? 'rpc:' + requestId : '');
@@ -786,7 +960,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     if (!step) {
       step = {id: key, ...value};
       codexNativeSteps.set(key, step);
-      steps.push(step);
+      pushStep(step);
     }
     return step;
   };
@@ -817,39 +991,12 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       (step.toolName === 'Edit' || step.toolName === 'MultiEdit' || step.toolName === 'Write') &&
       isRec(input)
     ) {
-      const path = str(input.file_path) || str(input.path);
-      const before = typeof input.old_string === 'string'
-        ? input.old_string
-        : typeof input.content === 'string' && typeof input.old_string !== 'string'
-          ? ''
-          : '';
-      const after = typeof input.new_string === 'string'
-        ? input.new_string
-        : typeof input.content === 'string'
-          ? input.content
-          : '';
-      if (path && (before || after)) {
-        const stats = diffTextStats(createTwoFilesPatch(path, path, before, after));
-        if (stats) step.stats = { ...stats, files: 1 };
-      }
+      const stats = cachedNativeEditStats(input);
+      if (stats) step.stats = { ...stats, files: 1 };
     }
     byCall.set(id, step);
-    steps.push(step);
+    pushStep(step);
     return step;
-  };
-  const receiptIdentity = (value: unknown, key: string) => (isRec(value) ? str(value[key]) : '');
-  const receiptInputKey = (value: unknown): string => {
-    if (Array.isArray(value)) return '[' + value.map(receiptInputKey).join(',') + ']';
-    if (!isRec(value)) return JSON.stringify(value ?? null);
-    return (
-      '{' +
-      Object.keys(value)
-        .filter((key) => value[key] !== undefined)
-        .sort()
-        .map((key) => JSON.stringify(key) + ':' + receiptInputKey(value[key]))
-        .join(',') +
-      '}'
-    );
   };
   const applyHostReceipt = (tool: string, input: unknown, result: unknown, imageReceipt?: HostImageReceipt) => {
     const normalized = tool.replace(/^mcp__crossnode__/, '').replace(/^crossnode_/, '');
@@ -861,13 +1008,10 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         return receiptInputKey(step.input) === receiptInputKey(input);
       const callInput = step.input;
       return Object.entries(input).every(([key, value]) => {
-        const actual =
-          key === 'files' && Array.isArray(callInput.files)
-            ? callInput.files.map((file: unknown) => ({
-                path: isRec(file) ? file.path : undefined,
-              }))
-            : callInput[key];
-        return receiptInputKey(actual) === receiptInputKey(value);
+        if (key === 'files' && Array.isArray(callInput.files)) {
+          return receiptFilesPathKey(callInput.files) === receiptInputKey(value);
+        }
+        return receiptInputKey(callInput[key]) === receiptInputKey(value);
       });
     };
     const attachImageReceipt = (step: Step) => {
@@ -881,22 +1025,28 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       appliedImageReceipts.add(imageReceipt.receiptId);
     };
     const receiptOperationId = str(operationData(result)?.id);
-    const candidates = steps.filter((step) => {
-      if (operationId)
-        return (
-          step.operationId === operationId ||
-          (step.toolName === normalized &&
-            receiptIdentity(step.input, 'operation_id') === operationId)
-        );
-      if (step.toolName !== normalized) return false;
-      if (idempotencyKey) {
+    let candidates: Step[];
+    if (operationId) {
+      const opBucket = byOperationId.get(operationId);
+      const inputOpBucket = byInputOperationId.get(normalized)?.get(operationId);
+      if (!opBucket?.size) {
+        candidates = orderedSteps(inputOpBucket);
+      } else if (!inputOpBucket?.size) {
+        candidates = orderedSteps(opBucket);
+      } else {
+        const union = new Set<Step>(opBucket);
+        for (const step of inputOpBucket) union.add(step);
+        candidates = orderedSteps(union);
+      }
+    } else if (idempotencyKey) {
+      candidates = orderedSteps(byIdempotencyKey.get(normalized)?.get(idempotencyKey)).filter((step) => {
         if (hostSettledSteps.has(step) || (step.result !== undefined && !acpTools.has(step.id))) return false;
         if (receiptOperationId && step.operationId && step.operationId !== receiptOperationId) return false;
-        return receiptIdentity(step.input, 'idempotency_key') === idempotencyKey;
-      }
-      if (step.result !== undefined) return false;
-      return matchesInput(step);
-    });
+        return true;
+      });
+    } else {
+      candidates = orderedSteps(unresolvedByToolName.get(normalized)).filter(matchesInput);
+    }
     // A poll receipt belongs to the poll step first. The owner step also has
     // the operation id after the initial `commands_start` receipt, so choosing
     // by operation id alone leaves visible `commands_status` and
@@ -928,9 +1078,8 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           : undefined;
     if (!candidate) {
       if (normalized === 'images_read' && imageReceipt) {
-        const settledCandidate = steps.find(
+        const settledCandidate = orderedSteps(byToolName.get(normalized)).find(
           (step) =>
-            step.toolName === normalized &&
             step.status === 'ok' &&
             !step.images?.some((img) => Boolean(img.artifact)) &&
             matchesInput(step),
@@ -972,8 +1121,10 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     )
       return;
     // Only a matching full operation can replace its compact Host projection.
-    if (data?.status === 'succeeded' && step.operationId && data.id === step.operationId)
+    if (data?.status === 'succeeded' && step.operationId && data.id === step.operationId) {
       step.result = mediaToolMetadata(step.toolName, output);
+      syncStepIndex(step);
+    }
     if (step.action === 'changes_apply') step.stats ??= changeStats(output);
     step.output ??= resultStatus(output).output;
   };
@@ -1019,6 +1170,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
     step.operationId = read.operationId;
     step.output = hasOperationOutput(displayResult) ? read.output : read.output ?? step.output;
     step.result = displayResult;
+    syncStepIndex(step);
     if (step.status !== 'ok') step.stats = undefined;
     else if (step.action === 'changes_apply') step.stats = changeStats(result);
   };
@@ -1073,6 +1225,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
         step.toolName = name;
         step.input = mediaToolMetadata(name, input);
         delete step.images;
+        syncStepIndex(step);
         const acpOutput = extractAcpOutput(merged);
         // Decode only single-block MCP JSON; preserve multi-block and native output.
         const blockText = Array.isArray(acpOutput) && acpOutput.length === 1 && (wrapped || rawName !== name)
@@ -1115,6 +1268,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           if (merged.status === 'pending') step.status = 'waiting';
           else if (merged.status === 'in_progress') step.status = finished ? 'incomplete' : 'running';
         }
+        syncStepIndex(step);
         continue;
       }
     }
@@ -1142,7 +1296,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
       const code = clip(diagnostic?.code ?? str(native.code), 80);
       const message = str(native.message);
       const presentation = errorPresentation({ code, message }, { uncertain: true });
-      steps.push({
+      pushStep({
         id,
         kind: 'error',
         verb: tr('运行错误', 'Runtime error'),
@@ -1172,7 +1326,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
             const text = clip(str(block.thinking).trim());
             if (seenThinking.has(text)) return;
             seenThinking.add(text);
-            steps.push({
+            pushStep({
               id: id + '-t' + index,
               kind: 'thinking',
               verb: tr('思考', 'Thinking'),
@@ -1316,7 +1470,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
             ? item.summary.map((s: unknown) => (isRec(s) ? str(s.text) : str(s))).join('\n')
             : str(item.summary);
           if (summary.trim())
-            steps.push({
+            pushStep({
               id,
               kind: 'thinking',
               verb: tr('思考', 'Thinking'),
@@ -1359,6 +1513,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           };
           const step = nativeStep(key, value);
           Object.assign(step, value);
+          syncStepIndex(step);
           if (isCompleted) codexNativeCompleted.add(step);
         } else if (item.type === 'fileChange') {
           const key = codexNativeKey(params, item.id || id);
@@ -1377,7 +1532,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
             ? normalizedChanges.map((c) => c.path)
             : existing?.files ?? [];
           const parsedStats = changes
-            .map((c) => diffTextStats(str(c.diff), isRec(c.kind) ? str(c.kind.type) : str(c.kind)))
+            .map((c) => cachedFileChangeStats(c))
             .filter((value): value is { additions: number; deletions: number } => !!value);
           const diffStats = parsedStats.reduce((total, value) => ({
             additions: total.additions + value.additions,
@@ -1404,6 +1559,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           };
           const step = nativeStep(key, value);
           Object.assign(step, value);
+          syncStepIndex(step);
           if (!isCompleted || status !== 'ok') delete step.stats;
           if (isCompleted) codexNativeCompleted.add(step);
         } else if (item.type === 'mcpToolCall') {
@@ -1444,6 +1600,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           };
           const step = nativeStep(key, value);
           Object.assign(step, value);
+          syncStepIndex(step);
           if (isCompleted) codexNativeCompleted.add(step);
         } else if (item.type === 'webSearch') {
           const key = codexNativeKey(params, item.id || id);
@@ -1483,6 +1640,7 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           };
           const step = nativeStep(key, value);
           Object.assign(step, value);
+          syncStepIndex(step);
           if (isCompleted) codexNativeCompleted.add(step);
         } else if (item.type === 'imageView') {
           const key = codexNativeKey(params, item.id || id);
@@ -1507,12 +1665,13 @@ function buildStepsNow(provider: string, events: StepEvent[], finished: boolean)
           };
           const step = nativeStep(key, value);
           Object.assign(step, value);
+          syncStepIndex(step);
           if (isCompleted) codexNativeCompleted.add(step);
         }
         continue;
       }
       if (method === 'error' && isRec(params.error) && params.willRetry !== true)
-        steps.push({
+        pushStep({
           id,
           kind: 'error',
           verb: tr('模型错误', 'Model error'),

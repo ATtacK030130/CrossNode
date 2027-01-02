@@ -12,6 +12,9 @@ function increasing(events: StepEvent[], last = -Infinity) {
 export function mergeStepEvents(previous: StepEvent[] | null, fresh: StepEvent[]): StepEvent[] {
   // Session sequences can have gaps. Ordered arrivals need only a new array of references.
   if (previous && !fresh.length) return previous;
+  if (!previous?.length && fresh.length && increasing(fresh)) {
+    return fresh.slice();
+  }
   if (previous?.length && increasing(previous) && increasing(fresh, previous.at(-1)!.sequence)) {
     return previous.concat(fresh);
   }
