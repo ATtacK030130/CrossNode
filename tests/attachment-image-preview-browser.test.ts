@@ -18,6 +18,7 @@ test('message and pending attachment images preview in-app without opening popup
           import { MessageAttachments, PendingAttachments } from ${JSON.stringify(source + '/ui-chat-attachments.tsx')};
           import ${JSON.stringify(source + '/styles.css')};
           import ${JSON.stringify(source + '/styles-theme.css')};
+          import ${JSON.stringify(source + '/styles-file-viewer.css')};
           const attachments = [
             { artifact_id: 'artifact_small', name: 'small-shot.png', bytes: 1200, mime_type: 'image/png', kind: 'image' },
             { artifact_id: 'artifact_large', name: 'large-shot.png', bytes: 48000, mime_type: 'image/png', kind: 'image' },
@@ -192,6 +193,27 @@ test('message and pending attachment images preview in-app without opening popup
 
     const compactBox = (await page.locator('#compact .attachment-image').first().boundingBox())!;
     assert.ok(compactBox.height <= 30, `compact thumbnails stay one text line tall (got ${compactBox.height})`);
+    // Reproduce the Files pane ancestry. Its thumbnail's pointer-events rule must
+    // not apply to buttons in the top-layer dialog, which remains a DOM descendant.
+    await firstTrigger.click();
+    await viewer.locator('img').waitFor({ state: 'visible' });
+    await viewer.evaluate(dialog => {
+      dialog.parentElement!.classList.add('file-pane-image');
+      Object.defineProperty(navigator, 'clipboard', { value: { write: async () => {} } });
+    });
+    await viewer.getByRole('button', { name: '复制图片', exact: true }).click();
+    await viewer.getByText('已复制图片', { exact: true }).waitFor();
+    const download = page.waitForEvent('download');
+    await viewer.locator('a[download]').click();
+    assert.equal((await download).suggestedFilename(), 'small-shot.png');
+    await viewer.getByText('已请求下载图片', { exact: true }).waitFor();
+    await viewer.getByRole('button', { name: '放大图片' }).click();
+    assert.equal(await viewer.locator('.step-image-viewer-viewport').getAttribute('data-zoom'), 'zoomed');
+    await viewer.getByRole('button', { name: '缩小图片' }).click();
+    await viewer.getByRole('button', { name: '适应窗口' }).click();
+    assert.equal(await viewer.locator('.step-image-viewer-viewport').getAttribute('data-zoom'), 'fit');
+    await viewer.locator('.step-image-viewer-close').click();
+    await viewer.waitFor({ state: 'detached' });
     assert.equal(popups, 0);
     assert.deepEqual(errors, []);
   });

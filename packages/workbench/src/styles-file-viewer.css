@@ -540,7 +540,9 @@
   padding: 16px;
   background: repeating-conic-gradient(var(--paper-2) 0 25%, var(--paper) 0 50%) 0 0 / 16px 16px;
 }
-.file-pane-image button {
+/* Only the thumbnail delegates pointer hits to its image. The nested
+   full-size dialog owns its buttons, canvas and focus styles. */
+.file-pane-image > button {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -554,15 +556,15 @@
   pointer-events: none;
   cursor: default;
 }
-.file-pane-image button:focus-visible {
+.file-pane-image > button:focus-visible {
   outline: none;
 }
-.file-pane-image button:focus-visible img {
+.file-pane-image > button:focus-visible > img {
   outline: 2px solid var(--persimmon);
   outline-offset: 4px;
   border-radius: 4px;
 }
-.file-pane-image img {
+.file-pane-image > button > img {
   display: block;
   width: auto;
   height: auto;
@@ -572,7 +574,7 @@
   pointer-events: auto;
   cursor: zoom-in;
 }
-.file-pane-image img.file-pane-svg-fluid {
+.file-pane-image > button > img.file-pane-svg-fluid {
   width: 100%;
   height: 100%;
 }

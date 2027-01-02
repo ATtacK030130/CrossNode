@@ -4,6 +4,7 @@ import { toast } from './lib-store.ts';
 import { selectionAt, useContextMenuState } from './ui-context-menu.tsx';
 import { copyImageItem, menuIcon, saveImageItem, selectionMenu } from './ui-menu-items.tsx';
 import { Icon } from './ui-icons.tsx';
+import { Toasts } from './ui-kit.tsx';
 import './styles-step-image-viewer.css';
 
 /** Copies a decoded picture (not its URL/path) as PNG, which desktop apps accept from the clipboard. */
@@ -140,6 +141,7 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
         <button type="button" disabled={status !== 'ready'} title={t('复制图片', 'Copy image')} aria-label={t('复制图片', 'Copy image')}
           onClick={() => copyImageWithToast(imageRef.current)}><Icon name="copy" size={17} /></button>
         {downloadUrl ? <a className="step-image-viewer-action" href={downloadUrl} download={downloadName ?? name}
+          onClick={() => toast(t('已请求下载图片', 'Image download requested'))}
           title={t('保存图片', 'Save image')} aria-label={t('保存图片', 'Save image')}><Icon name="download" size={17} /></a> : null}
         <button type="button" className="step-image-viewer-close" autoFocus aria-label={t('关闭大图', 'Close image viewer')}
           onClick={onClose}><Icon name="close" size={21} /></button>
@@ -196,6 +198,8 @@ export function StepImageViewer({ id, src, name, index, total, onIndexChange, on
       </div>
       <span className="step-image-viewer-size">{natural.width ? `${natural.width} × ${natural.height}` : ''}</span>
     </footer>
+    {/* A modal dialog paints above the workbench's ordinary toast layer. */}
+    <Toasts />
     {menu.element}
   </dialog>;
 }

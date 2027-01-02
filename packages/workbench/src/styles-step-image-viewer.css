@@ -1,5 +1,8 @@
 .step-image-viewer { position: fixed; inset: 0; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: #f4f2ee; font-family: var(--sans); overflow: hidden; }
 .step-image-viewer[open] { display: flex; flex-direction: column; }
+.step-image-viewer > .toasts { bottom: 96px; }
+.step-image-viewer > .toasts .toast { pointer-events: none; }
+.step-image-viewer > .toasts .toast:not(:last-child) { display: none; }
 .step-image-viewer::backdrop { background: rgb(12 12 13 / .88); backdrop-filter: blur(4px); }
 .step-image-viewer-header { height: 66px; min-height: 66px; padding: 12px 22px; display: flex; align-items: center; gap: 16px; border-bottom: 1px solid #ffffff13; box-sizing: border-box; }
 .step-image-viewer-header > div:first-child { display: grid; gap: 4px; min-width: 0; flex: 1; }
