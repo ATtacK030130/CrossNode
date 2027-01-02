@@ -40,6 +40,7 @@ import { buildStaticPreviewFragment } from './src/shared/sanitizer.mjs';
 import { createCapabilityStore } from './src/host/capability.mjs';
 import { createIntegrationManager } from './src/host/integration-manager.mjs';
 import { createLedgerStore } from './src/host/ledger.mjs';
+import { createImageService } from './src/host/local-images.mjs';
 import { createMemoryGuidanceManager } from './src/host/memory-guidance.mjs';
 import { createLiveSessionManager } from './src/host/live-session-manager.mjs';
 import { listArtifactFilesSafe, resolveArtifactByIdRev, safeResolveAndRead, safeWriteArtifactWithPolicy } from './src/host/path-guard.mjs';
@@ -279,6 +280,23 @@ function assertLoopbackWorkbenchOrigin(origin) {
   return origin;
 }
 
+// turn_finished arrives after the assistant's answer. This is an optional,
+// aggregate-only diagnostic, never a reason to send another message or create a file.
+export function completionSignals(db, sessionId, intensity) {
+  if (!db || typeof sessionId !== 'string' || !sessionId) return null;
+  try {
+    const counts = db.prepare(`SELECT
+      (SELECT count(DISTINCT json_extract(payload_json, '$.path'))
+       FROM conversation_file_changes WHERE session_id=?) AS files,
+      (SELECT count(*) FROM session_events WHERE session_id=?
+       AND kind IN ('host.tool_result','tool.result')) AS tools`).get(sessionId, sessionId);
+    return { files: counts.files, tools: counts.tools,
+      longTaskDefault: intensity !== 'minimal' && (counts.files >= 3 || counts.tools >= 5) };
+  } catch {
+    return null; // Internal, version-dependent tables are not part of the public plugin API.
+  }
+}
+
 export default async function initArtifactHost(cn) {
   const dataDir = cn.dataDir;
   const pluginDir = cn.dir;
@@ -337,6 +355,7 @@ export default async function initArtifactHost(cn) {
     rpc,
     log,
     getSkillBindingInfo,
+    setTurnGuidance: typeof cn.setTurnGuidance === 'function' ? text => cn.setTurnGuidance(text) : null,
   });
 
   await ledger.init();
@@ -843,6 +862,38 @@ export default async function initArtifactHost(cn) {
     };
   }
 
+  // Resolve the checkout on each request. Never accept a root or executable from the client.
+  cn.provideReplyImages?.();
+  const imageServices = new Map();
+  cn.handle(HOST_METHODS.PREVIEW_IMAGES, withArtifactAccess(async (params = {}) => {
+    const { projectId, workspaceId = null, paths, fullIndex } = params ?? {};
+    if (typeof projectId !== 'string' || !projectId ||
+        (workspaceId !== null && (typeof workspaceId !== 'string' || !workspaceId.trim())) ||
+        !Array.isArray(paths) || !paths.length || paths.length > 12 ||
+        paths.some(p => typeof p !== 'string' || p.length > 2048) ||
+        (fullIndex !== undefined && (!Number.isInteger(fullIndex) || fullIndex < 0 || fullIndex >= paths.length))) {
+      return { images: [] };
+    }
+    try {
+      const root = await ledger.resolveProjectRoot(projectId, workspaceId);
+      if (!root.ok) return { images: [] };
+      const key = root.projectRoot;
+      let service = imageServices.get(key);
+      if (!service) {
+        if (imageServices.size >= 3) {
+          const [old, stale] = imageServices.entries().next().value;
+          imageServices.delete(old);
+          void Promise.resolve(stale.dispose()).catch(() => {});
+        }
+        service = createImageService({ projectRoot: key });
+        imageServices.set(key, service);
+      }
+      return { images: await service.preview(paths, { fullIndex }) };
+    } catch {
+      return { images: [] };
+    }
+  }));
+
   cn.handle(HOST_METHODS.DELETE_ARTIFACT, async (params = {}) => {
     const { projectId, workspaceId = null, artifactId, rev, expectedSha256, confirmed } = params || {};
     if (confirmed !== true) {
@@ -949,6 +1000,7 @@ export default async function initArtifactHost(cn) {
     }
     let guidanceSync = null;
     if (
+      Object.prototype.hasOwnProperty.call(params || {}, 'artifactIntensity') ||
       Object.prototype.hasOwnProperty.call(params || {}, 'guidanceMode') ||
       Object.prototype.hasOwnProperty.call(params || {}, 'skillConflictPolicy')
     ) {
@@ -1409,6 +1461,7 @@ export default async function initArtifactHost(cn) {
       title: meta.title,
       summary: meta.summary,
       metrics: meta.metrics,
+      attachments: staticBuilt.attachments,
       hasSelfDesign: Boolean(staticBuilt.hasSafeDesignCss || meta.hasSelfDesign),
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,
@@ -1578,6 +1631,7 @@ export default async function initArtifactHost(cn) {
       title: meta.title,
       summary: meta.summary,
       metrics: meta.metrics,
+      attachments: staticBuilt.attachments,
       hasSelfDesign: Boolean(staticBuilt.hasSafeDesignCss || meta.hasSelfDesign),
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,
@@ -2047,6 +2101,9 @@ export default async function initArtifactHost(cn) {
     cn.on('conversation.turn_finished', (event) => {
       turnFinishedStats.received++;
       turnFinishedStats.lastAt = new Date().toISOString();
+      turnFinishedStats.lastSignals = event?.payload?.status === 'succeeded'
+        ? completionSignals(cn.backend?.db, event.payload.session_id, ledger.getSettings().artifactIntensity)
+        : null;
       const projectId =
         event?.payload?.project_id ||
         event?.payload?.projectId ||
@@ -2085,6 +2142,8 @@ export default async function initArtifactHost(cn) {
   }
 
   cn.onDispose?.(async () => {
+    await Promise.allSettled([...imageServices.values()].map(async service => service.dispose()));
+    imageServices.clear();
     await liveSessions.disposeAll().catch(() => {});
     if (activeProbe?.probes) {
       await activeProbe.probes.stop().catch(() => {});

@@ -23,6 +23,7 @@ import {
   DEFAULT_SETTINGS,
   GATE_STATES,
   GUIDANCE_MODES,
+  ARTIFACT_INTENSITIES,
   SKILL_CONFLICT_POLICIES,
   normalizeProviderKey,
 } from '../shared/contracts.mjs';
@@ -349,6 +350,9 @@ export function createLedgerStore({ dataDir, rpc = null, log = () => {} }) {
         deletedKeys: Array.isArray(loaded.deletedKeys)
           ? loaded.deletedKeys.filter(k => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k)) : [],
       };
+      if (!Object.values(ARTIFACT_INTENSITIES).includes(state.settings.artifactIntensity)) {
+        state.settings.artifactIntensity = DEFAULT_SETTINGS.artifactIntensity;
+      }
       restoreRecords(state, loaded.records ?? {});
     }
 
@@ -401,6 +405,9 @@ export function createLedgerStore({ dataDir, rpc = null, log = () => {} }) {
     }
     if (patch.styleMode === 'provider' || patch.styleMode === 'unified') {
       next.styleMode = patch.styleMode;
+    }
+    if (Object.values(ARTIFACT_INTENSITIES).includes(patch.artifactIntensity)) {
+      next.artifactIntensity = patch.artifactIntensity;
     }
     if (Object.values(GUIDANCE_MODES).includes(patch.guidanceMode)) {
       next.guidanceMode = patch.guidanceMode;

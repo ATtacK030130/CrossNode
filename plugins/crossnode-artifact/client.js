@@ -26,7 +26,8 @@ import {
 import { createBubbleInjector } from './src/client/bubble-injector.js';
 import { createIntegrationPageComponent } from './src/client/integration-page.js';
 import { createArtifactPanelComponent } from './src/client/panel.js';
-import { openArtifactPanel } from './src/client/panel-opener.js';
+import { createGalleryViewer } from './src/client/gallery.js';
+import { closeArtifactPanel, openArtifactPanel } from './src/client/panel-opener.js';
 
 function createSharedStore() {
   let state = {
@@ -138,7 +139,31 @@ function createSharedStore() {
 export default function initArtifactClient(cn) {
   const store = createSharedStore();
 
-  const PreviewPanelComponent = createArtifactPanelComponent(cn, store);
+  const ArtifactPanel = createArtifactPanelComponent(cn, store);
+  const GalleryViewer = createGalleryViewer(cn);
+  let gallerySelection = null;
+  const viewers = new Set();
+  function showGallery(selection) {
+    gallerySelection = selection;
+    for (const update of viewers) update(selection);
+    if (selection) openArtifactPanel(cn, { onSelectFallbackPage: () => store.markFallbackPreview() });
+  }
+  store.showGallery = showGallery;
+  function PreviewPanelComponent(props) {
+    const [selection, update] = cn.React.useState(() => gallerySelection);
+    cn.React.useEffect(() => {
+      viewers.add(update);
+      update(gallerySelection);
+      return () => {
+        viewers.delete(update);
+        if (!viewers.size) gallerySelection = null;
+      };
+    }, []);
+    return selection ? cn.h(GalleryViewer, { selection, onClose: () => {
+      showGallery(null);
+      closeArtifactPanel(cn, props);
+    } }) : cn.h(ArtifactPanel, props);
+  }
   const IntegrationPageComponent = createIntegrationPageComponent(cn, store, PreviewPanelComponent);
 
   cn.addPanel({
@@ -184,7 +209,9 @@ export default function initArtifactClient(cn) {
     cn,
     getSettings: () => store.getState()?.settings || DEFAULT_SETTINGS,
     getContext: resolveLiveContext,
+    onOpenGallery: showGallery,
     onSelectArtifact: (selection = {}) => {
+      showGallery(null);
       const {
         projectId = null,
         workspaceId = null,
@@ -225,6 +252,7 @@ export default function initArtifactClient(cn) {
 
   const onHashChange = () => {
     if (disposed) return;
+    if (gallerySelection) showGallery(null);
     bubbleInjector.scheduleScan();
   };
   if (typeof globalThis.window?.addEventListener === 'function') {

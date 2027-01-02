@@ -139,6 +139,8 @@ export const GATE_STATES = Object.freeze({
 });
 
 /** Mutually exclusive AI guidance carrier modes (global_memory is priority path per M1b decision) */
+export const ARTIFACT_INTENSITIES = Object.freeze({ MINIMAL: 'minimal', STANDARD: 'standard', ACTIVE: 'active' });
+
 export const GUIDANCE_MODES = Object.freeze({
   GLOBAL_MEMORY: 'global_memory',
   SKILL_FALLBACK: 'skill_fallback',
@@ -161,6 +163,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   styleMode: 'provider',
   /** Priority guidance mode: 'global_memory' (default priority) | 'skill_fallback' | 'off' */
   guidanceMode: GUIDANCE_MODES.GLOBAL_MEMORY,
+  artifactIntensity: ARTIFACT_INTENSITIES.STANDARD,
   /** Coexistence rule when Skill is also bound: 'global_memory_priority' (default) | 'yield_to_skill' */
   skillConflictPolicy: SKILL_CONFLICT_POLICIES.GLOBAL_MEMORY_PRIORITY,
   /** Restricted S3 scanner stays default OFF (explicit opt-in only) */
@@ -190,6 +193,7 @@ export const HOST_METHODS = Object.freeze({
   GRANT_ONLINE: 'artifact.grant_online',
   REVOKE_ONLINE: 'artifact.revoke_online',
   READ_SOURCE: 'artifact.read_source',
+  PREVIEW_IMAGES: 'artifact.preview_images',
   DELETE_ARTIFACT: 'artifact.delete_artifact',
   READ_DOWNLOAD_BYTES: 'artifact.read_download_bytes',
   GET_GATE_STATUS: 'artifact.gate_status',

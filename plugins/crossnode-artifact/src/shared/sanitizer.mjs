@@ -234,7 +234,14 @@ function renderInlineMarkdown(text, stats) {
   });
 
   // Images: ![alt](url) -> never auto-fetch external images in offline preview
-  out = out.replace(/!\[([^\[\]]*)\]\(([^)]+)\)/g, (_, alt) => {
+  out = out.replace(/!\[([^\[\]]*)\]\(([^)]+)\)/g, (_, alt, ref) => {
+    if (ref.length <= 2048 && /\.(?:png|jpe?g|webp|gif)$/i.test(ref) &&
+        !/^(?:[a-z]{2,}:|[\\/]{2})|(?:^|[\\/])\.\.(?:[\\/]|$)|[\0-\x1f]/i.test(ref)) {
+      const decode = s => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
+        .replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
+      if (stats.attachments.length < 13) stats.attachments.push({ path: decode(ref), caption: decode(alt).slice(0, 160) });
+      return alt || ref;
+    }
     stats.blockedImages++;
     return '<span class="cn-blocked-link">[离线模式已阻止外链图片 ' + (alt || 'image') + ']</span>';
   });
@@ -263,7 +270,7 @@ function renderInlineMarkdown(text, stats) {
  */
 export function renderSafeMarkdown(rawMarkdown) {
   const lines = String(rawMarkdown ?? '').replace(/\r\n?/g, '\n').split('\n');
-  const stats = { blockedLinks: 0, blockedImages: 0 };
+  const stats = { blockedLinks: 0, blockedImages: 0, attachments: [] };
   const html = [];
   let inCode = false;
   let codeLang = '';
@@ -613,6 +620,7 @@ export function buildStaticPreviewDocument({ type, text, fallbackReason = null,
   theme = 'light', canvasMode = 'auto', preserveSafeDesignCss = false }) {
   const canvas = (canvasMode === 'auto' ? theme : canvasMode) === 'dark' ? 'dark' : 'light';
   let design = '';
+  let attachments = [];
   let renderedSvg = null;
   const warnings = [];
   let bodyHtml = '';
@@ -652,6 +660,7 @@ export function buildStaticPreviewDocument({ type, text, fallbackReason = null,
     }
   } else if (type === 'markdown') {
     const res = renderSafeMarkdown(text);
+    if (res.stats.attachments.length <= 12) attachments = res.stats.attachments;
     warnings.push(...res.warnings);
     bodyHtml = res.html || '<p>（空文档）</p>';
   } else if (type === 'html') {
@@ -698,7 +707,7 @@ ${bodyHtml}
 </html>`;
 
   return { html, warnings, jsDependent, jsFeatureHints, downgraded: Boolean(downgradedReason),
-    downgradedReason, budgetExceeded, code, renderedSvg, hasSafeDesignCss: Boolean(design) };
+    downgradedReason, budgetExceeded, code, renderedSvg, attachments, hasSafeDesignCss: Boolean(design) };
 }
 
 export function buildStaticPreviewFragment(options) {

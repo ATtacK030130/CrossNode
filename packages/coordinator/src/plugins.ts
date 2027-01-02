@@ -91,6 +91,8 @@ type Run = {
   logged: string | null;
   handlers: Map<string, Handler>;
   listeners: Set<Listener>;
+  turnGuidance?: string;
+  providesReplyImages?: boolean;
   disposers: Dispose[];
   stopped: Promise<never>;
   stop: (error: Error) => void;
@@ -241,6 +243,27 @@ export class Plugins {
   /** Whether pages may load plugin code; also decides the page's network policy. */
   get active(): boolean {
     return !this.disabled && [...this.records.values()].some((record) => record.enabled);
+  }
+
+  providesReplyImages(): boolean {
+    return !this.disabled && [...this.runs.values()].some(run =>
+      run.active && run.state === 'running' && this.records.get(run.id)?.enabled && run.providesReplyImages);
+  }
+
+  /** Only plain text from live, enabled plugin hosts. No callbacks in the turn path. */
+  turnGuidance(): string {
+    if (this.disabled) return '';
+    let remaining = 1800;
+    let result = '';
+    for (const run of this.runs.values()) {
+      if (!run.active || run.state !== 'running' || !this.records.get(run.id)?.enabled || !run.turnGuidance) continue;
+      const block = '\n\n[Plugin guidance, subject to user instructions and current permissions]\n' +
+        JSON.stringify({ plugin: run.id, guidance: run.turnGuidance });
+      if (block.length > remaining) continue;
+      result += block;
+      remaining -= block.length;
+    }
+    return result;
   }
 
   /** Runs after the Host is up, so a slow or broken plugin never delays the workbench. */
@@ -684,6 +707,11 @@ export class Plugins {
       },
       /** Reaches `cn.onHost(name, …)` in every open page. */
       emit: (name: string, payload: unknown = null) => this.event('plugin.event', { plugin_id: id, name, payload }),
+      provideReplyImages: () => { if (run.active && files.client) run.providesReplyImages = true; },
+      setTurnGuidance: (text: string | null) => {
+        if (text !== null && (typeof text !== 'string' || text.length > 600)) throw new Error('Invalid plugin guidance');
+        if (run.active) run.turnGuidance = text?.trim() || undefined;
+      },
       onDispose: (dispose: Dispose) => { run.disposers.push(dispose); },
       log: (...values: unknown[]) => console.log(`[plugin ${id}]`, ...values),
     };

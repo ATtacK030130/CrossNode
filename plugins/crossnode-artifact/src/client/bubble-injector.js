@@ -44,6 +44,7 @@ import {
   parseArtifactFence,
 } from '../shared/protocol.mjs';
 import { formatPanelStatusPresentation, OFFLINE_HINT_TITLE } from '../shared/ui-copy.mjs';
+import { createGallery, mountAttachmentGrid } from './gallery.js';
 import { mountDeclarativeArtifact } from './declarative-renderer.js';
 import { mountLiveIsolatedArtifact } from './live-renderer.js';
 import { humanizeArtifactId, sanitizePlainDisplayText } from '../shared/metadata.mjs';
@@ -794,10 +795,12 @@ export function createBubbleInjector({
   getContext,
   onSelectArtifact,
   onOpenArtifact,
+  onOpenGallery,
   doc = globalThis.document,
   IntersectionObserverCtor = null,
   inlineLoadTimeoutMs = 8000,
 }) {
+  const gallery = createGallery({ cn, doc, getContext, onOpen: onOpenGallery });
   let enabled = true;
   let tripped = false;
   let trippedReason = null;
@@ -1172,6 +1175,8 @@ export function createBubbleInjector({
 
   function unregisterInlineEntry(entry) {
     if (!entry) return;
+    entry.releaseAttachments?.();
+    entry.releaseAttachments = null;
     if (openMenu?.card === entry.cardEl) closeBubbleMenu();
     if (intersectionObserver) {
       try { intersectionObserver.unobserve(entry.bodyEl); } catch { /* ignore */ }
@@ -1430,6 +1435,18 @@ export function createBubbleInjector({
 
   function applyInlineResult(entry, res) {
     entry.frameError = false;
+    entry.releaseAttachments?.();
+    const images = res?.ok && (res.attachments?.length ? res.attachments :
+      res.declarativeSpec?.images?.map(path => ({ path })));
+    if (images?.length) {
+      const container = createEl(doc, 'div', 'cn-art-gallery-attachments');
+      entry.cardEl.appendChild(container);
+      const release = mountAttachmentGrid({
+        cn, doc, container, onOpen: onOpenGallery, projectId: entry.projectId,
+        workspaceId: entry.workspaceId, paths: images.map(i => i.path), captions: images.map(i => i.caption),
+      });
+      entry.releaseAttachments = () => { release(); container.remove(); };
+    }
     const isDeclOk = Boolean(
       res &&
       res.ok === true &&
@@ -2011,6 +2028,7 @@ export function createBubbleInjector({
       const degradation = formatFailureDegradation({ code: ERROR_CODES.MALFORMED_FENCE });
       const rawFenceText = formatRawPointerSource(item);
       const card = createEl(doc, 'div', 'cn-art-bubble cn-art-bubble--error');
+      card.hidden = true; // The original fence remains readable. Keep diagnostics out of the conversation.
       card.setAttribute('data-cn-art-state', 'malformed');
       card.setAttribute('data-cn-art-reason', degradation.code || 'unknown');
       const header = createEl(doc, 'div', 'cn-art-bubble-row');
@@ -2057,7 +2075,10 @@ export function createBubbleInjector({
       const card = createEl(doc, 'div', 'cn-art-bubble cn-art-bubble--error');
       card.setAttribute('data-cn-art-state', 'missing');
       card.setAttribute('data-cn-art-reason', degradation.code || 'unknown');
-      if (isDangling) card.setAttribute('data-cn-art-dangling', '1');
+      if (isDangling) {
+        card.hidden = true;
+        card.setAttribute('data-cn-art-dangling', '1');
+      }
       const header = createEl(doc, 'div', 'cn-art-bubble-row');
       header.appendChild(createEl(doc, 'span', 'cn-art-bubble-badge cn-art-bubble-badge--err', isDangling ? `${degradation.title} · 已降级源码块` : degradation.title));
       header.appendChild(createEl(doc, 'span', 'cn-art-bubble-title', `${id} · r${rev}`));
@@ -2515,7 +2536,7 @@ export function createBubbleInjector({
         if (legacy) parts.push(legacy);
       }
       // Exclude mounted previews and our own controls from the snapshot.
-      const skip = `${INJECTED_CONTAINER_SELECTOR}, .${CONVERT_BAR_CLASS}, .md-pre-head`;
+      const skip = `${INJECTED_CONTAINER_SELECTOR}, .${CONVERT_BAR_CLASS}, .md-pre-head, .cn-art-gallery`;
       function replyText(node) {
         if (node.matches?.(skip)) return '';
         if (!node.childNodes || !node.querySelector?.(skip)) return readText(node);
@@ -2552,8 +2573,14 @@ export function createBubbleInjector({
   }
 
   async function scanNow() {
-    if (!enabled || tripped || disposed) return;
+    if (tripped || disposed) return;
     const settings = getSettings?.() || {};
+    const route = getContext?.();
+    if (route?.view && route.view !== 'sessions') gallery.clear();
+    else for (const turn of queryAll(doc, 'div.chat-turn[data-turn-id]')) {
+      try { gallery.scan(turn); } catch { /* Keep unresolved paths as ordinary text. */ }
+    }
+    if (!enabled) return;
     if (settings.bubbleInjectionEnabled === false) {
       clearAllInjected();
       unfoldAll();
@@ -2881,7 +2908,7 @@ export function createBubbleInjector({
   }
 
   function scheduleScan() {
-    if (!enabled || tripped || disposed) return;
+    if (tripped || disposed) return;
     if (scanTimer) clearTimeout(scanTimer);
     scanTimer = setTimeout(() => {
       scanTimer = null;
@@ -2993,6 +3020,7 @@ export function createBubbleInjector({
   function dispose() {
     enabled = false;
     disposed = true;
+    gallery.dispose();
     if (scanTimer) clearTimeout(scanTimer);
     if (observer) {
       observer.disconnect();

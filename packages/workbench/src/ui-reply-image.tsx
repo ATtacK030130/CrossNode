@@ -23,7 +23,7 @@ export interface ReplyImageContextValue {
 }
 export const ReplyImageContext = createContext<ReplyImageContextValue | null>(null);
 
-type State = { status: 'loading' } | { status: 'ready'; url: string } | { status: 'failed' };
+type State = { status: 'delegated' } | { status: 'loading' } | { status: 'ready'; url: string } | { status: 'failed' };
 
 const EXTENSIONS: Record<string, string> = { jpeg: 'jpg', 'svg+xml': 'svg' };
 function embeddedName(url: string) {
@@ -75,6 +75,16 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
   const image = useRef<HTMLImageElement>(null);
   const menu = useContextMenuState();
   const viewerId = useId();
+  const slot = useRef<HTMLSpanElement>(null);
+  const [providerVersion, refreshProvider] = useState(0);
+  const bitmap = !!path && /\.(?:png|jpe?g|gif|webp)$/i.test(path);
+  const canDelegate = bitmap && !direct;
+  useEffect(() => {
+    if (!canDelegate) return;
+    const refresh = () => refreshProvider((v) => v + 1);
+    document.addEventListener('crossnode:reply-image-provider-change', refresh);
+    return () => document.removeEventListener('crossnode:reply-image-provider-change', refresh);
+  }, [canDelegate]);
 
   useEffect(() => {
     if (embedded) {
@@ -82,6 +92,14 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
       return;
     }
     if (activeSnapshotUrl || activeResolvedUrl) return;
+    // Allow a local preview provider to claim only its own reply slots before
+    // files.preview reads the original. Never delegate snapshots or embedded media.
+    if (bitmap && slot.current && !slot.current.dispatchEvent(new Event('crossnode:reply-image-request', {
+      bubbles: true, cancelable: true,
+    }))) {
+      setState({ status: 'delegated' });
+      return;
+    }
     if (!path || !readPreview) { setState({ status: 'failed' }); return; }
     const controller = new AbortController();
     setState({ status: 'loading' });
@@ -90,18 +108,21 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
         setState(preview.kind === 'image' ? { status: 'ready', url: preview.data_url } : { status: 'failed' });
     }, () => { if (!controller.signal.aborted) setState({ status: 'failed' }); });
     return () => controller.abort();
-  }, [embedded, failedEmbeddedUrl, activeSnapshotUrl, activeResolvedUrl, path, readPreview, scopeKey]);
+  }, [embedded, failedEmbeddedUrl, activeSnapshotUrl, activeResolvedUrl, path, readPreview, scopeKey, bitmap, providerVersion]);
 
   const name = path ? fileName(path) : embedded ? embeddedName(embedded) : alt || t('图片', 'Image');
   const label = alt || name;
 
+  if (!direct && state.status === 'delegated')
+    return <span ref={slot} data-image-path={src} data-image-caption={alt}>{src}</span>;
+
   if (!direct && state.status === 'loading')
-    return <span className="md-image-placeholder" role="img" aria-label={t('正在加载图片：', 'Loading image: ') + label} />;
+    return <span ref={slot} className="md-image-placeholder" role="img" aria-label={t('正在加载图片：', 'Loading image: ') + label} />;
 
   if (!direct && state.status === 'failed') {
     const card = <ImageCard src={src} alt={alt} />;
     // A project path that cannot be shown inline still opens in the Files pane.
-    return fileRef ? <FileChip fileRef={fileRef} fallback={card} /> : card;
+    return fileRef ? <span ref={slot}><FileChip fileRef={fileRef} fallback={card} /></span> : card;
   }
 
   const url = direct ? direct.url : state.status === 'ready' ? state.url : '';
@@ -126,7 +147,7 @@ export function ReplyImage({ src, alt }: { src: string; alt: string }) {
     }, { highlight: event.currentTarget, origin: opener.current });
   };
   return <>
-    <span className="md-image" onContextMenu={openMenu}>
+    <span ref={slot} className="md-image" data-image-static={direct ? '1' : undefined} onContextMenu={openMenu}>
       <button ref={opener} type="button" className="md-image-thumb" title={name}
         aria-label={t('查看大图：', 'View image: ') + label} onClick={() => setViewing(true)}>
         <img ref={image} src={url} alt={label} data-image-file-name={name} decoding="async" draggable={false}

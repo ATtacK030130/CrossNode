@@ -6,6 +6,7 @@
 
 import {
   ARTIFACTS_REL_DIR,
+  ARTIFACT_INTENSITIES as levels,
   GATE_STATES,
   GUIDANCE_MODES,
   HOST_METHODS,
@@ -15,6 +16,12 @@ import {
 import { runRealShellProbe } from '../gate-probe/probe-spec.mjs';
 import { inspectPanelAnchor } from './panel-opener.js';
 import { buildDiagnosticsPayload } from './panel.js';
+
+const intensityOptions = [
+  { value: levels.MINIMAL, label: '精简', example: '只在你明确要求或纯文字说不清时生成，例如架构流程图。文字对比留在正文。' },
+  { value: levels.STANDARD, label: '标准（默认）', example: '也会生成方案或图文对比、长任务完工汇报和可复用文档，例如 A/B 对比表。' },
+  { value: levels.ACTIVE, label: '积极', example: '还会把分点方案、代码评审清单、排查指南和结构化总结做成产物，例如分步排查清单。' },
+];
 
 function guidanceStateMeta(state) {
   switch (state) {
@@ -150,12 +157,16 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
     }, [loadAll]);
 
     const updateSetting = async (patch) => {
-      setGuidanceBusy(Boolean(patch.guidanceMode || patch.skillConflictPolicy));
+      const changesGuidance = Boolean(patch.guidanceMode || patch.skillConflictPolicy || patch.artifactIntensity);
+      if (changesGuidance) {
+        loadGenRef.current++;
+        setGuidanceBusy(true);
+      }
       try {
         const next = await cn.host(HOST_METHODS.UPDATE_SETTINGS, patch);
         if (next?.settings) {
           const merged = {
-            ...state,
+            ...sharedStore.getState(),
             settings: next.settings,
             ...(next.guidance ? { guidance: next.guidance } : {}),
           };
@@ -171,7 +182,7 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
       } catch (err) {
         cn.toast?.(`更新设置失败：${err?.message || String(err)}`, 'bad');
       } finally {
-        setGuidanceBusy(false);
+        if (changesGuidance) setGuidanceBusy(false);
       }
     };
 
@@ -287,6 +298,12 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
       : (sharedStore.getDiagnostics ? sharedStore.getDiagnostics() : null);
     const evidencePath = gate.evidencePath || null;
     const guidanceMode = settings.guidanceMode || GUIDANCE_MODES.GLOBAL_MEMORY;
+    const artifactIntensity = settings.artifactIntensity || levels.STANDARD;
+    const intensityHint = guidanceMode !== GUIDANCE_MODES.GLOBAL_MEMORY || guidance?.effectiveState === 'yielded_to_skill'
+      ? '当前未使用自动引导。启用自动引导后才会应用所选档位。'
+      : guidance?.turnGuidanceAvailable
+        ? '同步后从下一轮开始应用。'
+        : '同步后新对话会使用新档位，已有对话需由助手重新读取引导。';
     const skillConflictPolicy = settings.skillConflictPolicy || SKILL_CONFLICT_POLICIES.GLOBAL_MEMORY_PRIORITY;
     const gStateMeta = guidanceStateMeta(guidance?.effectiveState);
     const gMetrics = guidance?.spec?.metrics || null;
@@ -362,6 +379,9 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
             key: opt.value,
             type: 'button',
             className: current === opt.value ? 'cn-art-seg-btn is-active' : 'cn-art-seg-btn',
+            'aria-pressed': current === opt.value,
+            'data-cn-art-intensity': options === intensityOptions ? opt.value : undefined,
+            title: opt.example,
             disabled: Boolean(disabled),
             onClick: () => onPick(opt.value),
           }, opt.label),
@@ -477,6 +497,18 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
                   (value) => void updateSetting({ guidanceMode: value }),
                   guidanceBusy,
                 ),
+              ),
+              settingRow(
+                '出产物强度',
+                h('span', null,
+                  intensityOptions.map(opt => h('span', { key: opt.value, style: { display: 'block' } },
+                    h('strong', null, opt.label + ' '), opt.example,
+                  )),
+                  h('span', { style: { display: 'block', marginTop: '4px' } },
+                    intensityHint + '各档均会自动预览正文中的本地图片。'),
+                ),
+                renderSeg(intensityOptions, artifactIntensity,
+                  value => void updateSetting({ artifactIntensity: value }), guidanceBusy),
               ),
               guidanceNotice && h('div', { className: `cn-art-note cn-art-note--${guidanceNotice.tone}` },
                 h('span', { className: 'cn-art-note-text' }, guidanceNotice.text),

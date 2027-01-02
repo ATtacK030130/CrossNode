@@ -23,6 +23,7 @@ import {
   PLUGIN_VERSION,
   RENDERABLE_TYPES,
 } from '../shared/contracts.mjs';
+import { createAttachmentGrid } from './gallery.js';
 import { closeArtifactPanel } from './panel-opener.js';
 import { humanizeArtifactId } from '../shared/metadata.mjs';
 import { mountDeclarativeArtifact } from './declarative-renderer.js';
@@ -170,6 +171,7 @@ export function buildDiagnosticsPayload({ pluginState = null, selected = null, h
 export function createArtifactPanelComponent(cn, sharedStore) {
   const { h, React, ui } = cn;
 
+  const AttachmentGrid = createAttachmentGrid(cn);
   return function ArtifactPreviewPanel(props) {
     let route = null;
     try {
@@ -1430,6 +1432,14 @@ export function createArtifactPanelComponent(cn, sharedStore) {
             h('div', { key: `${idx}-${w}`, className: 'cn-art-warn-bar-item' }, `• ${humanizeSafetyReason(w)}`),
           ),
         ),
+
+      tab === 'preview' && !previewError && !sourceState.error && frameStatus !== 'stopped' &&
+        (previewSession?.attachments?.length || previewSession?.declarativeSpec?.images?.length) > 0 &&
+        h(AttachmentGrid, {
+          projectId, workspaceId, onOpen: sharedStore.showGallery,
+          paths: previewSession.declarativeSpec?.images || previewSession.attachments.map(i => i.path),
+          captions: previewSession.attachments?.map(i => i.caption),
+        }),
 
       // Only the stage or the inner iframe owns scrolling.
       h('div', { className: showingIframe ? 'cn-art-stage cn-art-stage--frame' : 'cn-art-stage cn-art-stage--scroll' },

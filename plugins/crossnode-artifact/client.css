@@ -1472,18 +1472,137 @@
 
 /* ---- 5-C 配合样式（供 Coordinator / GPT 的 DOM 使用，全部零动效） ---- */
 
-/* Historical turns fade the entire footer. Keep records and the artifact
-   action visible without exposing the other hover-only actions. */
-.msg-agent-actions:has(.cn-art-reply-convert-btn) {
-  opacity: 1;
+/* Host-rendered local bitmaps. Keep the source until a valid thumbnail exists. */
+.chat-turn [data-cn-art-gallery-covered="1"],
+.cn-art-gallery:empty { display: none !important; }
+
+.cn-art-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  gap: 8px;
+  margin: 8px 0;
+  max-width: 640px;
+  min-width: 0;
 }
-@media (hover: hover) {
-  .turn-timeline:not(:hover, :focus-within) .msg-agent:not([data-last="1"]):not(:hover, :focus-within)
-  > .msg-agent-actions:has(.cn-art-reply-convert-btn):not(:has(.msg-feedback[data-rated="1"]))
-  .msg-actions > :not(.cn-art-convert-bar, a.msg-action, :has(a.msg-action)) {
-    opacity: 0;
-  }
+.cn-art-gallery:has(> :only-child) { max-width: 420px; }
+.cn-art-gallery-attachments { min-width: 0; min-height: 1px; }
+.cn-art-gallery-tile,
+.cn-art-gallery-tools button {
+  appearance: none;
+  color: var(--ink, inherit);
+  font: inherit;
+  background: var(--paper-2, transparent);
+  border: 1px solid var(--line, currentColor);
+  border-radius: var(--r-s, 8px);
+  cursor: pointer;
 }
+.cn-art-gallery-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  overflow: hidden;
+  min-width: 0;
+  padding: 0;
+  cursor: zoom-in;
+}
+.cn-art-gallery-tile:hover,
+.cn-art-gallery-tools button:hover { border-color: var(--ink-3, currentColor); }
+.cn-art-gallery-tile:focus-visible,
+.cn-art-gallery-tools button:focus-visible {
+  outline: 2px solid var(--ink-2, currentColor);
+  outline-offset: 1px;
+}
+.cn-art-gallery-tile > .cn-art-gallery-thumbnail {
+  display: block;
+  margin: 0;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  max-height: 220px;
+  flex: 1 1 auto;
+}
+.cn-art-gallery-tile:only-child > .cn-art-gallery-thumbnail {
+  aspect-ratio: auto;
+  max-height: 300px;
+}
+.cn-art-gallery-number {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  padding: 1px 6px;
+  background: rgb(0 0 0 / 68%);
+  color: white;
+  font: 500 11px/1.6 var(--mono, monospace);
+  border-radius: 5px;
+}
+.cn-art-gallery-caption,
+.cn-art-gallery-label {
+  padding: 6px 9px;
+  color: var(--ink-2, inherit);
+  font: 12px/1.45 var(--sans, system-ui);
+}
+.cn-art-gallery-caption {
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cn-art-gallery-viewer {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  min-width: 0;
+  flex: 1;
+  color: var(--ink, inherit);
+  background: var(--paper, transparent);
+}
+.cn-art-gallery-tools {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line, currentColor);
+}
+.cn-art-gallery-tools button {
+  font: 20px/1 system-ui;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.cn-art-gallery-close { margin-left: auto; }
+.cn-art-gallery-stage {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--paper-2, transparent);
+}
+.cn-art-gallery-stage > img {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+}
+.cn-art-gallery-label {
+  overflow-wrap: anywhere;
+  max-height: 25%;
+  overflow: auto;
+  text-align: center;
+}
+
+.cn-art-bubble[hidden] { display: none; }
+.cn-art-panel > .cn-art-gallery-attachments { max-height: 34%; overflow: auto; flex: none; }
+
+/* Reply actions inherit the host footer's visibility, focus and transition. */
 .msg-actions .cn-art-convert-bar[data-cn-art-convert-kind="reply"] {
   display: inline-flex;
   flex: none;

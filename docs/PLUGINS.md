@@ -95,6 +95,8 @@ export default function (cn) {
 
 | 接口 | 说明 |
 |---|---|
+| `cn.provideReplyImages()` | 声明运行中的插件接管本地位图。回复结束时跳过这些原图的自动快照。客户端应监听冒泡的 `crossnode:reply-image-request`，仅在可处理的回复内调用 `preventDefault()`，并在启停时向 document 派发 `crossnode:reply-image-provider-change`。停用后新回复恢复快照。 |
+| `cn.setTurnGuidance(文本或 null)` | 为后续可写对话轮次提供简短提示，每插件最多 600 个 UTF-16 码元，合计含封装最多 1800 个码元。新值替换旧值，传 null 或停用即撤回。关闭记忆、只读、子任务工作者和控制指令不注入。提示随请求发给模型，请勿包含隐私数据，不得覆盖用户指令与权限。旧版本使用前先检查接口是否存在。 |
 | `cn.handle(方法, 函数)` | 给 `client.js` 的 `cn.host(方法, 参数)` 用。参数和返回值要能转成 JSON |
 | `cn.emit(名称, 数据)` | 发给所有打开的页面。每条都会写进数据库，不要高频发送 |
 | `cn.rpc(方法, 参数)` | 调用任意 Crossnode 接口 |
