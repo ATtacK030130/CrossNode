@@ -368,7 +368,7 @@ export function PendingAttachments({ value, disabled }: { value: ReturnType<type
     </li>)}</ul>}
     {value.items.some(item => item.file.type.startsWith('video/')) && <small className="chat-attachment-note">{tr("视频作为文件发送；是否能读取内容取决于 Agent 的工具。", "Video is sent as a file. Whether it can be read depends on the agent's tools.")}</small>}
     {activePreview ? <StepImageViewer id={viewerId} src={activePreview.preview} name={activePreview.file.name}
-      subtitle={tr("待发送附件", "Pending attachment")} downloadUrl={activeDownloadUrl} downloadName={activePreview.file.name}
+      subtitle={tr("待发送附件", "Pending attachment")} downloadUrl={activeDownloadUrl} downloadName={activePreview.file.name} pendingFile={activePreview.file}
       index={viewerIndex} total={previewItems.length}
       onIndexChange={next => setViewerKey(previewItems[next]?.key ?? null)}
       onClose={() => setViewerKey(null)} returnFocus={openerRef.current} /> : null}

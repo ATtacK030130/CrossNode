@@ -214,6 +214,51 @@ test('message and pending attachment images preview in-app without opening popup
     assert.equal(await viewer.locator('.step-image-viewer-viewport').getAttribute('data-zoom'), 'fit');
     await viewer.locator('.step-image-viewer-close').click();
     await viewer.waitFor({ state: 'detached' });
+    // In the Windows shell both entry points use a picker. Cancellation and
+    // write errors must never turn into a second, automatic download.
+    let automaticDownloads = 0;
+    page.on('download', () => automaticDownloads++);
+    await page.evaluate(() => {
+      Object.defineProperty(Reflect.get(window, 'chrome'), 'webview', { value: {} });
+      const calls: string[] = [];
+      Object.assign(window, {
+        pickerCalls: calls,
+        showSaveFilePicker: async ({ suggestedName }: { suggestedName: string }) => {
+          calls.push(suggestedName);
+          if (calls.length === 1) throw new DOMException('canceled', 'AbortError');
+          const fail = calls.length === 2;
+          return {
+            createWritable: async () => {
+              const chunks: BlobPart[] = [];
+              return new WritableStream({
+                write(chunk) { chunks.push(chunk); },
+                async close() {
+                  if (fail) throw new Error('disk full');
+                  Reflect.set(window, 'saved', await new Blob(chunks).text());
+                },
+              });
+            },
+          };
+        },
+      });
+    });
+    await firstTrigger.click();
+    const save = viewer.getByRole('button', { name: '图片另存为' });
+    await save.click();
+    await viewer.getByText('已取消保存', { exact: true }).waitFor();
+    assert.equal(await viewer.locator('a[download]').count(), 0);
+    await save.click();
+    await viewer.getByText('图片保存失败，请重试', { exact: true }).waitFor();
+    assert.equal(await viewer.getByText('图片已保存', { exact: true }).count(), 0);
+    await viewer.locator('img').click({ button: 'right' });
+    await viewer.locator('[data-item-id="save-image"]').click();
+    await viewer.getByText('图片已保存', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => Reflect.get(window, 'pickerCalls')), Array(3).fill('small-shot.png'));
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'saved')), smallSvg);
+    await page.evaluate(() => { Reflect.set(window, 'showSaveFilePicker', undefined); });
+    await save.click();
+    await viewer.getByText('当前版本不支持另存为，请更新 WebView2', { exact: true }).waitFor();
+    assert.equal(automaticDownloads, 0);
     assert.equal(popups, 0);
     assert.deepEqual(errors, []);
   });

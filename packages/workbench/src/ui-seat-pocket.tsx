@@ -503,6 +503,7 @@ function PocketFiles({ anchor, name, value, disabled, takeFocus, onClose }: {
           subtitle={tr('待发送附件', 'Pending attachment')}
           downloadUrl={shown.preview.startsWith('/api/v1/attachments/') ? shown.preview + '&download=1' : shown.preview}
           downloadName={shown.file.name}
+          pendingFile={shown.file}
           index={index}
           total={images.length}
           onIndexChange={(next) => setViewing(images[next]?.key ?? null)}
