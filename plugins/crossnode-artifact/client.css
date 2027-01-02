@@ -2480,6 +2480,13 @@
   font-weight: 600;
 }
 
+/* Keep the selected strength distinct even on low-contrast paper themes. */
+.cn-art-seg-btn[data-cn-art-intensity][aria-pressed="true"] {
+  background: var(--ink, #221f1b);
+  color: var(--paper, #fbf8f2);
+  border-radius: 6px;
+}
+
 .cn-art-seg-btn:disabled {
   cursor: default;
 }

@@ -164,6 +164,14 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
       }
       try {
         const next = await cn.host(HOST_METHODS.UPDATE_SETTINGS, patch);
+        // A running pre-intensity host silently ignores unknown settings and still
+        // returns ok. Only acknowledge the value the host actually accepted.
+        if (patch.artifactIntensity && (next?.ok === false ||
+            next?.settings?.artifactIntensity !== patch.artifactIntensity)) {
+          cn.toast?.('出产物强度未保存。请重新加载产物预览插件后重试。', 'bad');
+          await loadAll();
+          return;
+        }
         if (next?.settings) {
           const merged = {
             ...sharedStore.getState(),
@@ -298,7 +306,8 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
       : (sharedStore.getDiagnostics ? sharedStore.getDiagnostics() : null);
     const evidencePath = gate.evidencePath || null;
     const guidanceMode = settings.guidanceMode || GUIDANCE_MODES.GLOBAL_MEMORY;
-    const artifactIntensity = settings.artifactIntensity || levels.STANDARD;
+    const artifactIntensity = settings.artifactIntensity;
+    const intensityAvailable = intensityOptions.some(opt => opt.value === artifactIntensity);
     const intensityHint = guidanceMode !== GUIDANCE_MODES.GLOBAL_MEMORY || guidance?.effectiveState === 'yielded_to_skill'
       ? '当前未使用自动引导。启用自动引导后才会应用所选档位。'
       : guidance?.turnGuidanceAvailable
@@ -504,11 +513,14 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
                   intensityOptions.map(opt => h('span', { key: opt.value, style: { display: 'block' } },
                     h('strong', null, opt.label + ' '), opt.example,
                   )),
-                  h('span', { style: { display: 'block', marginTop: '4px' } },
-                    intensityHint + '各档均会自动预览正文中的本地图片。'),
+                  intensityAvailable
+                    ? h('span', { style: { display: 'block', marginTop: '4px' } },
+                        intensityHint + '各档均会自动预览正文中的本地图片。')
+                    : h('strong', { role: 'status' },
+                        '插件后台尚未支持强度设置。请重新加载产物预览插件。'),
                 ),
                 renderSeg(intensityOptions, artifactIntensity,
-                  value => void updateSetting({ artifactIntensity: value }), guidanceBusy),
+                  value => void updateSetting({ artifactIntensity: value }), guidanceBusy || !intensityAvailable),
               ),
               guidanceNotice && h('div', { className: `cn-art-note cn-art-note--${guidanceNotice.tone}` },
                 h('span', { className: 'cn-art-note-text' }, guidanceNotice.text),
