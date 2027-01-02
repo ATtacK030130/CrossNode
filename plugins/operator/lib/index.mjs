@@ -9,6 +9,7 @@ export {
   getEventSequenceCursor,
   KNOWN_PRE_EXECUTION_REJECTION_CODES,
   LazyOperatorClient,
+  newOperatorConversationId,
   newOperatorId,
   OperatorClient,
   OperatorHttpClient,

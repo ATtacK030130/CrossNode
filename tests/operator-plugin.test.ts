@@ -17,6 +17,7 @@ import { procedures } from '../packages/coordinator/src/contracts.ts';
 import { Files } from '../packages/p0-host/src/files.ts';
 import { Host } from '../packages/p0-host/src/host.ts';
 import { applicationDataDirectory } from '../packages/platform/src/paths.ts';
+import { isConversationItemId } from '../packages/workbench/src/lib-conversation-id.ts';
 import { createFixture } from '../scripts/fixture.ts';
 import {
   classifyOperatorWebhookEvent,
@@ -27,6 +28,7 @@ import {
   isSwarmRoundStandby,
   LazyOperatorClient,
   listOperatorTools,
+  newOperatorConversationId,
   OPERATOR_WEBHOOK_EVENTS,
   OperatorDiscoveryError,
   OperatorHttpClient,
@@ -792,7 +794,7 @@ test('HTTP MCP >320ms wait keep-alive and all 11 cn_* blind-review regression ch
 
   // Spin up controlled RPC/SSE server using handleOperatorMcpHttpRequest to test >320ms HTTP MCP wait + all 11 tool regressions
   const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const openProjects = new Set(['proj_1']);
+  const openProjects = new Set(['proj_1', 'proj_empty']);
   const conversations = new Map<string, Record<string, unknown>>([
     [
       'conv_plan_1',
@@ -847,6 +849,7 @@ test('HTTP MCP >320ms wait keep-alive and all 11 cn_* blind-review regression ch
         return [
           { id: 'proj_1', name: 'MainRepo', root: 'D:/Main', node_id: 'local', open: openProjects.has('proj_1') },
           { id: 'proj_closed', name: 'ClosedRepo', root: 'D:/Closed', node_id: 'local', open: openProjects.has('proj_closed') },
+          { id: 'proj_empty', name: 'EmptyRepo', root: 'D:/Empty', node_id: 'local', open: openProjects.has('proj_empty') },
         ];
       case 'projects.open':
         openProjects.add(String(params.project_id));
@@ -1150,6 +1153,21 @@ test('HTTP MCP >320ms wait keep-alive and all 11 cn_* blind-review regression ch
         conversation_id: string;
       }
     ).conversation_id;
+    assert.ok(
+      closedConvId.startsWith('chat-') && isConversationItemId(closedConvId),
+      `Expected create_and_send conversation_id to satisfy isConversationItemId, got ${closedConvId}`,
+    );
+    for (const generatedId of [
+      newOperatorConversationId(),
+      newOperatorConversationId('swarm'),
+      newOperatorConversationId('browser'),
+    ]) {
+      assert.ok(
+        generatedId.startsWith('chat-') && isConversationItemId(generatedId),
+        `Expected generated conversation ID to satisfy isConversationItemId, got ${generatedId}`,
+      );
+      assert.match(generatedId, /^[a-zA-Z0-9_-]{1,100}$/);
+    }
     const waitActionRes = await executeOperatorTool(
       'cn_chat_drive',
       {
@@ -1231,6 +1249,13 @@ test('HTTP MCP >320ms wait keep-alive and all 11 cn_* blind-review regression ch
     );
     assert.notEqual(snapshotPatchStart.isError, true, JSON.stringify(snapshotPatchStart));
     assert.ok(calls.some((c) => c.method === 'swarm.start' && c.params.base_mode === 'snapshot_patch'));
+    const swarmHostCreate = [...calls].reverse().find((c) => c.method === 'conversations.create');
+    assert.ok(swarmHostCreate, 'Expected cn_swarm_drive start to create a host conversation');
+    const swarmHostConvId = String(swarmHostCreate.params.id);
+    assert.ok(
+      swarmHostConvId.startsWith('chat-swarm-') && isConversationItemId(swarmHostConvId),
+      `Expected swarm host conversation ID to satisfy isConversationItemId, got ${swarmHostConvId}`,
+    );
 
     // browser_open task anchoring + browser_screenshot native MCP image content
     const browserOpen = await executeOperatorTool(
@@ -1240,6 +1265,20 @@ test('HTTP MCP >320ms wait keep-alive and all 11 cn_* blind-review regression ch
     );
     assert.notEqual(browserOpen.isError, true);
     assert.ok(calls.some((c) => c.method === 'task_browsers.open'));
+
+    const emptyProjectBrowserOpen = await executeOperatorTool(
+      'cn_verify',
+      { action: 'browser_open', project_id: 'proj_empty', url: 'http://127.0.0.1:4173/empty' },
+      executor,
+    );
+    assert.notEqual(emptyProjectBrowserOpen.isError, true);
+    const browserAnchorCreate = [...calls].reverse().find((c) => c.method === 'conversations.create');
+    assert.ok(browserAnchorCreate, 'Expected browser_open on empty project to create an anchor conversation');
+    const browserAnchorConvId = String(browserAnchorCreate.params.id);
+    assert.ok(
+      browserAnchorConvId.startsWith('chat-browser-') && isConversationItemId(browserAnchorConvId),
+      `Expected browser anchor conversation ID to satisfy isConversationItemId, got ${browserAnchorConvId}`,
+    );
 
     const screenshot = await executeOperatorTool(
       'cn_verify',

@@ -112,6 +112,7 @@ export class OperatorRpcError extends Error {
 
 export const KNOWN_PRE_EXECUTION_REJECTION_CODES: ReadonlySet<string>;
 export function newOperatorId(prefix?: string): string;
+export function newOperatorConversationId(tag?: string): string;
 export function getEventSequenceCursor(
   executor: Pick<OperatorExecutor, 'invokeRpc'>,
   source: 'system' | 'project' | 'session',

@@ -21,6 +21,11 @@ export function newOperatorId(prefix = 'cn') {
   return `${cleanPrefix}_${randomUUID()}`.slice(0, 100);
 }
 
+export function newOperatorConversationId(tag = '') {
+  const cleanTag = String(tag).replace(/[^a-zA-Z0-9_-]/g, '');
+  return (cleanTag ? `chat-${cleanTag}-${randomUUID()}` : `chat-${randomUUID()}`).slice(0, 100);
+}
+
 function isConnectionRefusedError(error, depth = 0) {
   if (!error || typeof error !== 'object' || depth > 4) return false;
   if (error instanceof OperatorRpcError && error.httpStatus !== null) return false;

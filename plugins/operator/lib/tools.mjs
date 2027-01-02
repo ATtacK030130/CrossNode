@@ -5,6 +5,7 @@ import {
 } from "./standby.mjs";
 import {
   getEventSequenceCursor,
+  newOperatorConversationId,
   newOperatorId,
   OperatorRpcError,
   pollOperatorEvents
@@ -2142,7 +2143,7 @@ const OPERATOR_TOOLS = [
               );
               profileRevision = asNumber(prof.revision) ?? 1;
             }
-            const newConvId = conversationId ?? newOperatorId("conv");
+            const newConvId = conversationId ?? newOperatorConversationId();
             const checkoutId = asString(args.checkout_id);
             const workLocation = useNewWorktree ? {
               kind: "new_worktree",
@@ -2525,7 +2526,7 @@ const OPERATOR_TOOLS = [
             const createdConv = await executor.invokeRpc(
               "conversations.create",
               {
-                id: newOperatorId("sconv"),
+                id: newOperatorConversationId("swarm"),
                 project_id: projectId,
                 agent_profile_id: profileId,
                 expected_profile_revision: profileRev,
@@ -2987,7 +2988,7 @@ const OPERATOR_TOOLS = [
               const anchor = await executor.invokeRpc(
                 "conversations.create",
                 {
-                  id: newOperatorId("bconv"),
+                  id: newOperatorConversationId("browser"),
                   project_id: projectId,
                   agent_profile_id: firstProfile.id,
                   expected_profile_revision: asNumber(firstProfile.revision) ?? 1,

@@ -15,7 +15,7 @@
 <!-- PLUGINS_TABLE_START -->
 | 插件 | 版本 | 简介 | 作者 | 安装地址 |
 | --- | --- | --- | --- | --- |
-| [外部接管](./operator/PREVIEW.md) | `1.1.0` | 让本机的 Grok Bot 等智能体通过 MCP 或命令行操作 Crossnode，有事用 Webhook 通知它们。只监听 127.0.0.1，一个开关随时暂停。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/operator` |
+| [外部接管](./operator/PREVIEW.md) | `1.1.1` | 让本机的 Grok Bot 等智能体通过 MCP 或命令行操作 Crossnode，有事用 Webhook 通知它们。只监听 127.0.0.1，一个开关随时暂停。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/operator` |
 | [Agent 额度](./quota/PREVIEW.md) | `2.0.0` | 点顶栏左侧的图标，用表盘查看所有已接入 Agent 的额度：用了多少、是不是用得太快、什么时候重置。包括远端节点上的。 | ATtacK030130 | `ATtacK030130/CrossNode/plugins/quota` |
 <!-- PLUGINS_TABLE_END -->
 

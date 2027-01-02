@@ -1,7 +1,7 @@
 {
   "id": "operator",
   "name": "外部接管",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "让本机的 Grok Bot 等智能体通过 MCP 或命令行操作 Crossnode，有事用 Webhook 通知它们。只监听 127.0.0.1，一个开关随时暂停。",
   "author": "ATtacK030130",
   "homepage": "https://github.com/ATtacK030130/CrossNode/tree/main/plugins/operator",
