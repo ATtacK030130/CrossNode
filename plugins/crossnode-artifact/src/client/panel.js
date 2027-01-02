@@ -23,6 +23,7 @@ import {
   PLUGIN_VERSION,
   RENDERABLE_TYPES,
 } from '../shared/contracts.mjs';
+import { closeArtifactPanel } from './panel-opener.js';
 import { humanizeArtifactId } from '../shared/metadata.mjs';
 import { mountDeclarativeArtifact } from './declarative-renderer.js';
 import { mountLiveIsolatedArtifact } from './live-renderer.js';
@@ -205,6 +206,9 @@ export function createArtifactPanelComponent(cn, sharedStore) {
     const [sourceState, setSourceState] = React.useState(emptySourceState);
     const [frameStatus, setFrameStatus] = React.useState('idle'); // idle | loading | ready | stopped | error
     const [confirmOnline, setConfirmOnline] = React.useState(false);
+    const [deleteTarget, setDeleteTarget] = React.useState(null);
+    const [deleting, setDeleting] = React.useState(false);
+    const deletingRef = React.useRef(false);
     const [liveFallbackStatic, setLiveFallbackStatic] = React.useState(false);
     const [pluginState, setPluginState] = React.useState(() => sharedStore.getState());
     const [hostTheme, setHostTheme] = React.useState(() => resolveHostTheme());
@@ -331,7 +335,13 @@ export function createArtifactPanelComponent(cn, sharedStore) {
     }, [projectId, workspaceId, conversationId, listScope]);
 
     const refreshListRef = React.useRef(refreshList);
-    refreshListRef.current = refreshList;
+    React.useEffect(() => {
+      refreshListRef.current = refreshList;
+      return () => {
+        refreshListRef.current = null;
+        listGenRef.current++;
+      };
+    }, [refreshList]);
 
     React.useEffect(() => {
       // Clear stale context artifacts/source immediately before loading new project/workspace/conversation
@@ -341,7 +351,11 @@ export function createArtifactPanelComponent(cn, sharedStore) {
       setPreviewError(null);
       setSourceState(emptySourceState());
       void refreshList();
-      const off = sharedStore.onLedgerUpdated(() => void refreshList());
+      // The host may publish the delete event before the RPC resolves. The
+      // completion handler refreshes once after clearing the deleted selection.
+      const off = sharedStore.onLedgerUpdated(() => {
+        if (!deletingRef.current) void refreshList();
+      });
       return off;
     }, [refreshList]);
 
@@ -349,6 +363,11 @@ export function createArtifactPanelComponent(cn, sharedStore) {
       () => (selectedKey ? artifacts.find((a) => a.key === selectedKey) || null : null),
       [artifacts, selectedKey],
     );
+
+    React.useEffect(() => {
+      setDeleteTarget(null);
+      setConfirmOnline(false);
+    }, [projectId, conversationId, workspaceId, selected?.key, selected?.sha256, selected?.status]);
 
     const filteredArtifacts = React.useMemo(() => {
       const q = String(searchQuery || '').trim().toLowerCase();
@@ -937,8 +956,22 @@ export function createArtifactPanelComponent(cn, sharedStore) {
       'data-cn-art-width-tier': widthTier,
     };
 
+    const closeButton = h('button', {
+      type: 'button',
+      className: 'cn-art-topbar-close-btn',
+      'aria-label': fullscreen ? '退出全屏' : '关闭',
+      title: fullscreen ? '退出全屏' : '关闭',
+      onClick: () => {
+        if (fullscreen) setFullscreen(false);
+        else closeArtifactPanel(cn, props, panelRef.current?.ownerDocument);
+      },
+    }, '×');
+    const emptyTopbar = !selected && h('div', { className: 'cn-art-topbar' },
+      h('span', null, 'Artifact'), closeButton,
+    );
+
     if (selectionError && !selected) {
-      return h('div', rootProps,
+      return h('div', rootProps, emptyTopbar,
         h('div', { className: 'cn-art-fallback-card', role: 'alert' },
           h('div', { className: 'cn-art-fallback-title' }, '指定产物不在当前作用域'),
           h('p', null, selectionError.reason),
@@ -962,7 +995,7 @@ export function createArtifactPanelComponent(cn, sharedStore) {
     }
 
     if (!selected) {
-      return h('div', rootProps,
+      return h('div', rootProps, emptyTopbar,
         h('div', { className: 'cn-art-empty' },
           h('div', { className: 'cn-art-empty-title' }, '暂无可预览的 Artifact'),
           h('p', { className: 'cn-art-empty-desc' }, '当 AI 在本项目中生成 Artifact 并输出标准围栏指针后，产物会集中显示在此处，默认离线隔离预览。'),
@@ -1043,6 +1076,52 @@ export function createArtifactPanelComponent(cn, sharedStore) {
       : selected.hashDrift || (selected.sha256 && sourceState.sha256 !== selected.sha256)
         ? '内容已变更' : '已校验';
     const canStop = previewSession && frameStatus !== 'stopped';
+    const deletePath = sourceState.relPath || selected.relPath;
+    const deleteReady = actionsReady && Boolean(deletePath) && selected.projectId === projectId &&
+      !selectedDangling && !selected.hashDrift && !selected.typeDrift && sourceState.sha256 === selected.sha256;
+    const confirmingDelete = deleteReady && deleteTarget?.key === selected.key &&
+      deleteTarget.path === deletePath && deleteTarget.expectedSha256 === sourceState.sha256;
+    const requestDelete = () => {
+      if (!deleteReady || deletingRef.current) return;
+      setConfirmOnline(false);
+      setOpenMenu(null);
+      setDeleteTarget({
+        key: selected.key,
+        path: deletePath,
+        projectId: selected.projectId,
+        workspaceId: selected.checkoutId || workspaceId || null,
+        artifactId: selected.artifactId,
+        rev: selected.rev,
+        expectedSha256: sourceState.sha256,
+      });
+    };
+    const confirmDelete = async () => {
+      if (!confirmingDelete || deletingRef.current) return;
+      deletingRef.current = true;
+      setDeleting(true);
+      const { key, projectId, workspaceId, artifactId, rev, expectedSha256 } = deleteTarget;
+      const target = { projectId, workspaceId, artifactId, rev, expectedSha256 };
+      try {
+        const result = await cn.host(HOST_METHODS.DELETE_ARTIFACT, { ...target, confirmed: true });
+        if (!result?.ok) {
+          cn.toast?.(result?.reason || '删除失败，请刷新索引后重试', 'bad');
+          return;
+        }
+        sharedStore.forgetArtifactSelection?.(target);
+        if (matchRequestedSelection(selected, pendingSelectionRef.current)) pendingSelectionRef.current = null;
+        setCalculatorRequest((req) => matchRequestedSelection(selected, req) ? null : req);
+        setSelectedKey((prev) => prev === key ? null : prev);
+        setArtifacts((current) => current.filter((item) => item.key !== key));
+        cn.toast?.(`已删除 ${target.artifactId} r${target.rev}`, 'ok');
+      } catch {
+        cn.toast?.('删除请求失败，请刷新索引核对文件状态', 'bad');
+      } finally {
+        deletingRef.current = false;
+        setDeleteTarget(null);
+        setDeleting(false);
+        void refreshListRef.current?.();
+      }
+    };
     const copyLabel = sourceState.truncated ? '复制(前256K)' : '复制';
     const menuItem = (label, onClick, options = {}) => h('button', {
       type: 'button',
@@ -1054,11 +1133,7 @@ export function createArtifactPanelComponent(cn, sharedStore) {
         return onClick();
       },
     }, label);
-    const closePanel = () => {
-      if (fullscreen) setFullscreen(false);
-      else if (typeof props?.onClose === 'function') props.onClose();
-      else cn.closePanel?.();
-    };
+
     const locateMessage = () => {
       if (typeof props?.onLocateMessage === 'function') props.onLocateMessage(selected);
       else cn.toast?.('当前工作台暂不支持定位消息，请回到原会话查看', 'info');
@@ -1231,7 +1306,7 @@ export function createArtifactPanelComponent(cn, sharedStore) {
         live?.hasGrant && menuItem('立即撤销联网', () => liveControllerRef.current?.revokeGrant?.()),
         live && !live.hasGrant && live.blockedCount > 0 && menuItem('选择本次加载允许访问的域名', viewDomains),
         !isLiveSession && selected.type === 'html' && !onlineActive && interactiveActive &&
-          menuItem('申请单次加载联网', () => setConfirmOnline(true)),
+          menuItem('申请单次加载联网', () => { setDeleteTarget(null); setConfirmOnline(true); }),
         onlineActive && menuItem('立即撤销联网', () => stopActivePreview()),
         (selected.messageId || selected.turnId) && menuItem('定位消息', locateMessage),
         menuItem(fullscreen ? '退出全屏' : '全屏', () => setFullscreen((f) => !f)),
@@ -1289,11 +1364,17 @@ export function createArtifactPanelComponent(cn, sharedStore) {
           more,
           h('button', {
             type: 'button',
-            className: 'cn-art-topbar-close-btn',
-            'aria-label': '关闭',
-            title: fullscreen ? '退出全屏' : '关闭',
-            onClick: closePanel,
-          }, '×'),
+            className: 'cn-art-topbar-delete-btn',
+            'aria-label': '删除此版本',
+            'aria-expanded': Boolean(confirmingDelete),
+            title: deleteReady ? '删除此版本' : '仅可删除已校验且未变更的版本',
+            disabled: !deleteReady || deleting,
+            onClick: requestDelete,
+          }, h('svg', {
+            width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+            strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
+          }, h('path', { d: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7' }))),
+          closeButton,
         ),
       ),
 
@@ -1309,6 +1390,19 @@ export function createArtifactPanelComponent(cn, sharedStore) {
         canStop && h('button', { type: 'button', className: 'cn-art-stop-btn', onClick: () => void stopActivePreview() }, '停止预览'),
         tab === 'preview' && !sourceState.error && status.state === 'error' &&
           h('button', { type: 'button', className: 'cn-art-quiet-btn', onClick: () => setTab('source') }, '查看源码'),
+      ),
+
+      confirmingDelete && h('div', {
+        className: 'cn-art-online-confirm cn-art-delete-confirm',
+        role: 'group', 'aria-label': '确认删除此版本',
+      },
+        h('div', { role: 'alert' },
+          `永久删除 ${selected.artifactId} r${selected.rev} 和对应文件 ${deleteTarget.path}？此操作无法撤销，其他版本保留。`,
+        ),
+        h('div', { className: 'cn-art-toolbar-group' },
+          h('button', { type: 'button', className: 'cn-art-quiet-btn', disabled: deleting, onClick: () => setDeleteTarget(null) }, '取消'),
+          h('button', { type: 'button', className: 'cn-art-stop-btn', disabled: deleting, onClick: confirmDelete }, deleting ? '删除中…' : '确认删除'),
+        ),
       ),
 
       // Explicit host-side confirmation bar for single-use online permission

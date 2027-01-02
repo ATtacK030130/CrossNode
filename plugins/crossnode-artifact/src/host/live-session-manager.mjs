@@ -694,6 +694,13 @@ export function createLiveSessionManager({
     return { ok: true, closed: true, instanceId };
   }
 
+  async function closeArtifactSessions({ projectId, checkoutId, artifactId, rev }) {
+    const matching = [...sessions.values()].filter(s => s.projectId === projectId &&
+      s.checkoutId === checkoutId && s.artifactId === artifactId && s.rev === rev);
+    await Promise.all(matching.map(({ instanceId }) =>
+      closeSession({ instanceId, projectId, checkoutId, reason: 'artifact_deleted' })));
+  }
+
   async function closeAllSessions(reason = 'sessions_cleared') {
     const ids = [...sessions.keys()];
     await Promise.all(ids.map((id) => closeSession({ instanceId: id, reason }).catch(() => {})));
@@ -739,6 +746,7 @@ export function createLiveSessionManager({
     restartSession,
     closeSession,
     closeAllSessions,
+    closeArtifactSessions,
     disposeAll,
     getSessionForDiagnostics,
   };

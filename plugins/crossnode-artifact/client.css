@@ -1472,7 +1472,58 @@
 
 /* ---- 5-C 配合样式（供 Coordinator / GPT 的 DOM 使用，全部零动效） ---- */
 
-/* 普通代码块 / 回复的克制型「转为 Artifact」按钮：静默轻显示，hover / focus 清晰 */
+/* Historical turns fade the entire footer. Keep records and the artifact
+   action visible without exposing the other hover-only actions. */
+.msg-agent-actions:has(.cn-art-reply-convert-btn) {
+  opacity: 1;
+}
+@media (hover: hover) {
+  .turn-timeline:not(:hover, :focus-within) .msg-agent:not([data-last="1"]):not(:hover, :focus-within)
+  > .msg-agent-actions:has(.cn-art-reply-convert-btn):not(:has(.msg-feedback[data-rated="1"]))
+  .msg-actions > :not(.cn-art-convert-bar, a.msg-action, :has(a.msg-action)) {
+    opacity: 0;
+  }
+}
+.msg-actions .cn-art-convert-bar[data-cn-art-convert-kind="reply"] {
+  display: inline-flex;
+  flex: none;
+}
+.msg-actions .msg-action.cn-art-reply-convert-btn {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--ink-3);
+  background: transparent;
+}
+.msg-actions .msg-action.cn-art-reply-convert-btn:is(:hover, :focus-visible) {
+  background: var(--hover);
+  color: var(--ink);
+}
+.cn-art-topbar-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
+  padding-inline: 6px;
+}
+.cn-art-topbar-delete-btn:enabled:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--danger, #c95340);
+  border-color: currentColor;
+}
+.cn-art-topbar-delete-btn:disabled {
+  cursor: not-allowed;
+}
+.cn-art-deleted {
+  color: var(--ink-2);
+  font-size: 12px;
+  margin-block: 6px;
+}
+.cn-art-delete-confirm {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+/* 代码块转换按钮 */
 .cn-art-convert-btn {
   appearance: none;
   margin: 4px 0 0;
@@ -1729,6 +1780,7 @@
 .cn-art-bubble-copy-btn,
 .cn-art-bubble-more-btn,
 .cn-art-topbar-copy-btn,
+.cn-art-topbar-delete-btn,
 .cn-art-topbar-close-btn,
 .cn-art-more-btn,
 .cn-art-switcher-btn {

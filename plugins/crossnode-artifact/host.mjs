@@ -35,7 +35,7 @@ import {
 } from './src/shared/contracts.mjs';
 import { validateDeclarativeSpec } from './src/shared/declarative.mjs';
 import { deriveArtifactMetadata, humanizeArtifactId } from './src/shared/metadata.mjs';
-import { extractPointersFromMarkdown } from './src/shared/protocol.mjs';
+import { extractPointersFromMarkdown, isValidArtifactId, MAX_REV } from './src/shared/protocol.mjs';
 import { buildStaticPreviewFragment } from './src/shared/sanitizer.mjs';
 import { createCapabilityStore } from './src/host/capability.mjs';
 import { createIntegrationManager } from './src/host/integration-manager.mjs';
@@ -830,7 +830,62 @@ export default async function initArtifactHost(cn) {
 
   // --- RPC Handlers ---
 
-  cn.handle(HOST_METHODS.GET_STATE, async (params = {}) => {
+  // Reads, scans, preview starts and ledger writes normally run concurrently.
+  // A delete drains earlier work (including turn_finished), then blocks new
+  // admissions until commit/rollback. A stale scan must not resurrect a record.
+  const activeArtifactOps = new Set();
+  let deleteBarrier = Promise.resolve();
+  function withArtifactAccess(handler) {
+    return (...args) => {
+      const op = deleteBarrier.then(() => handler(...args));
+      activeArtifactOps.add(op);
+      return op.finally(() => activeArtifactOps.delete(op));
+    };
+  }
+
+  cn.handle(HOST_METHODS.DELETE_ARTIFACT, async (params = {}) => {
+    const { projectId, workspaceId = null, artifactId, rev, expectedSha256, confirmed } = params || {};
+    if (confirmed !== true) {
+      return { ok: false, code: 'CONFIRMATION_REQUIRED', reason: '请先确认删除此版本' };
+    }
+    if (typeof projectId !== 'string' || !projectId.trim() ||
+        (workspaceId !== null && (typeof workspaceId !== 'string' || !workspaceId.trim())) ||
+        typeof artifactId !== 'string' || !isValidArtifactId(artifactId) ||
+        !Number.isSafeInteger(rev) || rev < 1 || rev > MAX_REV ||
+        typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+      return { ok: false, code: ERROR_CODES.SCOPE_DENIED, reason: '缺少有效的项目、版本或内容哈希' };
+    }
+    const op = Promise.allSettled([deleteBarrier, ...activeArtifactOps]).then(async () => {
+      const root = await ledger.resolveProjectRoot(projectId, workspaceId);
+      if (!root.ok) return { ok: false, code: root.code, reason: '无法验证当前项目及工作区' };
+      const scope = { projectId, checkoutId: root.checkoutId, artifactId, rev };
+      let result;
+      try {
+        result = await ledger.deleteArtifactRecord({ ...scope, projectRoot: root.projectRoot, expectedSha256 });
+      } catch (error) {
+        const reasons = {
+          [ERROR_CODES.HASH_MISMATCH]: '磁盘内容已更改，请刷新后重新确认',
+          [ERROR_CODES.MISSING_FILE]: '找不到该版本文件，请刷新列表',
+          [ERROR_CODES.PATH_DENIED]: '文件路径或身份校验失败，已阻止删除',
+        };
+        const code = Object.hasOwn(reasons, error?.code) ? error.code : ERROR_CODES.UNREADABLE;
+        return { ok: false, code, reason: reasons[code] || '无法删除该版本，请检查存储和文件权限' };
+      }
+      if (!result.ok) return result;
+      capabilityStore.revokeArtifact(scope);
+      await liveSessions.closeArtifactSessions(scope);
+      try {
+        cn.emit?.(HOST_EVENTS.LEDGER_UPDATED, { ...scope, sha256: expectedSha256, source: 'delete', deleted: true });
+      } catch {
+        log('Unable to notify clients after artifact deletion');
+      }
+      return result;
+    });
+    deleteBarrier = op.then(() => {}, () => {});
+    return op;
+  });
+
+  cn.handle(HOST_METHODS.GET_STATE, withArtifactAccess(async (params = {}) => {
     const settings = ledger.getSettings();
     const gate = ledger.getGateStatus();
     const projectId = typeof params?.projectId === 'string' && params.projectId ? params.projectId : null;
@@ -884,9 +939,9 @@ export default async function initArtifactHost(cn) {
       projectDiagnostic: projectDiag,
       turnFinishedStats: { ...turnFinishedStats },
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.UPDATE_SETTINGS, async (params = {}) => {
+  cn.handle(HOST_METHODS.UPDATE_SETTINGS, withArtifactAccess(async (params = {}) => {
     const settings = await ledger.updateSettings(params);
     if (params.interactiveScriptsEnabled === false) {
       capabilityStore.revokeAll();
@@ -911,9 +966,9 @@ export default async function initArtifactHost(cn) {
       guidance,
       guidanceSync,
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.LIST_ARTIFACTS, async (params = {}) => {
+  cn.handle(HOST_METHODS.LIST_ARTIFACTS, withArtifactAccess(async (params = {}) => {
     const { projectId, conversationId = null, workspaceId = null } = params || {};
     if (!projectId) return { ok: true, artifacts: [] };
     const { rootRes, scanned, changedCount } = await scanProjectArtifactsDir(projectId, workspaceId);
@@ -954,9 +1009,9 @@ export default async function initArtifactHost(cn) {
       scanned,
       artifacts,
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.RESOLVE_POINTER, async (params = {}) => {
+  cn.handle(HOST_METHODS.RESOLVE_POINTER, withArtifactAccess(async (params = {}) => {
     const { projectId, workspaceId = null, conversationId = null, turnId = null, id, rev } = params || {};
     if (!projectId || !id || !Number.isSafeInteger(rev) || rev < 1) {
       return { ok: false, code: ERROR_CODES.MALFORMED_FENCE, reason: '缺少有效的项目或指针参数' };
@@ -994,6 +1049,9 @@ export default async function initArtifactHost(cn) {
     } catch (err) {
       const code = err?.code || ERROR_CODES.MISSING_FILE;
       if (code === ERROR_CODES.MISSING_FILE) {
+        if (ledger.wasDeleted({ projectId, checkoutId: rootRes.checkoutId, artifactId: id, rev })) {
+          return { ok: false, code, deleted: true, reason: '该版本已删除' };
+        }
         await ledger.markMissing({
           projectId,
           checkoutId: rootRes.checkoutId,
@@ -1066,9 +1124,9 @@ export default async function initArtifactHost(cn) {
       hashDrift: Boolean(record.hashDrift),
       typeDrift: Boolean(record.typeDrift),
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.READ_SOURCE, async (params = {}) => {
+  cn.handle(HOST_METHODS.READ_SOURCE, withArtifactAccess(async (params = {}) => {
     const { projectId, workspaceId = null, artifactId, rev, expectedSha256 = null } = params || {};
     const rootRes = await ledger.resolveProjectRoot(projectId, workspaceId);
     if (!rootRes.ok) return { ok: false, code: rootRes.code, reason: rootRes.reason };
@@ -1113,9 +1171,9 @@ export default async function initArtifactHost(cn) {
       }
       return { ok: false, code, reason: code === ERROR_CODES.MISSING_FILE ? '产物文件已移动或删除' : '文件安全校验未通过' };
     }
-  });
+  }));
 
-  cn.handle(HOST_METHODS.READ_DOWNLOAD_BYTES, async (params = {}) => {
+  cn.handle(HOST_METHODS.READ_DOWNLOAD_BYTES, withArtifactAccess(async (params = {}) => {
     const { projectId, workspaceId = null, artifactId, rev, expectedSha256 = null } = params || {};
     if (typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
       return {
@@ -1154,9 +1212,9 @@ export default async function initArtifactHost(cn) {
       const code = err?.code || ERROR_CODES.MISSING_FILE;
       return { ok: false, code, reason: code === ERROR_CODES.MISSING_FILE ? '产物文件已移动或删除' : '文件安全校验未通过' };
     }
-  });
+  }));
 
-  cn.handle(HOST_METHODS.OPEN_PREVIEW, async (params = {}) => {
+  cn.handle(HOST_METHODS.OPEN_PREVIEW, withArtifactAccess(async (params = {}) => {
     const {
       projectId,
       workspaceId = null,
@@ -1300,6 +1358,8 @@ export default async function initArtifactHost(cn) {
     });
 
     const creds = capabilityStore.issuePreviewSession({
+      projectId,
+      checkoutId: rootRes.checkoutId,
       artifactId,
       rev,
       sha256: fileRes.sha256,
@@ -1358,9 +1418,9 @@ export default async function initArtifactHost(cn) {
       downgradedReason,
       warnings: staticBuilt.warnings,
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.OPEN_INLINE_PREVIEW, async (params = {}) => {
+  cn.handle(HOST_METHODS.OPEN_INLINE_PREVIEW, withArtifactAccess(async (params = {}) => {
     const {
       projectId,
       workspaceId = null,
@@ -1484,6 +1544,8 @@ export default async function initArtifactHost(cn) {
     });
 
     const inlineCreds = capabilityStore.issueInlinePreview({
+      projectId,
+      checkoutId: rootRes.checkoutId,
       artifactId,
       rev,
       sha256: fileRes.sha256,
@@ -1525,9 +1587,9 @@ export default async function initArtifactHost(cn) {
       downgradedReason,
       warnings: Array.isArray(staticBuilt.warnings) ? staticBuilt.warnings : [],
     };
-  });
+  }));
 
-  cn.handle(HOST_METHODS.OPEN_LIVE_PREVIEW, async (params = {}) => {
+  cn.handle(HOST_METHODS.OPEN_LIVE_PREVIEW, withArtifactAccess(async (params = {}) => {
     const {
       projectId,
       workspaceId = null,
@@ -1616,7 +1678,7 @@ export default async function initArtifactHost(cn) {
       return { ok: false, code: 'INTERACTIVE_DISABLED', reason: '已在设置中关闭交互脚本运行，当前回退为静态预览' };
     }
     return opened;
-  });
+  }));
 
   async function resolveLiveScopeParams(params = {}) {
     const projectId = typeof params?.projectId === 'string' && params.projectId ? params.projectId : null;
@@ -1654,7 +1716,7 @@ export default async function initArtifactHost(cn) {
     }
     return liveSessions.setPaused({ ...params, ...scope });
   });
-  cn.handle(HOST_METHODS.CREATE_MANUAL_ARTIFACT, async (params = {}) => {
+  cn.handle(HOST_METHODS.CREATE_MANUAL_ARTIFACT, withArtifactAccess(async (params = {}) => {
     const {
       projectId,
       workspaceId = null,
@@ -1770,14 +1832,14 @@ export default async function initArtifactHost(cn) {
       deduped: Boolean(written.deduped),
       pruned: Array.isArray(written.pruned) ? written.pruned : [],
     };
-  });
-  cn.handle(HOST_METHODS.LIVE_RESTART, async (params = {}) => {
+  }));
+  cn.handle(HOST_METHODS.LIVE_RESTART, withArtifactAccess(async (params = {}) => {
     if (ledger.getSettings().interactiveScriptsEnabled === false) {
       return { ok: false, code: 'INTERACTIVE_DISABLED', reason: '交互脚本开关已关闭，禁止重启隔离交互实例' };
     }
     const scope = await resolveLiveScopeParams(params);
     return liveSessions.restartSession({ ...params, ...scope });
-  });
+  }));
   cn.handle(HOST_METHODS.CLOSE_LIVE_PREVIEW, async (params = {}) => {
     const scope = await resolveLiveScopeParams(params);
     return liveSessions.closeSession({ ...params, ...scope });
@@ -1837,7 +1899,7 @@ export default async function initArtifactHost(cn) {
     }
   });
 
-  cn.handle(HOST_METHODS.REPORT_GATE_RESULT, async (params = {}) => {
+  cn.handle(HOST_METHODS.REPORT_GATE_RESULT, withArtifactAccess(async (params = {}) => {
     const { probeId, nonce, report, userAgent = '' } = params || {};
     if (!activeProbe || activeProbe.probeId !== probeId || activeProbe.nonce !== nonce) {
       return { ok: false, reason: '探针凭据无效或已过期，拒绝更新门禁状态' };
@@ -1936,7 +1998,7 @@ export default async function initArtifactHost(cn) {
     const publicEvidence = sanitizeValidatedEvidenceRecord(auditRecord);
     cn.emit?.(HOST_EVENTS.GATE_UPDATED, { gate, evidence: publicEvidence });
     return { ok: true, passed: false, gate, evidence: publicEvidence, evidencePath };
-  });
+  }));
 
   cn.handle(HOST_METHODS.GET_INTEGRATION_STATUS, async () => {
     return integration.getProviderIntegrationStatus();
@@ -2004,7 +2066,7 @@ export default async function initArtifactHost(cn) {
         event?.workspace_id ||
         event?.workspaceId ||
         null;
-      void scanProjectArtifactsDir(projectId, workspaceId).then(({ rootRes, scanned, changedCount }) => {
+      void withArtifactAccess(scanProjectArtifactsDir)(projectId, workspaceId).then(({ rootRes, scanned, changedCount }) => {
         turnFinishedStats.lastCode = rootRes?.ok ? 'OK' : (rootRes?.code || 'SCAN_FAILED');
         turnFinishedStats.scanned += scanned || 0;
         if (changedCount > 0) {

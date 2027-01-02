@@ -411,7 +411,7 @@ export function createIntegrationPageComponent(cn, sharedStore, PreviewPanelComp
       ),
 
       activeSection === 'preview'
-        ? h(PreviewPanelComponent, { projectId: props?.projectId })
+        ? h(PreviewPanelComponent, { projectId: props?.projectId, onClose: () => setActiveSection('diagnostics') })
         : h('div', { className: 'cn-art-settings' },
 
             // 顶部概览状态条：默认可见，一眼看懂

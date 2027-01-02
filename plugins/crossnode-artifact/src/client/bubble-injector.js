@@ -68,7 +68,7 @@ const CONVERT_BTN_CLASS = 'cn-art-convert-btn';
 const CONVERTIBLE_LANGS = new Set(['html', 'htm', 'svg', 'mermaid', 'mmd', 'markdown', 'md', 'json']);
 const CONVERT_MIN_LINES = 5;
 const CONVERT_MIN_CHARS = 180;
-const REPLY_CONVERT_MIN_CHARS = 600;
+const REPLY_ICON_CLASS = 'cn-art-reply-convert-btn';
 
 /* ================= M2b：气泡内直接渲染 / 长内容折叠 / 有界懒挂载 ================= */
 
@@ -807,7 +807,7 @@ export function createBubbleInjector({
   let scanTimer = null;
   let cacheEpoch = 0;
   let totalScans = 0;
-  const resolvedCache = new Map(); // `${projectId}:${workspaceId}:${conversationId}:${turnId}:${id}:r${rev}` -> verified host result (ok:true only)
+  const resolvedCache = new Map(); // `${projectId}:${workspaceId}:${conversationId}:${turnId}:${id}:r${rev}` -> verified snapshot or explicit deletion
   const latestScanByTurn = new WeakMap();
   const foldedRegistry = new Map(); // preWrap -> fold record
 
@@ -2039,6 +2039,11 @@ export function createBubbleInjector({
     }
 
     const { id, rev } = parsed.pointer;
+    if (resolved?.deleted === true && resolved.code === ERROR_CODES.MISSING_FILE) {
+      const card = createEl(doc, 'div', 'cn-art-deleted', `已删除 Artifact · ${id} r${rev}`);
+      setAttr(card, 'data-cn-art-state', 'deleted');
+      return { cardEl: card, inlineEntry: null };
+    }
     if (resolved && resolved.ok === false) {
       const code = normalizeFailureCode(resolved.code);
       const isDangling = code === ERROR_CODES.MISSING_FILE || code === ERROR_CODES.DANGLING_RECORD || resolved.dangling === true;
@@ -2318,6 +2323,7 @@ export function createBubbleInjector({
       return null;
     }
     try {
+      const epoch = cacheEpoch;
       const res = await cn.host(HOST_METHODS.RESOLVE_POINTER, {
         projectId,
         workspaceId: workspaceId || null,
@@ -2326,7 +2332,7 @@ export function createBubbleInjector({
         id,
         rev,
       });
-      if (res && res.ok === true) {
+      if ((res?.ok === true || res?.deleted === true) && epoch === cacheEpoch) {
         resolvedCache.set(cacheKey, res);
       }
       return res;
@@ -2351,6 +2357,8 @@ export function createBubbleInjector({
     return lines.length >= CONVERT_MIN_LINES || normalized.length >= CONVERT_MIN_CHARS;
   }
 
+  const conversionState = new WeakMap();
+
   function buildManualConvertBar({ turnId, convertKey, kind, lang, content, title, ctx }) {
     const bar = createEl(doc, 'div', CONVERT_BAR_CLASS);
     setAttr(bar, 'data-cn-art-convert-bar', '1');
@@ -2359,30 +2367,55 @@ export function createBubbleInjector({
     setAttr(bar, 'data-turn-id', turnId);
 
     const label = kind === 'reply' ? '将此回复转为 Artifact' : '转为 Artifact';
-    const btn = createEl(doc, 'button', `cn-art-quiet-btn ${CONVERT_BTN_CLASS}`, label);
+    const reply = kind === 'reply';
+    const btn = reply
+      ? createEl(doc, 'button', `msg-action ${CONVERT_BTN_CLASS} ${REPLY_ICON_CLASS}`)
+      : createEl(doc, 'button', `cn-art-quiet-btn ${CONVERT_BTN_CLASS}`, label);
+    if (reply) {
+      setAttr(btn, 'title', label);
+      setAttr(btn, 'aria-label', label);
+      const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      for (const [name, value] of Object.entries({
+        width: '16', height: '16', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+        'stroke-width': '1.7', 'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'aria-hidden': 'true',
+      })) setAttr(svg, name, value);
+      const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+      setAttr(path, 'd', 'M12 2 3 7v10l9 5 9-5V7L12 2ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5');
+      svg.appendChild(path);
+      btn.appendChild(svg);
+    }
     btn.type = 'button';
     setAttr(btn, 'data-cn-art-convert-lang', lang);
 
     const statusEl = createEl(doc, 'span', 'cn-art-convert-status', '');
     bar.appendChild(btn);
-    bar.appendChild(statusEl);
-
+    if (!reply) bar.appendChild(statusEl);
+    function reportError(message) {
+      if (reply) cn?.toast?.(message, 'bad');
+      else statusEl.textContent = message;
+    }
+    const state = { content, ctx, record: null };
+    conversionState.set(bar, state);
+    function open(record) {
+      onSelectArtifact?.({ ...record, projectId: ctx.projectId, workspaceId: ctx.workspaceId,
+        conversationId: ctx.conversationId, expectedSha256: record.sha256 });
+      onOpenArtifact?.(record);
+    }
     let busy = false;
-    let createdRecord = null;
     btn.addEventListener('click', async (event) => {
       event?.stopPropagation?.();
       if (busy) return;
-      if (createdRecord) {
-        onOpenArtifact?.(createdRecord);
+      if (state.record) {
+        open(state.record);
         return;
       }
       if (typeof cn?.host !== 'function' || !ctx?.projectId) {
-        statusEl.textContent = '当前未关联本地项目，无法落盘';
+        reportError('当前未关联本地项目，无法落盘');
         return;
       }
       busy = true;
       btn.disabled = true;
-      btn.textContent = '正在转换…';
+      if (!reply) btn.textContent = '正在转换…';
       statusEl.textContent = '';
       try {
         const res = await cn.host(HOST_METHODS.CREATE_MANUAL_ARTIFACT, {
@@ -2396,23 +2429,23 @@ export function createBubbleInjector({
           sourceKind: kind,
         });
         if (!res || res.ok !== true || !res.record) {
-          statusEl.textContent = typeof res?.reason === 'string' && res.reason ? res.reason : '转换失败';
+          reportError(typeof res?.reason === 'string' && res.reason ? res.reason : '转换失败');
           btn.disabled = false;
-          btn.textContent = label;
+          if (!reply) btn.textContent = label;
           return;
         }
-        createdRecord = res.record;
+        state.record = res.record;
         btn.disabled = false;
-        btn.textContent = '打开预览';
+        if (!reply) btn.textContent = '打开预览';
         statusEl.textContent = res.deduped
           ? `已复用相同快照 · ${res.record.artifactId}.r${res.record.rev}`
           : `已转为 Artifact · ${res.record.artifactId}.r${res.record.rev}`;
         cn?.toast?.(statusEl.textContent, 'ok');
-        onOpenArtifact?.(res.record);
+        open(res.record);
       } catch (err) {
-        statusEl.textContent = err?.message || '转换失败';
+        reportError(err?.message || '转换失败');
         btn.disabled = false;
-        btn.textContent = label;
+        if (!reply) btn.textContent = label;
       } finally {
         busy = false;
       }
@@ -2420,7 +2453,7 @@ export function createBubbleInjector({
     return bar;
   }
 
-  function syncManualConvertControlsForTurn(turnEl, turnId, ctx, hasArtifactFences) {
+  function syncManualConvertControlsForTurn(turnEl, turnId, ctx) {
     if (!turnEl || typeof turnEl.querySelectorAll !== 'function') return;
     if (typeof cn?.host !== 'function' || !ctx?.projectId) return;
     if (isQuestionOrElicitationNode(turnEl) || turnEl.closest?.(QUESTION_CARD_SELECTOR)) return;
@@ -2434,7 +2467,6 @@ export function createBubbleInjector({
     }
 
     const activeKeys = new Set();
-    let attachedCodeBlocks = 0;
 
     // 1. Eligible ordinary fenced code blocks (never cn-artifact, never streaming/truncated)
     const langNodes = queryAll(turnEl, '.md-pre-lang');
@@ -2459,7 +2491,6 @@ export function createBubbleInjector({
 
       const convertKey = `code:${classification.anchorKey}:${ordinal++}:${lang}:${rawBody.length}`;
       activeKeys.add(convertKey);
-      attachedCodeBlocks++;
       if (existingBars.has(convertKey)) continue;
 
       const bar = buildManualConvertBar({
@@ -2474,32 +2505,41 @@ export function createBubbleInjector({
       preWrap.insertAdjacentElement('afterend', bar);
     }
 
-    // 2. Long plain-text/markdown assistant reply (only when turn has no cn-artifact fence & no convertible code block)
-    if (!hasArtifactFences && attachedCodeBlocks === 0 && !isTurnStreamingDom(turnEl)) {
-      const replyCandidates = queryAll(
-        turnEl,
-        '.turn-timeline .timeline-message[data-final="1"] .assistant-output-part, article.msg-agent .assistant-output[data-output-status="completed"] .assistant-output-part, article.msg-agent .msg-body-wrap',
-      );
-      const replyAnchor = replyCandidates[replyCandidates.length - 1] || null;
-      if (replyAnchor && replyAnchor.parentNode && typeof replyAnchor.insertAdjacentElement === 'function') {
-        const replyText = normalizeNewlines(readText(replyAnchor)).trim();
-        if (replyText.length >= REPLY_CONVERT_MIN_CHARS) {
-          const convertKey = `reply:${turnId}:${replyText.length}`;
-          activeKeys.add(convertKey);
-          if (!existingBars.has(convertKey)) {
-            const firstLine = replyText.split('\n').find((l) => l.trim().length > 0) || '助手回复快照';
-            const title = sanitizePlainDisplayText(firstLine.replace(/^#+\s*/, ''), 48) || '助手回复快照';
-            const bar = buildManualConvertBar({
-              turnId,
-              convertKey,
-              kind: 'reply',
-              lang: 'markdown',
-              content: replyText,
-              title,
-              ctx,
-            });
-            replyAnchor.insertAdjacentElement('afterend', bar);
-          }
+    // The final answer and its action row can be in separate timeline articles.
+    const row = queryAll(turnEl, 'article.msg-agent .msg-agent-actions .msg-actions').at(-1);
+    if (row && !isTurnStreamingDom(turnEl) && !turnEl.querySelector('.turn-timeline[data-live="1"]')) {
+      const parts = queryAll(turnEl,
+        '.turn-timeline .timeline-message[data-final="1"] .assistant-output-part, article.msg-agent .assistant-output[data-output-status="completed"] .assistant-output-part');
+      if (!parts.length) {
+        const legacy = queryAll(turnEl, 'article.msg-agent .msg-body-wrap').at(-1);
+        if (legacy) parts.push(legacy);
+      }
+      // Exclude mounted previews and our own controls from the snapshot.
+      const skip = `${INJECTED_CONTAINER_SELECTOR}, .${CONVERT_BAR_CLASS}, .md-pre-head`;
+      function replyText(node) {
+        if (node.matches?.(skip)) return '';
+        if (!node.childNodes || !node.querySelector?.(skip)) return readText(node);
+        return Array.from(node.childNodes, replyText).join('');
+      }
+      const content = parts.map(replyText).map(normalizeNewlines).join('\n\n').trim();
+      if (content) {
+        const convertKey = `reply:${turnId}`;
+        activeKeys.add(convertKey);
+        let bar = existingBars.get(convertKey);
+        const prior = conversionState.get(bar);
+        if (prior?.content !== content || !contextsMatch(prior.ctx, ctx)) {
+          bar?.remove();
+          const title = sanitizePlainDisplayText(content.split('\n')[0].replace(/^#+\s*/, ''), 48) || '助手回复快照';
+          bar = buildManualConvertBar({ turnId, convertKey, kind: 'reply', lang: 'markdown', content, title, ctx });
+        }
+        const link = row.querySelector('a.msg-action[aria-label="执行记录"], a.msg-action[aria-label="Execution records"]');
+        let anchor = link;
+        while (anchor && anchor.parentNode !== row) anchor = anchor.parentNode;
+        const children = Array.from(row.children);
+        if (anchor) {
+          if (children[children.indexOf(anchor) + 1] !== bar) anchor.insertAdjacentElement('afterend', bar);
+        } else if (children.at(-1) !== bar) {
+          row.appendChild(bar);
         }
       }
     }
@@ -2587,7 +2627,7 @@ export function createBubbleInjector({
               foldedRegistry.delete(rec.preWrap);
             }
           }
-          syncManualConvertControlsForTurn(turnEl, turnId, ctx, false);
+          syncManualConvertControlsForTurn(turnEl, turnId, ctx);
           continue;
         }
 
@@ -2804,7 +2844,7 @@ export function createBubbleInjector({
             if (inlineEntry.mountable) pendingInline.push(requestInlinePreview(inlineEntry));
           }
         }
-        syncManualConvertControlsForTurn(turnEl, turnId, ctx, true);
+        syncManualConvertControlsForTurn(turnEl, turnId, ctx);
       }
 
       if (pendingInline.length > 0) {
@@ -2905,6 +2945,15 @@ export function createBubbleInjector({
     // 同时保留「同一条记录重复广播不自我失效重扫」的防循环语义。
     const eventRecord = eventPayload?.record && typeof eventPayload.record === 'object' ? eventPayload.record : null;
     const effective = eventRecord ? { ...eventRecord, ...eventPayload } : eventPayload;
+    if (effective?.deleted) {
+      for (const bar of queryAll(doc, `.${CONVERT_BAR_CLASS}`)) {
+        const state = conversionState.get(bar);
+        const rec = state?.record;
+        if (rec && rec.projectId === effective.projectId && rec.artifactId === effective.artifactId &&
+            (!rec.checkoutId || !effective.checkoutId || rec.checkoutId === effective.checkoutId) &&
+            rec.rev === effective.rev && rec.sha256 === effective.sha256) bar.remove();
+      }
+    }
     const hasComparable = Boolean(
       effective && (
         (typeof effective.sha256 === 'string' && effective.sha256.length > 0) ||
@@ -2919,12 +2968,12 @@ export function createBubbleInjector({
       const suffix = `:${effective.artifactId}:r${effective.rev}`;
       for (const [key, val] of [...resolvedCache.entries()]) {
         if (!key.endsWith(suffix)) continue;
-        if (recordDiffersFromEvent(val?.record || null, effective)) {
+        if (effective.deleted || recordDiffersFromEvent(val?.record || null, effective)) {
           resolvedCache.delete(key);
           anyChanged = true;
         }
       }
-      if (!anyChanged) {
+      if (!anyChanged && !effective.deleted) {
         return;
       }
       inlineResults.clear();

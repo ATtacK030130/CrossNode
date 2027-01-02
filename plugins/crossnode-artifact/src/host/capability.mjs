@@ -23,6 +23,17 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
     return sessions.delete(id);
   }
 
+  function revokeArtifact({ projectId, checkoutId, artifactId, rev }) {
+    const matches = s => s.projectId === projectId && s.checkoutId === checkoutId &&
+      s.artifactId === artifactId && s.rev === rev;
+    for (const s of sessions.values()) {
+      if (matches(s)) revokePreview(s.previewInstanceId);
+    }
+    for (const [token, s] of inlinePreviews) {
+      if (matches(s)) inlinePreviews.delete(token);
+    }
+  }
+
   function cleanupExpired() {
     let count = 0;
     for (const s of sessions.values()) {
@@ -51,7 +62,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
   }
 
   // Static-only snapshots have no shell, lease, online grant or session ID.
-  function issueInlinePreview({ artifactId, rev, sha256, type, contentBytes, staticHtml,
+  function issueInlinePreview({ projectId, checkoutId, artifactId, rev, sha256, type, contentBytes, staticHtml,
     workbenchOrigin, ttlMs = LIMITS.INLINE_PREVIEW_TTL_MS }) {
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || typeof staticHtml !== 'string' ||
         typeof workbenchOrigin !== 'string' || !workbenchOrigin) reject();
@@ -61,7 +72,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
       inlinePreviews.delete(inlinePreviews.keys().next().value);
     const inlineToken = key();
     const expiresAt = now() + Math.min(ttlMs, LIMITS.INLINE_PREVIEW_TTL_MS);
-    inlinePreviews.set(inlineToken, { artifactId, rev, sha256, type, contentBytes: bytes,
+    inlinePreviews.set(inlineToken, { projectId, checkoutId, artifactId, rev, sha256, type, contentBytes: bytes,
       staticHtml, workbenchOrigin, expiresAt, interactiveAllowed: false, onlineApproved: false });
     return { inlineToken, expiresAt };
   }
@@ -73,10 +84,11 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
     if (now() >= record.expiresAt) return { expired: true, reason: 'expired' };
     // Refresh LRU order only. Reads cannot extend the deadline or mutate the snapshot.
     inlinePreviews.set(token, record);
-    return { ...record, contentBytes: Buffer.from(record.contentBytes) };
+    const { projectId, checkoutId, ...snapshot } = record;
+    return { ...snapshot, contentBytes: Buffer.from(record.contentBytes) };
   }
 
-  function issuePreviewSession({ artifactId, rev, sha256, type, contentBytes, contentType,
+  function issuePreviewSession({ projectId, checkoutId, artifactId, rev, sha256, type, contentBytes, contentType,
     staticHtml, interactiveAllowed, workbenchOrigin, ttlMs = LIMITS.CAPABILITY_TTL_MS }) {
     cleanupExpired();
     if (sessions.size >= maxSessions || !Number.isSafeInteger(ttlMs) || ttlMs < 1) reject();
@@ -86,7 +98,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
       expiresAt: now() + Math.min(ttlMs, LIMITS.CAPABILITY_TTL_MS),
     };
     const session = {
-      ...credentials, artifactId, rev, sha256, type, contentType, workbenchOrigin, staticHtml,
+      ...credentials, projectId, checkoutId, artifactId, rev, sha256, type, contentType, workbenchOrigin, staticHtml,
       contentBytes: bytes, interactiveAllowed: type === 'html' && interactiveAllowed === true && passed(),
       onlineApproved: false, onlineGrantId: null, deadline: credentials.expiresAt, stage: 'issued',
     };
@@ -148,7 +160,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
 
   return {
     issueInlinePreview, readInlinePreview,
-    issuePreviewSession, getSession, grantOnline, revokePreview, cleanupExpired, touch,
+    issuePreviewSession, getSession, grantOnline, revokePreview, revokeArtifact, cleanupExpired, touch,
     consumeShellToken: token => consume(shells, token, 'issued'),
     consumeFrameToken: token => consume(frames, token, 'shell'),
     revokeAll() { sessions.clear(); shells.clear(); frames.clear(); inlinePreviews.clear(); },

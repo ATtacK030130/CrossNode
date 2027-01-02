@@ -95,6 +95,12 @@ function createSharedStore() {
       state = { ...state, requestedSelection: selection };
       notify();
     },
+    forgetArtifactSelection({ projectId, workspaceId, artifactId, rev }) {
+      const matches = sel => sel && sel.projectId === projectId && sel.artifactId === artifactId &&
+        sel.rev === rev && (!workspaceId || !sel.workspaceId || workspaceId === sel.workspaceId);
+      if (matches(lastCalculator)) lastCalculator = null;
+      if (matches(state.requestedSelection)) state = { ...state, requestedSelection: null };
+    },
     consumeArtifactSelection() {
       const sel = state.requestedSelection;
       if (sel) state = { ...state, requestedSelection: null };
@@ -264,6 +270,7 @@ export default function initArtifactClient(cn) {
   });
 
   const offLedger = cn.onHost?.(HOST_EVENTS.LEDGER_UPDATED, (payload) => {
+    if (payload?.deleted) store.forgetArtifactSelection(payload);
     store.notifyLedgerUpdated();
     bubbleInjector.invalidateCache(payload || null);
   });

@@ -11,9 +11,9 @@
  * 5. Crash/kill recovery relies on lease self-rejection + startup reconciliation, not only onDispose.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { listArtifactFilesSafe, safeResolveAndRead, verifyLocalPath, verifyProjectRoot } from './path-guard.mjs';
+import { listArtifactFilesSafe, prepareArtifactDeletion, safeResolveAndRead, verifyLocalPath, verifyProjectRoot } from './path-guard.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
@@ -165,6 +165,12 @@ function recordKey({ projectId, checkoutId = 'primary', artifactId, rev }) {
   return [scopePart(projectId), scopePart(checkoutId), scopePart(artifactId), 'r' + rev].join('::');
 }
 
+// Remember intentional removals across restarts without retaining a snapshot,
+// file path, conversation ID or creator entry. A new file supersedes the marker.
+function deletionKey(key) {
+  return createHash('sha256').update(key).digest('hex');
+}
+
 const PUBLISHER_DETAILS = {
   missing_context: '缺少验真所需的宿主会话上下文',
   unmapped_provider: '宿主会话未返回可识别的模型来源',
@@ -273,8 +279,14 @@ function restoreRecords(state, records) {
     const healed = healUnrecognizedTypeSnapshot(record, { sha256: record.sha256, type: record.type });
     setAttributionDetails(healed, prev.attributionReason);
     state.records[key] = healed;
-    // A copy may have been scanned before the original was verified.
-    if (healed.creatorAttributionSource !== 'quoted_original_creator') indexCreator(state, healed);
+  }
+  rebuildCreatorIndex(state);
+}
+
+function rebuildCreatorIndex(state) {
+  // A copy may have been scanned before the original was verified.
+  for (const record of Object.values(state.records)) {
+    if (record.creatorAttributionSource !== 'quoted_original_creator') indexCreator(state, record);
   }
   for (const record of Object.values(state.records)) {
     if (record.creatorAttributionSource === 'quoted_original_creator') indexCreator(state, record);
@@ -334,6 +346,8 @@ export function createLedgerStore({ dataDir, rpc = null, log = () => {} }) {
         schemaVersion: LEDGER_SCHEMA_VERSION,
         byHash: {},
         records: {},
+        deletedKeys: Array.isArray(loaded.deletedKeys)
+          ? loaded.deletedKeys.filter(k => typeof k === 'string' && /^[a-f0-9]{64}$/.test(k)) : [],
       };
       restoreRecords(state, loaded.records ?? {});
     }
@@ -819,10 +833,54 @@ export function createLedgerStore({ dataDir, rpc = null, log = () => {} }) {
       }
       return structuredClone(prev);
     }
+    if (!prev && state.deletedKeys?.length) {
+      const marker = deletionKey(key);
+      state.deletedKeys = state.deletedKeys.filter(k => k !== marker);
+    }
     state.records[key] = record;
     if (!prev || promote) indexCreator(state, record);
     await enqueueWrite();
     return structuredClone(record);
+  }
+
+  // Host holds exclusive access through both writes. Persist first so a failed
+  // ledger write cannot destroy the only copy of a file. A crash before unlink
+  // leaves the file discoverable by the next ordinary directory scan.
+  async function deleteArtifactRecord({ projectId, checkoutId, artifactId, rev, expectedSha256, projectRoot }) {
+    const key = recordKey({ projectId, checkoutId: checkoutScope(checkoutId), artifactId, rev });
+    const record = state.records[key];
+    if (!record || record.legacyScopeUnverified) {
+      return { ok: false, code: ERROR_CODES.MISSING_FILE, reason: '账本中没有该版本，请刷新列表' };
+    }
+    if (record.status !== 'available' || record.dangling) {
+      return { ok: false, code: ERROR_CODES.MISSING_FILE, reason: '版本文件不可用，请刷新列表' };
+    }
+    if (record.hashDrift || record.typeDrift || record.immutableSha256 !== expectedSha256 ||
+        record.sha256 !== expectedSha256) {
+      return { ok: false, code: ERROR_CODES.HASH_MISMATCH, reason: '版本内容已更改，请刷新后重新确认' };
+    }
+
+    const removeFile = await prepareArtifactDeletion({
+      projectRoot, id: artifactId, rev, relPath: record.relPath, expectedSha256,
+    });
+    const next = { ...state, records: { ...state.records }, byHash: {} };
+    delete next.records[key];
+    next.deletedKeys = [...(state.deletedKeys || []), deletionKey(key)];
+    rebuildCreatorIndex(next);
+    await writeQueue;
+    await atomicWriteJson(ledgerPath, next);
+    try {
+      await removeFile();
+    } catch (error) {
+      try {
+        await atomicWriteJson(ledgerPath, state);
+      } catch {
+        return { ok: false, code: 'LEDGER_ROLLBACK_FAILED', reason: '删除未完成且账本回写失败，请检查存储后刷新列表' };
+      }
+      throw error;
+    }
+    state = next;
+    return { ok: true };
   }
 
   async function markMissing({ projectId, checkoutId, artifactId, rev, reason = '文件已移动或删除' }) {
@@ -918,6 +976,8 @@ export function createLedgerStore({ dataDir, rpc = null, log = () => {} }) {
     resolveProjectRoot,
     resolveVerifiedTurnProvider,
     upsertArtifactRecord,
+    deleteArtifactRecord,
+    wasDeleted: scope => Boolean(state.deletedKeys?.includes(deletionKey(recordKey(scope)))),
     markMissing,
     reconcileLedgerEntries,
     listArtifacts,

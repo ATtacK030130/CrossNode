@@ -151,6 +151,33 @@ export async function listArtifactFilesSafe({ projectRoot }) {
   });
 }
 
+/**
+ * Only the canonical, unambiguous revision resolved from the directory may be
+ * removed. Capture its identity before the ledger write, then recheck both the
+ * bytes and identity at commit so a replacement isn't silently deleted.
+ */
+export async function prepareArtifactDeletion({ projectRoot, id, rev, relPath, expectedSha256 }) {
+  checkRevision(id, rev);
+  validateArtifactRelPath(relPath);
+  if (!path.basename(relPath).startsWith(id + '.r' + rev + '.')) deny();
+  const target = path.join(await guarded(() => directory(projectRoot)), path.basename(relPath));
+  const identity = await guarded(() => verifyLocalPath(target, true));
+  async function verify() {
+    const current = await resolveArtifactByIdRev({ projectRoot, id, rev });
+    if (current.relPath !== relPath) deny();
+    if (current.sha256 !== expectedSha256) deny(E.HASH_MISMATCH);
+    await guarded(async () => {
+      await directory(projectRoot);
+      sameFile(identity, await verifyLocalPath(target, true));
+    });
+  }
+  await verify();
+  return async () => {
+    await verify();
+    await guarded(() => unlink(target));
+  };
+}
+
 const pendingRevisions = new Set();
 
 export async function safeWriteArtifactExclusive({ projectRoot, id, rev, ext, bytes }) {

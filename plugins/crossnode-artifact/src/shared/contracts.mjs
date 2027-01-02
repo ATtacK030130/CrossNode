@@ -190,6 +190,7 @@ export const HOST_METHODS = Object.freeze({
   GRANT_ONLINE: 'artifact.grant_online',
   REVOKE_ONLINE: 'artifact.revoke_online',
   READ_SOURCE: 'artifact.read_source',
+  DELETE_ARTIFACT: 'artifact.delete_artifact',
   READ_DOWNLOAD_BYTES: 'artifact.read_download_bytes',
   GET_GATE_STATUS: 'artifact.gate_status',
   START_GATE_PROBE: 'artifact.gate_start',
