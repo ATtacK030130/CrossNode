@@ -310,7 +310,7 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     await previous?.close();
   }
 
-  async function render(root, file, full) {
+  async function render(root, file, full, thumbnailSide) {
     const bytes = await snapshot(root, file);
     let size;
     try {
@@ -318,7 +318,7 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     } catch (err) {
       throw new ImageFailure(reasonFor(err) === 'pixels' ? 'pixels' : 'format');
     }
-    const key = createHash('sha256').update(bytes).digest('hex');
+    const key = thumbnailSide + ':' + createHash('sha256').update(bytes).digest('hex');
     if (!full && cache.has(key)) {
       const hit = cache.get(key);
       cache.delete(key);
@@ -326,8 +326,8 @@ export function createImageService({ projectRoot, tempDir } = {}) {
       return hit;
     }
     check(!disposed, 'unavailable');
-    const side = full ? 2560 : 480;
-    const cap = full ? 1_900_000 : 150_000;
+    const side = full ? 2560 : thumbnailSide;
+    const cap = full ? 1_900_000 : side === 960 ? 420_000 : side === 320 ? 85_000 : 150_000;
     let result;
     try {
       if (session?.getStatus().status !== 'ready') {
@@ -352,7 +352,7 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     return image;
   }
 
-  async function batch(paths, fullIndex, output, errors) {
+  async function batch(paths, fullIndex, output, errors, thumbnailSide) {
     check(!disposed, 'unavailable');
     const requestedRoot = await verifyProjectRoot(projectRoot);
     const root = await realpath(requestedRoot);
@@ -376,7 +376,7 @@ export function createImageService({ projectRoot, tempDir } = {}) {
         const target = value.includes('/') ? path.resolve(root, value) : unique?.get(fold(value));
         check(target, !unique ? 'unavailable' : target === null ? 'denied' : 'not_found');
         const file = await inspect(root, target);
-        output[i] = await render(root, file, fullIndex !== undefined);
+        output[i] = await render(root, file, fullIndex !== undefined, thumbnailSide);
       } catch (err) {
         errors[i] = reasonFor(err);
       }
@@ -400,7 +400,8 @@ export function createImageService({ projectRoot, tempDir } = {}) {
     const result = queue.then(async () => {
       clearTimeout(idleTimer);
       try {
-        return await batch(requested, fullIndex, output, errors);
+        const side = [320, 480, 960].includes(options?.thumbnailSide) ? options.thumbnailSide : 480;
+        return await batch(requested, fullIndex, output, errors, side);
       } catch (err) {
         if (fullIndex === undefined) errors.fill(reasonFor(err));
         else errors[fullIndex] = reasonFor(err);

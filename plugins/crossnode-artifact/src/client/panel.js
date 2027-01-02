@@ -1439,6 +1439,7 @@ export function createArtifactPanelComponent(cn, sharedStore) {
           projectId, workspaceId, onOpen: sharedStore.showGallery,
           paths: previewSession.declarativeSpec?.images || previewSession.attachments.map(i => i.path),
           captions: previewSession.attachments?.map(i => i.caption),
+          deferredImages: previewSession.deferredImages,
         }),
 
       // Only the stage or the inner iframe owns scrolling.

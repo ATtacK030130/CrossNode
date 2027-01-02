@@ -62,7 +62,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
   }
 
   // Static-only snapshots have no shell, lease, online grant or session ID.
-  function issueInlinePreview({ projectId, checkoutId, artifactId, rev, sha256, type, contentBytes, staticHtml,
+  function issueInlinePreview({ projectId, checkoutId, artifactId, rev, sha256, type, contentBytes, staticHtml, imageManifest,
     workbenchOrigin, ttlMs = LIMITS.INLINE_PREVIEW_TTL_MS }) {
     if (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || typeof staticHtml !== 'string' ||
         typeof workbenchOrigin !== 'string' || !workbenchOrigin) reject();
@@ -73,7 +73,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
     const inlineToken = key();
     const expiresAt = now() + Math.min(ttlMs, LIMITS.INLINE_PREVIEW_TTL_MS);
     inlinePreviews.set(inlineToken, { projectId, checkoutId, artifactId, rev, sha256, type, contentBytes: bytes,
-      staticHtml, workbenchOrigin, expiresAt, interactiveAllowed: false, onlineApproved: false });
+      staticHtml, imageManifest, workbenchOrigin, expiresAt, interactiveAllowed: false, onlineApproved: false });
     return { inlineToken, expiresAt };
   }
 
@@ -89,7 +89,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
   }
 
   function issuePreviewSession({ projectId, checkoutId, artifactId, rev, sha256, type, contentBytes, contentType,
-    staticHtml, interactiveAllowed, workbenchOrigin, ttlMs = LIMITS.CAPABILITY_TTL_MS }) {
+    staticHtml, imageManifest, interactiveAllowed, workbenchOrigin, ttlMs = LIMITS.CAPABILITY_TTL_MS }) {
     cleanupExpired();
     if (sessions.size >= maxSessions || !Number.isSafeInteger(ttlMs) || ttlMs < 1) reject();
     const bytes = verifiedBytes(contentBytes, sha256, staticHtml);
@@ -98,7 +98,7 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
       expiresAt: now() + Math.min(ttlMs, LIMITS.CAPABILITY_TTL_MS),
     };
     const session = {
-      ...credentials, projectId, checkoutId, artifactId, rev, sha256, type, contentType, workbenchOrigin, staticHtml,
+      ...credentials, projectId, checkoutId, artifactId, rev, sha256, type, contentType, workbenchOrigin, staticHtml, imageManifest,
       contentBytes: bytes, interactiveAllowed: type === 'html' && interactiveAllowed === true && passed(),
       onlineApproved: false, onlineGrantId: null, deadline: credentials.expiresAt, stage: 'issued',
     };
@@ -135,8 +135,8 @@ export function createCapabilityStore({ gateState, now = Date.now, maxSessions =
     s.stage = 'active';
     s.deadline = now() + LIMITS.INTERACTIVE_TIMEOUT_MS;
     const result = { ...getSession(s.previewInstanceId), contentBytes: s.contentBytes,
-      staticHtml: s.staticHtml, workbenchOrigin: s.workbenchOrigin };
-    s.contentBytes = s.staticHtml = undefined;
+      staticHtml: s.staticHtml, imageManifest: s.imageManifest, workbenchOrigin: s.workbenchOrigin };
+    s.contentBytes = s.staticHtml = s.imageManifest = undefined;
     return result;
   }
 

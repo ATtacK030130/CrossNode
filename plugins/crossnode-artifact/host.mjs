@@ -36,7 +36,7 @@ import {
 import { validateDeclarativeSpec } from './src/shared/declarative.mjs';
 import { deriveArtifactMetadata, humanizeArtifactId } from './src/shared/metadata.mjs';
 import { extractPointersFromMarkdown, isValidArtifactId, MAX_REV } from './src/shared/protocol.mjs';
-import { buildStaticPreviewFragment } from './src/shared/sanitizer.mjs';
+import { buildHostPreview } from './src/host/markdown-images.mjs';
 import { createCapabilityStore } from './src/host/capability.mjs';
 import { createIntegrationManager } from './src/host/integration-manager.mjs';
 import { createLedgerStore } from './src/host/ledger.mjs';
@@ -865,6 +865,17 @@ export default async function initArtifactHost(cn) {
   // Resolve the checkout on each request. Never accept a root or executable from the client.
   cn.provideReplyImages?.();
   const imageServices = new Map();
+  function imageServiceFor(key) {
+    if (!imageServices.has(key)) {
+      if (imageServices.size >= 3) {
+        const [old, stale] = imageServices.entries().next().value;
+        imageServices.delete(old);
+        void Promise.resolve(stale.dispose()).catch(() => {});
+      }
+      imageServices.set(key, createImageService({ projectRoot: key }));
+    }
+    return imageServices.get(key);
+  }
   cn.handle(HOST_METHODS.PREVIEW_IMAGES, withArtifactAccess(async (params = {}) => {
     const { projectId, workspaceId = null, paths, fullIndex } = params ?? {};
     if (!Array.isArray(paths) || !paths.length) return { images: [], errors: [] };
@@ -880,17 +891,7 @@ export default async function initArtifactHost(cn) {
     try {
       const root = await ledger.resolveProjectRoot(projectId, workspaceId);
       if (!root.ok) return failure('denied');
-      const key = root.projectRoot;
-      let service = imageServices.get(key);
-      if (!service) {
-        if (imageServices.size >= 3) {
-          const [old, stale] = imageServices.entries().next().value;
-          imageServices.delete(old);
-          void Promise.resolve(stale.dispose()).catch(() => {});
-        }
-        service = createImageService({ projectRoot: key });
-        imageServices.set(key, service);
-      }
+      const service = imageServiceFor(root.projectRoot);
       // Validate each path in the image service. A bad item must not
       // suppress the remaining previews, including in older batch clients.
       const errors = [];
@@ -1387,14 +1388,14 @@ export default async function initArtifactHost(cn) {
     const normalizedTheme = normalizeThemeParam(theme);
     const normalizedCanvasMode = normalizeCanvasModeParam(canvasMode);
     const text = fileRes.bytes.toString('utf8');
-    const staticBuilt = buildStaticPreviewFragment({
+    const staticBuilt = await buildHostPreview({
       type: fileRes.type,
       text,
       fallbackReason,
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,
       preserveSafeDesignCss: fileRes.type === 'html',
-    });
+    }, () => imageServiceFor(rootRes.projectRoot), true);
 
     if (staticBuilt.budgetExceeded === true) {
       return {
@@ -1405,7 +1406,7 @@ export default async function initArtifactHost(cn) {
       };
     }
 
-    const bodyCheck = validateStaticBody(staticBuilt.html);
+    const bodyCheck = validateStaticBody(staticBuilt.html, fileRes.type, staticBuilt.imageManifest);
     const downgraded = Boolean(staticBuilt.downgraded || bodyCheck.downgraded);
     const downgradedReason = staticBuilt.downgradedReason || bodyCheck.downgradedReason || null;
     const meta = deriveArtifactMetadata({
@@ -1426,6 +1427,7 @@ export default async function initArtifactHost(cn) {
       contentBytes: fileRes.bytes,
       contentType: 'text/html; charset=utf-8',
       staticHtml: staticBuilt.html,
+      imageManifest: staticBuilt.imageManifest,
       interactiveAllowed,
       workbenchOrigin: sandboxWorkbenchOrigin,
     });
@@ -1469,6 +1471,7 @@ export default async function initArtifactHost(cn) {
       summary: meta.summary,
       metrics: meta.metrics,
       attachments: staticBuilt.attachments,
+      deferredImages: bodyCheck.ok ? staticBuilt.deferred : undefined,
       hasSelfDesign: Boolean(staticBuilt.hasSafeDesignCss || meta.hasSelfDesign),
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,
@@ -1574,14 +1577,14 @@ export default async function initArtifactHost(cn) {
     const normalizedTheme = normalizeThemeParam(theme);
     const normalizedCanvasMode = normalizeCanvasModeParam(canvasMode);
     const text = fileRes.bytes.toString('utf8');
-    const staticBuilt = buildStaticPreviewFragment({
+    const staticBuilt = await buildHostPreview({
       type: fileRes.type,
       text,
       fallbackReason: null,
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,
       preserveSafeDesignCss: fileRes.type === 'html',
-    });
+    }, () => imageServiceFor(rootRes.projectRoot), false);
 
     if (staticBuilt.budgetExceeded === true) {
       return {
@@ -1592,7 +1595,7 @@ export default async function initArtifactHost(cn) {
       };
     }
 
-    const bodyCheck = validateStaticBody(staticBuilt.html);
+    const bodyCheck = validateStaticBody(staticBuilt.html, fileRes.type, staticBuilt.imageManifest);
     const downgraded = Boolean(staticBuilt.downgraded || bodyCheck.downgraded);
     const downgradedReason = staticBuilt.downgradedReason || bodyCheck.downgradedReason || null;
     const meta = deriveArtifactMetadata({
@@ -1612,6 +1615,7 @@ export default async function initArtifactHost(cn) {
       type: fileRes.type,
       contentBytes: fileRes.bytes,
       staticHtml: staticBuilt.html,
+      imageManifest: staticBuilt.imageManifest,
       workbenchOrigin: sandboxWorkbenchOrigin,
     });
 
@@ -1639,6 +1643,7 @@ export default async function initArtifactHost(cn) {
       summary: meta.summary,
       metrics: meta.metrics,
       attachments: staticBuilt.attachments,
+      deferredImages: bodyCheck.ok ? staticBuilt.deferred : undefined,
       hasSelfDesign: Boolean(staticBuilt.hasSafeDesignCss || meta.hasSelfDesign),
       theme: normalizedTheme,
       canvasMode: normalizedCanvasMode,

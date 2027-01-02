@@ -1326,7 +1326,10 @@ export function createBubbleInjector({
       entry.expandBtnEl.textContent = '';
       return;
     }
-    if (!entry.expandBarEl.parentNode) entry.cardEl.appendChild(entry.expandBarEl);
+    if (!entry.expandBarEl.parentNode) {
+      if (entry.attachmentEl?.parentNode === entry.cardEl) entry.cardEl.insertBefore(entry.expandBarEl, entry.attachmentEl);
+      else entry.cardEl.appendChild(entry.expandBarEl);
+    }
     entry.expandBtnEl.textContent = expandButtonLabel(entry.type, entry.metrics, entry.expanded);
     setAttr(entry.expandBtnEl, 'aria-expanded', entry.expanded ? 'true' : 'false');
   }
@@ -1339,6 +1342,7 @@ export function createBubbleInjector({
   }
 
   function applySourceMode(entry) {
+    if (entry.attachmentEl) entry.attachmentEl.hidden = entry.sourceMode === 'source';
     const body = entry.bodyEl;
     if (entry.sourceMode === 'source') {
       let pre = entry.sourceEl;
@@ -1443,9 +1447,11 @@ export function createBubbleInjector({
       entry.cardEl.appendChild(container);
       const release = mountAttachmentGrid({
         cn, doc, container, onOpen: onOpenGallery, projectId: entry.projectId,
+        deferredImages: res.deferredImages,
         workspaceId: entry.workspaceId, paths: images.map(i => i.path), captions: images.map(i => i.caption),
       });
-      entry.releaseAttachments = () => { release(); container.remove(); };
+      entry.attachmentEl = container;
+      entry.releaseAttachments = () => { release(); container.remove(); entry.attachmentEl = null; };
     }
     const isDeclOk = Boolean(
       res &&

@@ -240,7 +240,8 @@ function renderInlineMarkdown(text, stats) {
       const decode = s => s.replaceAll('&quot;', '"').replaceAll('&#39;', "'")
         .replaceAll('&gt;', '>').replaceAll('&lt;', '<').replaceAll('&amp;', '&');
       stats.attachments.push({ path: decode(ref), caption: decode(alt).slice(0, 160) });
-      return alt || ref;
+      // NUL is removed from the entire source (including code fences) before parsing.
+      return '\u0000IMG' + (stats.attachments.length - 1) + '\u0000';
     }
     stats.blockedImages++;
     return '<span class="cn-blocked-link">[离线模式已阻止外链图片 ' + (alt || 'image') + ']</span>';
@@ -268,14 +269,29 @@ function renderInlineMarkdown(text, stats) {
 /**
  * Pure-JS safe Markdown renderer with dangerous link & raw HTML blocking.
  */
-export function renderSafeMarkdown(rawMarkdown) {
-  const lines = String(rawMarkdown ?? '').replace(/\r\n?/g, '\n').split('\n');
+export function renderSafeMarkdown(rawMarkdown, imageSlot) {
+  const lines = String(rawMarkdown ?? '').replaceAll('\u0000', '\ufffd').replace(/\r\n?/g, '\n').split('\n');
   const stats = { blockedLinks: 0, blockedImages: 0, attachments: [] };
   const html = [];
   let inCode = false;
   let codeLang = '';
   let codeBuf = [];
   let listType = null;
+  let figures = [];
+  function flushPictures() {
+    if (!figures.length) return;
+    const layout = figures.length > 1 ? 'cn-md-grid' : 'cn-md-single';
+    html.push(`<div class="${layout}">${figures.join('')}</div>`);
+    figures = [];
+  }
+  function picture(index, block) {
+    const item = stats.attachments[index];
+    if (!item) return '<span class="cn-md-error">缺少图片引用</span>';
+    const label = escapeXml(item.caption || '图片 ' + (index + 1));
+    const image = imageSlot?.(index, block) ?? '<span class="cn-md-error">图片 ' + (index + 1) + '</span>';
+    if (!block) return '<span class="cn-md-inline">' + image + (item.caption ? '<span>' + label + '</span>' : '') + '</span>';
+    return '<figure>' + image + (item.caption ? '<figcaption>' + label + '</figcaption>' : '') + '</figure>';
+  }
 
   const closeList = () => {
     if (listType) {
@@ -286,6 +302,8 @@ export function renderSafeMarkdown(rawMarkdown) {
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    // A blank line may separate neighbouring image blocks, but never cross a text block.
+    if (!inCode && line.trim() && !/^!\[/.test(line.trim())) flushPictures();
 
     const fenceMatch = /^```([a-zA-Z0-9_-]*)\s*$/.exec(line.trim());
     if (fenceMatch) {
@@ -336,6 +354,7 @@ export function renderSafeMarkdown(rawMarkdown) {
     // Simple Markdown table detection
     if (trimmed.includes('|') && i + 1 < lines.length && /^\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1].trim())) {
       closeList();
+      flushPictures();
       const splitRow = (r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
       const headers = splitRow(trimmed);
       i++; // skip separator
@@ -373,20 +392,29 @@ export function renderSafeMarkdown(rawMarkdown) {
     }
 
     closeList();
-    html.push(`<p>${renderInlineMarkdown(trimmed, stats)}</p>`);
+    const rendered = renderInlineMarkdown(trimmed, stats);
+    if (/^(?:\u0000IMG\d+\u0000\s*)+$/.test(rendered)) {
+      for (const match of rendered.matchAll(/\u0000IMG(\d+)\u0000/g)) {
+        figures.push(picture(Number(match[1]), true));
+      }
+    } else {
+      flushPictures();
+      html.push('<p>' + rendered + '</p>');
+    }
   }
 
   if (inCode) {
     html.push(`<pre data-lang="${escapeXml(codeLang)}"><code>${escapeXml(codeBuf.join('\n'))}</code></pre>`);
   }
   closeList();
+  flushPictures();
 
   const warnings = [];
   if (stats.blockedLinks > 0) warnings.push(`已拦截 ${stats.blockedLinks} 个危险协议链接`);
   if (stats.blockedImages > 0) warnings.push(`离线模式已阻止 ${stats.blockedImages} 个外链图片`);
 
   return {
-    html: html.join('\n'),
+    html: html.join('\n').replace(/\u0000IMG(\d+)\u0000/g, (_, i) => picture(Number(i), false)),
     warnings,
     stats,
   };
@@ -549,6 +577,15 @@ const STATIC_FRAME_BASE_CSS = `
     overflow-wrap: anywhere;
   }
   .cn-art-static-root { max-width: 100%; overflow-wrap: anywhere; }
+  .cn-md-single, .cn-md-grid { display:grid; margin:1em 0; gap:16px 12px; }
+  .cn-md-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); }
+  .cn-md-single figure, .cn-md-grid figure { margin:0; min-width:0; }
+  .cn-md-single img, .cn-md-grid img { display:block; object-fit:contain; width:100%; height:auto; max-height:560px; border-radius:7px; }
+  .cn-md-grid img { max-height:300px; }
+  .cn-md-inline { display:inline-flex; vertical-align:middle; flex-direction:column; max-width:min(100%,16em); }
+  .cn-md-inline img { width:auto; height:auto; max-width:100%; max-height:12em; object-fit:contain; }
+  .cn-md-inline span, .cn-md-single figcaption, .cn-md-grid figcaption { font-size:.88em; margin:.35em 0 0; line-height:1.45; text-align:center; overflow-wrap:anywhere; }
+  .cn-md-error { display:block; padding:.85em; border:1px dashed currentColor; border-radius:7px; }
   h1, h2, h3, h4 { margin: 1.1em 0 0.5em; line-height: 1.35; color: #221f1b; }
   h1 { font-size: 1.55em; border-bottom: 1px solid #e0d6c5; padding-bottom: 0.3em; }
   h2 { font-size: 1.28em; }
@@ -617,7 +654,7 @@ const STYLE_END = '</style>';
  * Produces a complete, script-free static HTML document suitable for sandbox="" inner iframe.
  */
 export function buildStaticPreviewDocument({ type, text, fallbackReason = null,
-  theme = 'light', canvasMode = 'auto', preserveSafeDesignCss = false }) {
+  theme = 'light', canvasMode = 'auto', preserveSafeDesignCss = false, imageSlot }) {
   const canvas = (canvasMode === 'auto' ? theme : canvasMode) === 'dark' ? 'dark' : 'light';
   let design = '';
   let attachments = [];
@@ -659,7 +696,7 @@ export function buildStaticPreviewDocument({ type, text, fallbackReason = null,
       bodyHtml = `<pre data-lang="mermaid"><code>${escapeXml(res.sanitizedSource)}</code></pre>`;
     }
   } else if (type === 'markdown') {
-    const res = renderSafeMarkdown(text);
+    const res = renderSafeMarkdown(text, imageSlot);
     attachments = res.stats.attachments;
     warnings.push(...res.warnings);
     bodyHtml = res.html || '<p>（空文档）</p>';
@@ -720,7 +757,8 @@ export function buildStaticPreviewFragment(options) {
 /** Accept only the renderer's restricted grammar. Free text (including code examples)
  * cannot contain a literal '<'. Only exact base styles and one scoped, revalidated design
  * sheet may appear at the beginning of the document. */
-export function isSafeStaticFragment(html) {
+export function isSafeStaticFragment(html, imageTags = []) {
+  let nextImage = 0;
   if (typeof html !== 'string' || !html.trim()) return false;
   const theme = Object.keys(TRUSTED_STYLES).find(key => html.startsWith(TRUSTED_STYLES[key]));
   let cursor = TRUSTED_STYLES[theme]?.length ?? 0;
@@ -738,6 +776,13 @@ export function isSafeStaticFragment(html) {
     if (canvasOpen && html.startsWith(canvasOpen, cursor)) {
       cursor += canvasOpen.length;
       canvasOpen = null;
+      continue;
+    }
+    // Exact ordered matches only. The generic grammar never accepts src.
+    if (nextImage < imageTags.length && html.startsWith(imageTags[nextImage], cursor)) {
+      const tag = imageTags[nextImage++];
+      if (!/^<img src="data:image\/webp;base64,UklGR[A-Za-z0-9+/]+=*" width="[1-9]\d*" height="[1-9]\d*" alt="[^"<>]*">$/.test(tag)) return false;
+      cursor += tag.length;
       continue;
     }
     tagStart.lastIndex = cursor;
@@ -760,5 +805,5 @@ export function isSafeStaticFragment(html) {
     if (!end.test(html)) return false;
     cursor = end.lastIndex;
   }
-  return true;
+  return nextImage === imageTags.length;
 }

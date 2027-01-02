@@ -1,4 +1,5 @@
 import { HOST_METHODS } from '../shared/contracts.mjs';
+import { imageError as failure } from '../shared/image-errors.mjs';
 
 // Never set a file path, a page-provided URL or original bytes as img.src.
 // The host checks paths, formats and budgets again on every request.
@@ -133,16 +134,6 @@ export function collectImageReferences(turnEl) {
   return collect(turnEl).map(({ path, caption }) => ({ path, caption }));
 }
 
-const reasons = new Map([
-  ['too_large', '图片超过 32 MiB，请压缩后再试'],
-  ['pixels', '图片超过 2400 万像素，请缩小尺寸'],
-  ['not_found', '未找到图片，请检查路径'],
-  ['denied', '无法访问此图片，请检查项目路径'],
-  ['format', '图片格式不支持或内容与扩展名不符'],
-  ['decode', '图片损坏或解码失败'],
-  ['unavailable', '预览服务不可用，请稍后重试'],
-]);
-const failure = code => reasons.get(code) || '无法预览图片，请检查文件和路径';
 
 // One path per call keeps both the RPC payload and a failure local to one tile.
 async function request(cn, projectId, workspaceId, path, full = false) {
@@ -247,14 +238,14 @@ function paint({ cn, doc, items, projectId, workspaceId, onOpen, place, current 
       tile.title = label;
       tile.setAttribute('aria-busy', 'true');
       tile.appendChild(message);
-      if (items.length > 1) tile.appendChild(element(doc, 'span', GRID + '-number', String(i + 1)));
+      if (items.length > 1 || item.number) tile.appendChild(element(doc, 'span', GRID + '-number', String(item.number || i + 1)));
       if (item.caption) tile.appendChild(element(doc, 'span', GRID + '-caption', item.caption));
       tile.addEventListener('click', event => {
         event.stopPropagation();
         if (!live() || tile.disabled) return;
         const active = entries.filter(it => !it.failed && it.path && it.tile.parentNode?.parentNode);
         const index = active.indexOf(entry);
-        if (index >= 0) onOpen?.({
+        if (index >= 0) onOpen?.(entry.selection || {
           projectId, workspaceId, index,
           paths: active.map(it => it.path), captions: active.map(it => it.caption),
         });
@@ -366,24 +357,46 @@ export function createGallery({ cn, doc, getContext, onOpen }) {
   };
 }
 
-export function mountAttachmentGrid({ cn, doc, container, paths, captions, projectId, workspaceId, onOpen }) {
+export function mountAttachmentGrid({ cn, doc, container, paths, captions, projectId, workspaceId, onOpen, deferredImages }) {
   if (!container || !Array.isArray(paths) || !paths.length) return () => {};
   doc ||= container.ownerDocument;
-  const items = paths.map((path, i) => ref(path, captions?.[i]) || { path: '', caption: captions?.[i] || '' });
-  return paint({ cn, doc, projectId, workspaceId, items, onOpen,
-    place: grid => container.appendChild(grid) }).cleanup;
+  // Markdown owns its thumbnails. Keep the full selection for the viewer,
+  // including positions beyond the static document's byte budget.
+  const embedded = Number.isInteger(deferredImages) && deferredImages >= 0 && deferredImages <= paths.length;
+  const start = embedded ? paths.length - deferredImages : 0;
+  const selection = { projectId, workspaceId, paths, captions };
+  let button;
+  if (embedded) {
+    const label = '查看全部图片（' + paths.length + '）' +
+      (deferredImages ? ' · 下方另有 ' + deferredImages + ' 张' : '');
+    button = element(doc, 'button', 'cn-art-quiet-btn cn-art-picture-link', label);
+    button.type = 'button';
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      onOpen?.({ ...selection, index: 0 });
+    });
+    container.appendChild(button);
+  }
+  const items = paths.slice(start).map((path, i) => {
+    const index = start + i;
+    const item = ref(path, captions?.[index]) || { path: '', caption: captions?.[index] || '' };
+    return embedded ? { ...item, number: index + 1, selection: { ...selection, index } } : item;
+  });
+  const mount = items.length && paint({ cn, doc, projectId, workspaceId, items, onOpen,
+    place: grid => container.appendChild(grid) });
+  return () => { button?.remove(); if (mount) mount.cleanup(); };
 }
 
 export function createAttachmentGrid(cn) {
   const { React, h } = cn;
-  return function AttachmentGrid({ projectId, workspaceId, paths, captions, onOpen }) {
+  return function AttachmentGrid({ projectId, workspaceId, paths, captions, onOpen, deferredImages }) {
     const root = React.useRef(null);
     const open = React.useRef(onOpen);
     open.current = onOpen;
     React.useEffect(() => mountAttachmentGrid({
-      cn, container: root.current, projectId, workspaceId, paths, captions,
+      cn, container: root.current, projectId, workspaceId, paths, captions, deferredImages,
       onOpen: (selection) => open.current?.(selection),
-    }), [projectId, workspaceId, JSON.stringify(paths), JSON.stringify(captions)]);
+    }), [projectId, workspaceId, deferredImages, JSON.stringify(paths), JSON.stringify(captions)]);
     return h('div', { ref: root, className: GRID + '-attachments' });
   };
 }

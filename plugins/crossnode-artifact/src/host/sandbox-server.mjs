@@ -1,3 +1,4 @@
+import { trustedImageTags } from './markdown-images.mjs';
 import { isSafeStaticFragment } from '../shared/sanitizer.mjs';
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
@@ -135,36 +136,40 @@ export function shellDocument(res, config, ancestors = config.expected) {
 
 /** Host can preflight the same immutable string before issuing the preview.
  * The fast reject applies only to tags. Attribute checks belong to the strict parser. */
-export function validateStaticBody(html) {
+export function validateStaticBody(html, type, imageManifest) {
+  const tags = trustedImageTags(html, type, imageManifest);
   const ok = typeof html === 'string' &&
     !/<\s*(?:script|iframe|frame|meta|base|object|embed|link|form|foreignobject|animate\w*|set)\b|<[^<>]*\s(?:fill|stroke|mask|clip-path)=["']url\((?!#)/i.test(html) &&
-    isSafeStaticFragment(html);
+    isSafeStaticFragment(html, tags);
   return { ok, downgraded: !ok,
     downgradedReason: ok ? null : '静态预览未通过安全校验，已改为显示转义源码。' };
 }
 
 function staticBody(session) {
-  const result = validateStaticBody(session.staticHtml);
-  if (result.ok) return session.staticHtml;
+  const { staticHtml, type, imageManifest } = session;
+  const result = validateStaticBody(staticHtml, type, imageManifest);
+  if (result.ok) return { html: staticHtml, images: Boolean(trustedImageTags(staticHtml, type, imageManifest)?.length) };
   const text = session.contentBytes.toString('utf8');
-  return '<p>' + result.downgradedReason + '</p><pre>' +
-    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</pre>';
+  return { images: false, html: '<p>' + result.downgradedReason + '</p><pre>' +
+    text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</pre>' };
 }
 
 // No controller, bridge, or gate-dependent permissions on the inline path.
 function inlineDocument(res, s) {
+  const body = staticBody(s);
   res.setHeader('Connection-Allowlist', '()');
   res.setHeader('Content-Security-Policy', [
     'sandbox', "default-src 'none'", "frame-src 'none'", "worker-src 'none'",
     "object-src 'none'", "base-uri 'none'", "form-action 'none'",
     'frame-ancestors ' + s.workbenchOrigin, "style-src 'unsafe-inline'", "script-src 'none'",
-    "img-src 'none'", "font-src 'none'", "media-src 'none'", "connect-src 'none'",
+    body.images ? 'img-src data:' : "img-src 'none'", "font-src 'none'", "media-src 'none'", "connect-src 'none'",
   ].join('; '));
-  res.end('<!doctype html><meta charset="utf-8">' + staticBody(s));
+  res.end('<!doctype html><meta charset="utf-8">' + body.html);
 }
 
 function frameDocument(res, s, origin, expected) {
   const js = s.interactiveAllowed;
+  const fragment = js ? null : staticBody(s);
   const online = js && s.onlineApproved && !!s.onlineGrantId;
   if (!online) res.setHeader('Connection-Allowlist', '()');
   res.setHeader('Content-Security-Policy', [
@@ -172,11 +177,11 @@ function frameDocument(res, s, origin, expected) {
     "worker-src 'none'", "object-src 'none'", "base-uri 'none'", "form-action 'none'",
     "frame-ancestors 'self' " + expected, "style-src 'unsafe-inline'",
     js ? "script-src 'unsafe-inline'" : "script-src 'none'",
-    online ? 'img-src data: https:' : js ? 'img-src data:' : "img-src 'none'",
+    online ? 'img-src data: https:' : (js || fragment.images) ? 'img-src data:' : "img-src 'none'",
     online ? 'connect-src https: wss:' : "connect-src 'none'",
   ].join('; '));
   const body = js ? '<script>(' + innerController.toString() + ')(' + JSON.stringify(origin) +
-    ',' + LIMITS.HEARTBEAT_INTERVAL_MS + ')</script>' + s.contentBytes.toString('utf8') : staticBody(s);
+    ',' + LIMITS.HEARTBEAT_INTERVAL_MS + ')</script>' + s.contentBytes.toString('utf8') : fragment.html;
   res.end('<!doctype html><meta charset="utf-8">' + body);
 }
 

@@ -1486,6 +1486,16 @@
 }
 .cn-art-gallery:has(> :only-child) { max-width: 420px; }
 .cn-art-gallery-attachments { min-width: 0; min-height: 1px; }
+.cn-art-gallery-attachments > .cn-art-picture-link {
+  display: inline-flex;
+  margin: 4px 8px 7px;
+  max-width: calc(100% - 16px);
+  padding: 5px 10px;
+  font-size: 12px;
+  white-space: normal;
+  color: var(--ink-2, inherit);
+  cursor: pointer;
+}
 .cn-art-gallery-tile,
 .cn-art-gallery-tools button {
   appearance: none;
