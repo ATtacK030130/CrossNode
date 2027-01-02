@@ -125,6 +125,13 @@ fn generate_sealed_keys() {
 }
 
 fn main() {
+    if std::env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
+        let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+            .join("examples/frame_boundary.manifest");
+        println!("cargo:rerun-if-changed={}", manifest.display());
+        println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-examples=/MANIFESTINPUT:{}", manifest.display());
+    }
     for key in [
         "CROSSNODE_PACKAGED",
         "CROSSNODE_PROTECTED",

@@ -12,11 +12,25 @@ fn external(url: &Url) -> bool {
         && url.password().is_none()
 }
 
+#[cfg(windows)]
+pub fn owner_navigation(url: &Url, owner: &str) -> bool {
+    url.scheme() == "http" && url.host_str() == Some("127.0.0.1")
+        && url.username().is_empty() && url.password().is_none()
+        && url.origin().ascii_serialization() == owner
+}
+
+#[cfg(windows)]
+fn safe_popup(url: &Url, origin: &str) -> bool {
+    external(url) || (url.scheme() == "blob" && url.origin().ascii_serialization() == origin)
+}
+
 /// Owner-origin popups (attachments, blob previews) keep the WebView default.
 pub fn new_window<R: Runtime>(
     owner_origin: String,
 ) -> impl Fn(Url, NewWindowFeatures) -> NewWindowResponse<R> + Send + 'static {
     move |url, _| {
+        #[cfg(windows)]
+        if !safe_popup(&url, &owner_origin) { return NewWindowResponse::Deny; }
         if url.origin().ascii_serialization() == owner_origin || !external(&url) {
             return NewWindowResponse::Allow;
         }
@@ -34,6 +48,8 @@ pub fn new_window_shared<R: Runtime>(
         let Some(origin) = owner_origin.get() else {
             return NewWindowResponse::Deny;
         };
+        #[cfg(windows)]
+        if !safe_popup(&url, origin) { return NewWindowResponse::Deny; }
         if url.origin().ascii_serialization() == *origin || !external(&url) {
             return NewWindowResponse::Allow;
         }
@@ -79,6 +95,24 @@ fn open(url: Url) {
 mod tests {
     use super::external;
     use tauri::Url;
+
+    #[cfg(windows)]
+    #[test]
+    fn desktop_owner_boundary() {
+        let owner = "http://127.0.0.1:8123";
+        let parse = |raw| Url::parse(raw).unwrap();
+        assert!(super::owner_navigation(&parse("http://127.0.0.1:8123/app"), owner));
+        for raw in ["http://127.0.0.1:9123/", "blob:http://127.0.0.1:8123/id",
+                    "http://user@127.0.0.1:8123/", "about:blank", "data:text/plain,hi"] {
+            assert!(!super::owner_navigation(&parse(raw), owner));
+        }
+        for raw in ["data:text/plain,hi", "file:///C:/test", "https://user@example.org/",
+                    "blob:https://example.org/id", "javascript:void(0)"] {
+            assert!(!super::safe_popup(&parse(raw), owner));
+        }
+        assert!(super::safe_popup(&parse("blob:http://127.0.0.1:8123/id"), owner));
+        assert!(super::safe_popup(&parse("https://example.org/"), owner));
+    }
 
     #[test]
     fn only_plain_web_and_mail_links_leave_the_app() {

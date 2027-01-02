@@ -28,5 +28,9 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Keep the Windows frame policy in the locked WebView2 backend.
+[patch.crates-io]
+wry = { path = "vendor/wry" }
+
 [profile.release]
 strip = true

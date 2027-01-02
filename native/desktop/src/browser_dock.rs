@@ -247,7 +247,7 @@ impl BrowserDock {
                 ""
             })
             .on_new_window(crate::external_links::new_window(origin.ascii_serialization()))
-            .on_navigation(move |url| url.origin() == origin)
+            .on_navigation(move |url| crate::external_links::owner_navigation(url, &origin.ascii_serialization()))
             .build().map_err(error)?;
         register_shell(app,&viewer);
         let handle = app.clone();
